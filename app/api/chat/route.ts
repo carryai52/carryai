@@ -5,8 +5,6 @@ import {
   generateText,
   isStepCount,
   Output,
-  streamText,
-  toUIMessageStream,
 } from "ai"
 import { z } from "zod"
 import { withModelFallback } from "@/lib/ai/providers"
@@ -77,7 +75,7 @@ export async function POST(req: Request) {
   // Step 1: classify the query (intent + entities + clarification check)
   let classification: z.infer<typeof classificationSchema> | null = null
   try {
-    classification = await withModelFallback(async (model) => {
+    classification = await withModelFallback("structured", async (model) => {
       const { output } = await generateText({
         model,
         output: Output.object({ schema: classificationSchema }),
@@ -110,20 +108,27 @@ export async function POST(req: Request) {
     return createUIMessageStreamResponse({ stream })
   }
 
-  // Step 2b: full analysis pipeline with tools and model fallback.
-  // Wait for the first step to finish so rate-limit errors trigger the next key.
-  const result = await withModelFallback(async (model) => {
-    const r = streamText({
-      model,
-      system: analystPrompt(mode),
-      messages: modelMessages,
-      tools: sportsTools,
-      stopWhen: isStepCount(8),
-    })
-    return r
+  // Step 2b: full analysis with tools. generateText (not streamText) so that
+  // any provider error (rate limit, broken tool call) throws and triggers
+  // fallback to the next API key / provider instead of leaking into the stream.
+  const stream = createUIMessageStream<CarryUIMessage>({
+    execute: async ({ writer }) => {
+      const { text } = await withModelFallback("tools", async (model) => {
+        return generateText({
+          model,
+          system: analystPrompt(mode),
+          messages: modelMessages,
+          tools: sportsTools,
+          stopWhen: isStepCount(8),
+        })
+      })
+
+      const id = "analysis-1"
+      writer.write({ type: "text-start", id })
+      writer.write({ type: "text-delta", delta: text, id })
+      writer.write({ type: "text-end", id })
+    },
   })
 
-  return createUIMessageStreamResponse({
-    stream: toUIMessageStream({ stream: result.stream }),
-  })
+  return createUIMessageStreamResponse({ stream })
 }

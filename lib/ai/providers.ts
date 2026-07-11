@@ -24,20 +24,32 @@ export interface ModelCandidate {
 }
 
 /**
+ * Task types have different model requirements on Groq:
+ * - "structured": needs json_schema support -> openai/gpt-oss-120b
+ * - "tools": needs reliable multi-step tool calling -> llama-3.3-70b-versatile
+ *   (gpt-oss models on Groq break tool calling with phantom 'commentary' tool calls)
+ */
+export type ModelTask = "structured" | "tools"
+
+const GROQ_MODEL_BY_TASK: Record<ModelTask, string> = {
+  structured: "openai/gpt-oss-120b",
+  tools: "llama-3.3-70b-versatile",
+}
+
+/**
  * Builds the full fallback chain:
  * Groq (fast, generous limits) -> Gemini -> OpenRouter (free models).
  * Every API key of every provider becomes a separate candidate,
  * so hitting a rate limit on one key automatically moves to the next.
  */
-export function getModelCandidates(): ModelCandidate[] {
+export function getModelCandidates(task: ModelTask): ModelCandidate[] {
   const candidates: ModelCandidate[] = []
 
   for (const [i, key] of collectKeys("GROQ_API_KEY").entries()) {
     const groq = createGroq({ apiKey: key })
     candidates.push({
       label: `groq-key${i + 1}`,
-      // gpt-oss-120b supports both structured outputs (json_schema) and tool calling on Groq
-      model: groq("openai/gpt-oss-120b"),
+      model: groq(GROQ_MODEL_BY_TASK[task]),
     })
   }
 
@@ -64,8 +76,11 @@ export function getModelCandidates(): ModelCandidate[] {
  * Runs `fn` with each model candidate until one succeeds.
  * Rate-limited / failed keys are skipped automatically.
  */
-export async function withModelFallback<T>(fn: (model: LanguageModel, label: string) => Promise<T>): Promise<T> {
-  const candidates = getModelCandidates()
+export async function withModelFallback<T>(
+  task: ModelTask,
+  fn: (model: LanguageModel, label: string) => Promise<T>,
+): Promise<T> {
+  const candidates = getModelCandidates(task)
   if (candidates.length === 0) {
     throw new Error("No AI provider keys configured")
   }
