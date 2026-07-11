@@ -36,7 +36,8 @@ export function getModelCandidates(): ModelCandidate[] {
     const groq = createGroq({ apiKey: key })
     candidates.push({
       label: `groq-key${i + 1}`,
-      model: groq("llama-3.3-70b-versatile"),
+      // gpt-oss-120b supports both structured outputs (json_schema) and tool calling on Groq
+      model: groq("openai/gpt-oss-120b"),
     })
   }
 
