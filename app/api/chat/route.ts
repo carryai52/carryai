@@ -7,11 +7,18 @@ import {
   Output,
 } from "ai"
 import { z } from "zod"
+import { and, eq, sql } from "drizzle-orm"
+import { headers } from "next/headers"
 import { withModelFallback } from "@/lib/ai/providers"
 import { sportsTools } from "@/lib/ai/sports-tools"
 import type { AnalysisMode, CarryUIMessage } from "@/lib/ai/types"
+import { auth } from "@/lib/auth"
+import { db } from "@/lib/db"
+import { chat, chatMessage, user } from "@/lib/db/schema"
 
 export const maxDuration = 60
+
+const MODE_COST: Record<AnalysisMode, number> = { instant: 1, medium: 3, high: 5, full: 10 }
 
 const classificationSchema = z.object({
   teams: z.array(z.string()).describe("Normalized full team names mentioned in the query"),
@@ -95,8 +102,60 @@ function detectLang(messages: CarryUIMessage[]): "ru" | "en" {
   return /[а-яё]/i.test(text) ? "ru" : "en"
 }
 
+/** Extract plain text of the last user message for persistence. */
+function lastUserText(messages: CarryUIMessage[]): string {
+  const lastUser = [...messages].reverse().find((m) => m.role === "user")
+  return (
+    lastUser?.parts
+      ?.map((p) => (p.type === "text" ? p.text : ""))
+      .join(" ")
+      .trim() ?? ""
+  )
+}
+
 export async function POST(req: Request) {
-  const { messages, mode = "medium" }: { messages: CarryUIMessage[]; mode?: AnalysisMode } = await req.json()
+  const session = await auth.api.getSession({ headers: await headers() })
+  if (!session?.user) {
+    return Response.json({ error: "unauthorized" }, { status: 401 })
+  }
+  const userId = session.user.id
+
+  const {
+    messages,
+    mode = "medium",
+    chatId,
+  }: { messages: CarryUIMessage[]; mode?: AnalysisMode; chatId?: number } = await req.json()
+
+  // Check the token balance up front
+  const [dbUser] = await db.select({ tokens: user.tokens }).from(user).where(eq(user.id, userId))
+  const cost = MODE_COST[mode] ?? 3
+  if (!dbUser || dbUser.tokens < cost) {
+    return Response.json({ error: "not_enough_tokens" }, { status: 402 })
+  }
+
+  // Mark activity for the online counter
+  db.update(user)
+    .set({ lastSeenAt: new Date() })
+    .where(eq(user.id, userId))
+    .catch(() => {})
+
+  // Resolve or create the chat for persistence
+  const userText = lastUserText(messages)
+  let activeChatId = chatId ?? null
+  if (activeChatId) {
+    const [owned] = await db
+      .select({ id: chat.id })
+      .from(chat)
+      .where(and(eq(chat.id, activeChatId), eq(chat.userId, userId)))
+    if (!owned) activeChatId = null
+  }
+  if (!activeChatId) {
+    const [created] = await db
+      .insert(chat)
+      .values({ userId, title: userText.slice(0, 80) || "Новый чат" })
+      .returning({ id: chat.id })
+    activeChatId = created.id
+  }
 
   const modelMessages = await convertToModelMessages(messages)
 
@@ -116,12 +175,28 @@ export async function POST(req: Request) {
     console.error("[v0] Classification failed entirely, proceeding without it:", error)
   }
 
-  // Step 2a: if clarification is needed - stream a clarification data part with options
+  // Step 2a: if clarification is needed - stream a clarification data part with options.
+  // Clarifications are FREE - no token charge.
   if (
     classification?.isMatchQuery &&
     classification.clarificationNeeded &&
     classification.clarificationOptions.length > 0
   ) {
+    // Persist the user message and the clarification
+    db.insert(chatMessage)
+      .values([
+        { chatId: activeChatId, userId, role: "user", content: userText, mode },
+        {
+          chatId: activeChatId,
+          userId,
+          role: "assistant",
+          content: `[Уточнение] ${classification.clarificationQuestion} Варианты: ${classification.clarificationOptions.join(" / ")}`,
+          mode,
+          tokensCharged: 0,
+        },
+      ])
+      .catch((e) => console.error("[v0] persist clarification failed:", e))
+
     const stream = createUIMessageStream<CarryUIMessage>({
       execute: ({ writer }) => {
         writer.write({
@@ -131,6 +206,7 @@ export async function POST(req: Request) {
             options: classification.clarificationOptions.slice(0, 4),
           },
         })
+        writer.write({ type: "data-chatId", data: { chatId: activeChatId } })
       },
     })
     return createUIMessageStreamResponse({ stream })
@@ -151,10 +227,30 @@ export async function POST(req: Request) {
         })
       })
 
+      // Charge tokens only after a successful analysis
+      await db
+        .update(user)
+        .set({ tokens: sql`GREATEST(${user.tokens} - ${cost}, 0)` })
+        .where(eq(user.id, userId))
+        .catch((e) => console.error("[v0] token charge failed:", e))
+
+      // Persist the user message and the answer
+      db.insert(chatMessage)
+        .values([
+          { chatId: activeChatId, userId, role: "user", content: userText, mode },
+          { chatId: activeChatId, userId, role: "assistant", content: text, mode, tokensCharged: cost },
+        ])
+        .catch((e) => console.error("[v0] persist messages failed:", e))
+      db.update(chat)
+        .set({ updatedAt: new Date() })
+        .where(eq(chat.id, activeChatId))
+        .catch(() => {})
+
       const id = "analysis-1"
       writer.write({ type: "text-start", id })
       writer.write({ type: "text-delta", delta: text, id })
       writer.write({ type: "text-end", id })
+      writer.write({ type: "data-chatId", data: { chatId: activeChatId } })
     },
   })
 

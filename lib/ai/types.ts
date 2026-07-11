@@ -11,5 +11,6 @@ export type CarryUIMessage = UIMessage<
   never,
   {
     clarification: ClarificationData
+    chatId: { chatId: number }
   }
 >

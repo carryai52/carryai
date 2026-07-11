@@ -28,11 +28,24 @@ export function ChatArea() {
   const modeRef = useRef<AnalysisMode>(analysisMode)
   modeRef.current = analysisMode
 
+  const chatIdRef = useRef<number | null>(null)
+  const [tokensError, setTokensError] = useState(false)
+
   const { messages, sendMessage, status, setMessages } = useChat<CarryUIMessage>({
     transport: new DefaultChatTransport({
       api: "/api/chat",
-      body: () => ({ mode: modeRef.current }),
+      body: () => ({ mode: modeRef.current, chatId: chatIdRef.current ?? undefined }),
     }),
+    onData: (part) => {
+      if (part.type === "data-chatId") {
+        chatIdRef.current = (part.data as { chatId: number }).chatId
+      }
+    },
+    onError: (error) => {
+      if (error.message.includes("not_enough_tokens") || error.message.includes("402")) {
+        setTokensError(true)
+      }
+    },
   })
 
   const hasMessages = messages.length > 0
@@ -41,6 +54,7 @@ export function ChatArea() {
   const submitMessage = (text: string) => {
     const trimmed = text.trim()
     if (!trimmed || isBusy) return
+    setTokensError(false)
     sendMessage({ text: trimmed })
     setInputValue("")
     requestAnimationFrame(() => {
@@ -49,6 +63,12 @@ export function ChatArea() {
         el.style.height = "auto"
       }
     })
+  }
+
+  const startNewChat = () => {
+    chatIdRef.current = null
+    setTokensError(false)
+    setMessages([])
   }
 
   const resizeInput = () => {
@@ -119,7 +139,7 @@ export function ChatArea() {
                 variant="secondary"
                 size="sm"
                 className="btn-3d gap-2 bg-secondary/70 backdrop-blur-sm text-foreground hover:bg-accent"
-                onClick={() => setMessages([])}
+                onClick={startNewChat}
                 disabled={isBusy}
               >
                 <Plus className="w-4 h-4" />
@@ -175,6 +195,14 @@ export function ChatArea() {
 
         {/* Input Area */}
         <div className="w-full max-w-4xl">
+          {tokensError && (
+            <div
+              role="alert"
+              className="mb-3 rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive-foreground"
+            >
+              {t("notEnoughTokens")}
+            </div>
+          )}
           {isRecording && (
             <div className="mb-3 input-3d bg-gradient-to-r from-black/90 via-black/95 to-black/90 backdrop-blur-xl rounded-full border border-border/50 px-6 py-3 shadow-2xl animate-in slide-in-from-bottom-2 fade-in duration-300">
               <div className="flex items-center justify-between gap-6">

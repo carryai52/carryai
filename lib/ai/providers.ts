@@ -2,6 +2,7 @@ import { createGroq } from "@ai-sdk/groq"
 import { createGoogleGenerativeAI } from "@ai-sdk/google"
 import { createOpenRouter } from "@openrouter/ai-sdk-provider"
 import type { LanguageModel } from "ai"
+import { trackApiUsage } from "@/lib/ai/usage"
 
 /**
  * Collects all rotation keys for a given env prefix:
@@ -83,11 +84,17 @@ export async function withModelFallback<T>(
 
   let lastError: unknown
   for (const candidate of candidates) {
+    const provider = candidate.label.split("-key")[0]
     try {
-      return await fn(candidate.model, candidate.label)
+      const result = await fn(candidate.model, candidate.label)
+      trackApiUsage({ provider, keyLabel: candidate.label })
+      return result
     } catch (error) {
       lastError = error
-      console.error(`[v0] Model candidate ${candidate.label} failed:`, error instanceof Error ? error.message : error)
+      const message = error instanceof Error ? error.message : String(error)
+      const rateLimited = /429|rate.?limit|quota|exhausted/i.test(message)
+      trackApiUsage({ provider, keyLabel: candidate.label, error: true, rateLimited })
+      console.error(`[v0] Model candidate ${candidate.label} failed:`, message)
     }
   }
   throw lastError
