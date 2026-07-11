@@ -1,31 +1,31 @@
 "use client"
 
-import {
-  ChevronDown,
-  Settings,
-  Upload,
-  Lightbulb,
-  FileText,
-  ImageIcon,
-  Mic,
-  ArrowUp,
-  Paperclip,
-  X,
-  Check,
-} from "lucide-react"
+import { Trophy, TrendingUp, BarChart3, Mic, ArrowUp, X, Check } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { ParticleOrb } from "@/components/particle-orb"
+import { useI18n } from "@/lib/i18n"
 
 export function ChatArea() {
+  const { t } = useI18n()
   const [isRecording, setIsRecording] = useState(false)
-  const [modelDropdownOpen, setModelDropdownOpen] = useState(false)
-  const [configDropdownOpen, setConfigDropdownOpen] = useState(false)
-  const [exportDropdownOpen, setExportDropdownOpen] = useState(false)
+  const [inputValue, setInputValue] = useState("")
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
+
+  const insertPrompt = (text: string) => {
+    setInputValue(text)
+    requestAnimationFrame(() => {
+      const el = textareaRef.current
+      if (el) {
+        el.focus()
+        el.setSelectionRange(text.length, text.length)
+      }
+    })
+  }
 
   return (
     <main className="flex-1 flex flex-col relative overflow-hidden">
-      <div className="absolute inset-0 bg-gradient-to-br from-black via-gray-950 to-black" />
+      <div className="absolute inset-0 bg-background" />
 
       {/* Animated gradient orbs for shader effect */}
       <div className="absolute inset-0 overflow-hidden">
@@ -45,91 +45,6 @@ export function ChatArea() {
         }}
       />
 
-      {/* Header */}
-      <header className="relative z-10 flex items-center justify-between px-6 py-4 border-b border-border/50 backdrop-blur-sm bg-background/30">
-        <div className="relative">
-          <Button
-            className="btn-3d btn-glow gap-2 bg-gradient-to-br from-secondary/90 to-secondary/70 text-foreground hover:from-secondary/70 hover:to-secondary/50 backdrop-blur-sm border border-border/30 shadow-lg"
-            onClick={() => setModelDropdownOpen(!modelDropdownOpen)}
-          >
-            ChatGPT v4.0
-            <ChevronDown
-              className={`w-4 h-4 transition-transform duration-300 ${modelDropdownOpen ? "rotate-180" : ""}`}
-            />
-          </Button>
-          {modelDropdownOpen && (
-            <div className="dropdown-menu">
-              <button className="dropdown-item" onClick={() => setModelDropdownOpen(false)}>
-                ChatGPT v4.0
-              </button>
-              <button className="dropdown-item" onClick={() => setModelDropdownOpen(false)}>
-                ChatGPT v3.5
-              </button>
-              <button className="dropdown-item" onClick={() => setModelDropdownOpen(false)}>
-                GPT-4 Turbo
-              </button>
-              <button className="dropdown-item" onClick={() => setModelDropdownOpen(false)}>
-                GPT-4 Vision
-              </button>
-            </div>
-          )}
-        </div>
-
-        <div className="flex items-center gap-2">
-          <div className="relative">
-            <Button
-              className="btn-3d btn-glow gap-2 bg-gradient-to-br from-secondary/90 to-secondary/70 text-foreground hover:from-secondary/70 hover:to-secondary/50 backdrop-blur-sm border border-border/30 shadow-lg"
-              onClick={() => setConfigDropdownOpen(!configDropdownOpen)}
-            >
-              <Settings className="w-4 h-4" />
-              Configuration
-            </Button>
-            {configDropdownOpen && (
-              <div className="dropdown-menu">
-                <button className="dropdown-item" onClick={() => setConfigDropdownOpen(false)}>
-                  General Settings
-                </button>
-                <button className="dropdown-item" onClick={() => setConfigDropdownOpen(false)}>
-                  API Keys
-                </button>
-                <button className="dropdown-item" onClick={() => setConfigDropdownOpen(false)}>
-                  Preferences
-                </button>
-                <button className="dropdown-item" onClick={() => setConfigDropdownOpen(false)}>
-                  Advanced
-                </button>
-              </div>
-            )}
-          </div>
-
-          <div className="relative">
-            <Button
-              className="btn-3d btn-glow gap-2 bg-gradient-to-br from-secondary/90 to-secondary/70 text-foreground hover:from-secondary/70 hover:to-secondary/50 backdrop-blur-sm border border-border/30 shadow-lg"
-              onClick={() => setExportDropdownOpen(!exportDropdownOpen)}
-            >
-              <Upload className="w-4 h-4" />
-              Export
-            </Button>
-            {exportDropdownOpen && (
-              <div className="dropdown-menu">
-                <button className="dropdown-item" onClick={() => setExportDropdownOpen(false)}>
-                  Export as PDF
-                </button>
-                <button className="dropdown-item" onClick={() => setExportDropdownOpen(false)}>
-                  Export as Markdown
-                </button>
-                <button className="dropdown-item" onClick={() => setExportDropdownOpen(false)}>
-                  Export as JSON
-                </button>
-                <button className="dropdown-item" onClick={() => setExportDropdownOpen(false)}>
-                  Share Link
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-      </header>
-
       {/* Main Content */}
       <div className="relative z-10 flex-1 flex flex-col items-center justify-center px-6 pb-6">
         <div className="relative mb-8">
@@ -137,32 +52,35 @@ export function ChatArea() {
         </div>
 
         {/* Title */}
-        <h1 className="text-4xl font-semibold text-foreground mb-8 text-center font-[var(--font-heading)] tracking-tight">
-          Ready to Create Something New?
+        <h1 className="text-4xl font-semibold text-foreground mb-8 text-center font-[var(--font-heading)] tracking-tight text-balance">
+          {t("title")}
         </h1>
 
         {/* Quick Actions */}
-        <div className="flex items-center gap-3 mb-8">
+        <div className="flex flex-wrap items-center justify-center gap-3 mb-8">
           <Button
             variant="secondary"
             className="btn-3d btn-glow gap-2 bg-gradient-to-br from-secondary/90 to-secondary/70 text-foreground hover:from-secondary/70 hover:to-secondary/50 backdrop-blur-sm shadow-lg font-medium"
+            onClick={() => insertPrompt(t("quickWhoWins"))}
           >
-            <ImageIcon className="w-4 h-4" />
-            Create Image
+            <Trophy className="w-4 h-4" />
+            {t("quickWhoWins")}
           </Button>
           <Button
             variant="secondary"
             className="btn-3d btn-glow gap-2 bg-gradient-to-br from-secondary/90 to-secondary/70 text-foreground hover:from-secondary/70 hover:to-secondary/50 backdrop-blur-sm shadow-lg font-medium"
+            onClick={() => insertPrompt(t("quickBestBet"))}
           >
-            <Lightbulb className="w-4 h-4" />
-            Brainstorm
+            <TrendingUp className="w-4 h-4" />
+            {t("quickBestBet")}
           </Button>
           <Button
             variant="secondary"
             className="btn-3d btn-glow gap-2 bg-gradient-to-br from-secondary/90 to-secondary/70 text-foreground hover:from-secondary/70 hover:to-secondary/50 backdrop-blur-sm shadow-lg font-medium"
+            onClick={() => insertPrompt(t("quickAnalysis"))}
           >
-            <FileText className="w-4 h-4" />
-            Make a plan
+            <BarChart3 className="w-4 h-4" />
+            {t("quickAnalysis")}
           </Button>
         </div>
 
@@ -174,7 +92,7 @@ export function ChatArea() {
                 {/* Left: Recording indicator */}
                 <div className="flex items-center gap-2 shrink-0">
                   <div className="w-2 h-2 rounded-full bg-destructive animate-pulse" />
-                  <p className="text-sm font-medium text-foreground">Recording...</p>
+                  <p className="text-sm font-medium text-foreground">{t("recording")}</p>
                 </div>
 
                 {/* Center: Voice wave animation spanning full width */}
@@ -218,47 +136,19 @@ export function ChatArea() {
             <div className="space-y-4">
               <div className="flex items-start gap-3">
                 <textarea
-                  placeholder="Ask Anything..."
+                  ref={textareaRef}
+                  value={inputValue}
+                  onChange={(e) => setInputValue(e.target.value)}
+                  placeholder={t("placeholder")}
                   className="flex-1 bg-transparent border-none outline-none resize-none text-foreground placeholder:text-muted-foreground text-lg min-h-[80px] font-normal"
                 />
               </div>
-              <div className="flex items-center justify-between pt-2 border-t border-border/30">
-                <div className="flex items-center gap-4">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="btn-3d gap-2 text-muted-foreground hover:text-foreground"
-                  >
-                    <Paperclip className="w-4 h-4" />
-                    Attach
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="btn-3d gap-2 text-muted-foreground hover:text-foreground"
-                  >
-                    <Settings className="w-4 h-4" />
-                    Settings
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="btn-3d gap-2 text-muted-foreground hover:text-foreground"
-                  >
-                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-                      <path d="M3 3H7V7H3V3Z" fill="currentColor" opacity="0.6" />
-                      <path d="M9 3H13V7H9V3Z" fill="currentColor" opacity="0.6" />
-                      <path d="M3 9H7V13H3V9Z" fill="currentColor" opacity="0.6" />
-                      <path d="M9 9H13V13H9V9Z" fill="currentColor" opacity="0.6" />
-                    </svg>
-                    Options
-                  </Button>
-                </div>
+              <div className="flex items-center justify-end pt-2 border-t border-border/30">
                 <div className="flex items-center gap-2">
                   <Button
                     variant="ghost"
                     size="icon"
-                    className="btn-3d h-9 w-9 text-white hover:text-foreground"
+                    className="btn-3d h-9 w-9 text-foreground hover:text-foreground"
                     onClick={() => setIsRecording(true)}
                   >
                     <Mic className="w-4 h-4" />
