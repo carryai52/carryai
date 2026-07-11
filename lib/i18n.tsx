@@ -83,6 +83,7 @@ const translations = {
     chatThinking: "CarryAI анализирует...",
     chatError: "Произошла ошибка. Попробуйте ещё раз.",
     newChat: "Новый чат",
+    notEnoughTokens: "Недостаточно токенов. Обновите тариф или дождитесь пополнения.",
   },
   en: {
     title: "Ready to win today?",
@@ -161,6 +162,7 @@ const translations = {
     chatThinking: "CarryAI is analyzing...",
     chatError: "Something went wrong. Please try again.",
     newChat: "New chat",
+    notEnoughTokens: "Not enough tokens. Upgrade your plan or wait for a refill.",
   },
 } as const
 
