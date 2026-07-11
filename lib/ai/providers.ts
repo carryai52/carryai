@@ -37,39 +37,35 @@ const GROQ_MODEL_BY_TASK: Record<ModelTask, string> = {
 }
 
 /**
- * Builds the full fallback chain:
- * Groq (fast, generous limits) -> Gemini -> OpenRouter (free models).
- * Every API key of every provider becomes a separate candidate,
- * so hitting a rate limit on one key automatically moves to the next.
+ * Builds the full fallback chain. Every API key of every provider becomes a
+ * separate candidate, so hitting a rate limit on one key moves to the next.
+ *
+ * Order depends on the task:
+ * - "tools" (final user-facing answer): Gemini FIRST — llama on Groq degrades
+ *   badly in Russian (mixes in Chinese/Portuguese tokens). Gemini writes clean
+ *   multilingual prose. Groq is the fallback, OpenRouter last.
+ * - "structured" (internal classifier, output is JSON): Groq first (fastest,
+ *   biggest limits — language quality does not matter for JSON).
  */
 export function getModelCandidates(task: ModelTask): ModelCandidate[] {
-  const candidates: ModelCandidate[] = []
-
-  for (const [i, key] of collectKeys("GROQ_API_KEY").entries()) {
+  const groqCandidates: ModelCandidate[] = collectKeys("GROQ_API_KEY").map((key, i) => {
     const groq = createGroq({ apiKey: key })
-    candidates.push({
-      label: `groq-key${i + 1}`,
-      model: groq(GROQ_MODEL_BY_TASK[task]),
-    })
-  }
+    return { label: `groq-key${i + 1}`, model: groq(GROQ_MODEL_BY_TASK[task]) }
+  })
 
-  for (const [i, key] of collectKeys("GEMINI_API_KEY").entries()) {
+  const geminiCandidates: ModelCandidate[] = collectKeys("GEMINI_API_KEY").map((key, i) => {
     const google = createGoogleGenerativeAI({ apiKey: key })
-    candidates.push({
-      label: `gemini-key${i + 1}`,
-      model: google("gemini-2.5-flash"),
-    })
-  }
+    return { label: `gemini-key${i + 1}`, model: google("gemini-2.5-flash") }
+  })
 
-  for (const [i, key] of collectKeys("OPENROUTER_API_KEY").entries()) {
+  const openrouterCandidates: ModelCandidate[] = collectKeys("OPENROUTER_API_KEY").map((key, i) => {
     const openrouter = createOpenRouter({ apiKey: key })
-    candidates.push({
-      label: `openrouter-key${i + 1}`,
-      model: openrouter.chat("meta-llama/llama-3.3-70b-instruct:free"),
-    })
-  }
+    return { label: `openrouter-key${i + 1}`, model: openrouter.chat("meta-llama/llama-3.3-70b-instruct:free") }
+  })
 
-  return candidates
+  return task === "tools"
+    ? [...geminiCandidates, ...groqCandidates, ...openrouterCandidates]
+    : [...groqCandidates, ...geminiCandidates, ...openrouterCandidates]
 }
 
 /**
