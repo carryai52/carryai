@@ -80,6 +80,9 @@ const translations = {
     welcomePlanFreeTokens: "5 токенов при регистрации",
     welcomePlanProTokens: "50 токенов в месяц",
     welcomePlanHighTokens: "100 токенов в месяц",
+    chatThinking: "CarryAI анализирует...",
+    chatError: "Произошла ошибка. Попробуйте ещё раз.",
+    newChat: "Новый чат",
   },
   en: {
     title: "Ready to win today?",
@@ -155,6 +158,9 @@ const translations = {
     welcomePlanFreeTokens: "5 tokens at sign-up",
     welcomePlanProTokens: "50 tokens per month",
     welcomePlanHighTokens: "100 tokens per month",
+    chatThinking: "CarryAI is analyzing...",
+    chatError: "Something went wrong. Please try again.",
+    newChat: "New chat",
   },
 } as const
 
