@@ -1,0 +1,146 @@
+import { db } from "@/lib/db"
+import { phoneVerification, user as userTable } from "@/lib/db/schema"
+import { and, desc, eq, gt } from "drizzle-orm"
+
+const TG_API = `https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}`
+
+/** Normalize a phone number to digits-only with leading + kept out. */
+export function normalizePhone(phone: string): string {
+  return phone.replace(/[^0-9]/g, "")
+}
+
+async function tgSendMessage(chatId: string | number, text: string, replyMarkup?: unknown) {
+  const res = await fetch(`${TG_API}/sendMessage`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      chat_id: chatId,
+      text,
+      parse_mode: "HTML",
+      ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+    }),
+  })
+  return res.json()
+}
+
+/**
+ * Called by Better Auth's sendOTP. Stores the code; if we already know the
+ * user's Telegram chat (repeat login), delivers the code immediately.
+ * Otherwise the code is delivered when the user shares their contact with the bot.
+ */
+export async function sendOtpViaTelegram(phone: string, code: string) {
+  const normalized = normalizePhone(phone)
+  const expiresAt = new Date(Date.now() + 5 * 60 * 1000)
+
+  // Known chat id from a previous verification or existing user?
+  const [existingVerif] = await db
+    .select({ telegramChatId: phoneVerification.telegramChatId })
+    .from(phoneVerification)
+    .where(and(eq(phoneVerification.phone, normalized), gt(phoneVerification.createdAt, new Date(Date.now() - 30 * 24 * 3600 * 1000))))
+    .orderBy(desc(phoneVerification.id))
+    .limit(1)
+
+  let chatId = existingVerif?.telegramChatId ?? null
+  if (!chatId) {
+    const [existingUser] = await db
+      .select({ telegramChatId: userTable.telegramChatId })
+      .from(userTable)
+      .where(eq(userTable.phoneNumber, phone))
+      .limit(1)
+    chatId = existingUser?.telegramChatId ?? null
+  }
+
+  await db.insert(phoneVerification).values({
+    phone: normalized,
+    code,
+    expiresAt,
+    telegramChatId: chatId,
+  })
+
+  if (chatId) {
+    await tgSendMessage(
+      chatId,
+      `Ваш код подтверждения CarryAI: <b>${code}</b>\n\nКод действителен 5 минут. Никому его не сообщайте.`,
+    )
+  }
+}
+
+/**
+ * Telegram webhook update handler.
+ * - /start: ask the user to share their contact (button).
+ * - contact shared: match the verified phone against pending codes and deliver.
+ */
+export async function handleTelegramUpdate(update: Record<string, unknown>) {
+  const message = update.message as
+    | {
+        chat?: { id?: number }
+        from?: { id?: number }
+        text?: string
+        contact?: { phone_number?: string; user_id?: number }
+      }
+    | undefined
+  if (!message?.chat?.id) return
+
+  const chatId = message.chat.id
+
+  if (message.contact?.phone_number) {
+    // Only trust the contact if it belongs to the sender
+    if (message.contact.user_id !== message.from?.id) {
+      await tgSendMessage(chatId, "Пожалуйста, отправьте свой собственный контакт.")
+      return
+    }
+    const normalized = normalizePhone(message.contact.phone_number)
+
+    // Find the latest pending code for this phone
+    const [pending] = await db
+      .select()
+      .from(phoneVerification)
+      .where(
+        and(
+          eq(phoneVerification.phone, normalized),
+          eq(phoneVerification.verified, false),
+          gt(phoneVerification.expiresAt, new Date()),
+        ),
+      )
+      .orderBy(desc(phoneVerification.id))
+      .limit(1)
+
+    // Remember the chat id for this phone for future logins
+    await db
+      .update(phoneVerification)
+      .set({ telegramChatId: String(chatId) })
+      .where(eq(phoneVerification.phone, normalized))
+
+    // Also persist on the user if they already exist
+    await db
+      .update(userTable)
+      .set({ telegramChatId: String(chatId) })
+      .where(eq(userTable.phoneNumber, `+${normalized}`))
+
+    if (pending) {
+      await tgSendMessage(
+        chatId,
+        `Ваш код подтверждения CarryAI: <b>${pending.code}</b>\n\nВведите его на сайте. Код действителен 5 минут.`,
+        { remove_keyboard: true },
+      )
+    } else {
+      await tgSendMessage(
+        chatId,
+        "Активных запросов на вход нет. Запросите код на сайте CarryAI, затем вернитесь сюда.",
+        { remove_keyboard: true },
+      )
+    }
+    return
+  }
+
+  // /start or any text: prompt for contact
+  await tgSendMessage(
+    chatId,
+    "Добро пожаловать в CarryAI!\n\nЧтобы получить код входа, подтвердите свой номер телефона кнопкой ниже.",
+    {
+      keyboard: [[{ text: "Подтвердить номер телефона", request_contact: true }]],
+      resize_keyboard: true,
+      one_time_keyboard: true,
+    },
+  )
+}
