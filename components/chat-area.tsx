@@ -177,7 +177,7 @@ export function ChatArea() {
                   resizeInput()
                 }}
                 placeholder={t("placeholder")}
-                className="flex-1 min-w-0 bg-transparent border-none outline-none resize-none text-foreground placeholder:text-muted-foreground text-base font-normal leading-relaxed py-1.5 max-h-[200px] overflow-y-auto"
+                className="no-scrollbar flex-1 min-w-0 bg-transparent border-none outline-none resize-none text-foreground placeholder:text-muted-foreground text-base font-normal leading-relaxed py-1.5 max-h-[200px] overflow-y-auto"
               />
 
               {/* Analysis mode selector */}

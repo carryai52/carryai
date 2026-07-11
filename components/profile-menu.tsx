@@ -19,10 +19,10 @@ export function ProfileMenu() {
 
   return (
     <>
-      {/* Profile button - bottom left */}
-      <div className="fixed bottom-4 left-4 z-40">
+      {/* Profile button - top left on mobile, bottom left on desktop */}
+      <div className="fixed top-4 left-4 bottom-auto md:top-auto md:bottom-4 z-40">
         {menuOpen && (
-          <div className="absolute bottom-14 left-0 min-w-[200px] bg-popover border border-border rounded-xl p-2 shadow-2xl animate-in fade-in zoom-in-95">
+          <div className="absolute top-14 bottom-auto md:top-auto md:bottom-14 left-0 min-w-[200px] bg-popover border border-border rounded-xl p-2 shadow-2xl animate-in fade-in zoom-in-95">
             <button
               className="dropdown-item flex items-center gap-3"
               onClick={() => openModal("profile")}
