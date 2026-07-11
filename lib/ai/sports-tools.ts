@@ -121,28 +121,97 @@ export const sportsTools = {
 
   searchFootballMatches: tool({
     description:
-      "Search football (soccer) matches and standings for major leagues via football-data.org. Use for football queries.",
+      "Search a football (soccer) team via API-Football: returns the team, its next upcoming fixtures (with tournament and date) and last finished fixtures (recent form). Use FIRST for any football query to identify the exact match.",
     inputSchema: z.object({
-      teamName: z.string().describe("Football team name, e.g. 'Real Madrid'"),
+      teamName: z.string().describe("Football team or national team name in English, e.g. 'England' or 'Real Madrid'"),
     }),
     execute: async ({ teamName }) => {
-      // football-data.org has no free-text search; fetch upcoming matches across competitions and filter
+      const teams = await fetchWithKeyRotation(
+        (key) => ({
+          url: `https://v3.football.api-sports.io/teams?search=${encodeURIComponent(teamName)}`,
+          headers: { "x-apisports-key": key },
+        }),
+        "API_SPORTS_KEY",
+      )
+      const teamsResp = teams as { response?: Array<{ team?: { id?: number; name?: string; national?: boolean } }> }
+      const found = teamsResp.response?.[0]?.team
+      if (!found?.id) return { error: "Team not found", raw: teams }
+
+      const [next, last] = await Promise.all([
+        fetchWithKeyRotation(
+          (key) => ({
+            url: `https://v3.football.api-sports.io/fixtures?team=${found.id}&next=5`,
+            headers: { "x-apisports-key": key },
+          }),
+          "API_SPORTS_KEY",
+        ),
+        fetchWithKeyRotation(
+          (key) => ({
+            url: `https://v3.football.api-sports.io/fixtures?team=${found.id}&last=8`,
+            headers: { "x-apisports-key": key },
+          }),
+          "API_SPORTS_KEY",
+        ),
+      ])
+
+      const simplify = (data: unknown) => {
+        const resp = data as { response?: Array<Record<string, unknown>> }
+        return (resp.response ?? []).map((f) => {
+          const fixture = f.fixture as Record<string, unknown> | undefined
+          const league = f.league as Record<string, unknown> | undefined
+          const teamsObj = f.teams as Record<string, { name?: string; winner?: boolean | null }> | undefined
+          const goals = f.goals as Record<string, unknown> | undefined
+          return {
+            date: fixture?.date,
+            status: (fixture?.status as Record<string, unknown>)?.short,
+            tournament: league?.name,
+            round: league?.round,
+            home: teamsObj?.home?.name,
+            away: teamsObj?.away?.name,
+            score: goals ? `${goals.home ?? "-"}:${goals.away ?? "-"}` : undefined,
+            winner: teamsObj?.home?.winner ? teamsObj?.home?.name : teamsObj?.away?.winner ? teamsObj?.away?.name : null,
+          }
+        })
+      }
+
+      return {
+        team: { id: found.id, name: found.name, national: found.national },
+        upcomingFixtures: simplify(next),
+        recentResults: simplify(last),
+      }
+    },
+  }),
+
+  getFootballHeadToHead: tool({
+    description:
+      "Get head-to-head history between two football teams via API-Football. Call searchFootballMatches first for both teams to get their IDs.",
+    inputSchema: z.object({
+      teamId1: z.number().describe("API-Football id of the first team"),
+      teamId2: z.number().describe("API-Football id of the second team"),
+    }),
+    execute: async ({ teamId1, teamId2 }) => {
       const data = await fetchWithKeyRotation(
         (key) => ({
-          url: `https://api.football-data.org/v4/matches`,
-          headers: { "X-Auth-Token": key },
+          url: `https://v3.football.api-sports.io/fixtures/headtohead?h2h=${teamId1}-${teamId2}&last=10`,
+          headers: { "x-apisports-key": key },
         }),
-        "FOOTBALL_DATA_KEY",
+        "API_SPORTS_KEY",
       )
-      const d = data as { matches?: Array<Record<string, unknown>>; error?: string }
-      if (d.error) return d
-      const q = teamName.toLowerCase()
-      const filtered = (d.matches ?? []).filter((m) => {
-        const home = ((m.homeTeam as Record<string, unknown>)?.name as string | undefined)?.toLowerCase() ?? ""
-        const away = ((m.awayTeam as Record<string, unknown>)?.name as string | undefined)?.toLowerCase() ?? ""
-        return home.includes(q) || away.includes(q)
+      const resp = data as { response?: Array<Record<string, unknown>> }
+      if (!resp.response) return data
+      return resp.response.map((f) => {
+        const fixture = f.fixture as Record<string, unknown> | undefined
+        const league = f.league as Record<string, unknown> | undefined
+        const teamsObj = f.teams as Record<string, { name?: string; winner?: boolean | null }> | undefined
+        const goals = f.goals as Record<string, unknown> | undefined
+        return {
+          date: fixture?.date,
+          tournament: league?.name,
+          home: teamsObj?.home?.name,
+          away: teamsObj?.away?.name,
+          score: goals ? `${goals.home ?? "-"}:${goals.away ?? "-"}` : undefined,
+        }
       })
-      return filtered.length > 0 ? filtered : { info: "No matches today for this team in tracked competitions" }
     },
   }),
 
@@ -173,15 +242,30 @@ export const sportsTools = {
     },
   }),
 
+  listOddsSports: tool({
+    description:
+      "List all currently active sport keys on The Odds API (e.g. soccer leagues, esports, mma). Call this FIRST if you are not sure which sportKey to use for getMatchOdds.",
+    inputSchema: z.object({}),
+    execute: async () => {
+      const data = await fetchWithKeyRotation(
+        (key) => ({ url: `https://api.the-odds-api.com/v4/sports/?apiKey=${key}` }),
+        "ODDS_API_KEY",
+      )
+      if (Array.isArray(data)) {
+        return data.map((s: Record<string, unknown>) => ({ key: s.key, title: s.title, group: s.group }))
+      }
+      return data
+    },
+  }),
+
   getMatchOdds: tool({
     description:
-      "Get bookmaker odds for upcoming matches in a sport via The Odds API. Use in 'full' analysis mode to include betting odds.",
+      "Get bookmaker odds for upcoming matches in a sport via The Odds API, optionally filtered by team name. Common keys: 'soccer_uefa_european_championship', 'soccer_fifa_world_cup', 'soccer_epl', 'soccer_uefa_champs_league', 'mma_mixed_martial_arts'. If the key returns an error or no match, call listOddsSports to find the right key and retry.",
     inputSchema: z.object({
-      sportKey: z
-        .string()
-        .describe("Odds API sport key, e.g. 'soccer_epl', 'soccer_uefa_champs_league', 'mma_mixed_martial_arts'"),
+      sportKey: z.string().describe("Odds API sport key"),
+      teamFilter: z.string().optional().describe("Optional team name to filter events, e.g. 'England'"),
     }),
-    execute: async ({ sportKey }) => {
+    execute: async ({ sportKey, teamFilter }) => {
       const data = await fetchWithKeyRotation(
         (key) => ({
           url: `https://api.the-odds-api.com/v4/sports/${sportKey}/odds/?apiKey=${key}&regions=eu&markets=h2h&oddsFormat=decimal`,
@@ -189,7 +273,17 @@ export const sportsTools = {
         "ODDS_API_KEY",
       )
       if (Array.isArray(data)) {
-        return data.slice(0, 10).map((ev: Record<string, unknown>) => ({
+        let events = data as Array<Record<string, unknown>>
+        if (teamFilter) {
+          const q = teamFilter.toLowerCase()
+          const filtered = events.filter(
+            (ev) =>
+              String(ev.home_team ?? "").toLowerCase().includes(q) ||
+              String(ev.away_team ?? "").toLowerCase().includes(q),
+          )
+          if (filtered.length > 0) events = filtered
+        }
+        return events.slice(0, 10).map((ev) => ({
           home_team: ev.home_team,
           away_team: ev.away_team,
           commence_time: ev.commence_time,

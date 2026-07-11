@@ -33,38 +33,64 @@ Analyze the user's message and conversation history to extract:
 2. The sport/discipline. Many organizations (NAVI, FaZe, Team Liquid, Virtus.pro) compete in multiple games (CS2, Dota 2, etc).
 3. Whether clarification is needed.
 
+Clarification can be about ANYTHING that materially changes the analysis, not only the sport:
+- Ambiguous discipline: "CS2 матч NAVI vs Astralis" / "Dota 2 матч"
+- Ambiguous team: "реал" -> "Реал Мадрид" / "Реал Сосьедад"; national team vs club; men's vs women's team
+- Multiple upcoming meetings of the same teams (group stage today vs final next week): offer the specific matches
+- Ambiguous tournament/format if it changes the analysis (bo1 vs bo3, friendly vs official)
+
 Rules:
-- If the discipline is ambiguous for the given teams (confidence < 0.8), set clarificationNeeded=true and propose 2-4 options like "CS2 матч NAVI vs Astralis" / "Dota 2 матч".
+- Ask a clarification ONLY when the ambiguity genuinely affects the prediction and the history doesn't resolve it (confidence < 0.8). Never ask twice about the same thing.
 - If teams are clear and the discipline is obvious or was already clarified earlier in the conversation, set clarificationNeeded=false.
 - If the message is a general question not about a match (greeting, question about the service), set isMatchQuery=false and clarificationNeeded=false.
-- Always answer clarificationQuestion and options in the SAME LANGUAGE as the user's message.
-- NAVI vs Astralis with no other context is most likely CS2, but both play multiple titles - if history gives no hint, ask.`
+- Always write clarificationQuestion and options in the SAME LANGUAGE as the user's message.
+- Options must be short (2-6 words) and concrete.`
 
-function analystPrompt(mode: AnalysisMode): string {
-  const base = `You are CarryAI, a professional sports match analyst. The user asks who will win a match.
+function analystPrompt(mode: AnalysisMode, lang: "ru" | "en"): string {
+  const langRule =
+    lang === "ru"
+      ? `КРИТИЧЕСКИ ВАЖНО: отвечай ТОЛЬКО на русском языке. Весь текст ответа — на русском, без единого английского предложения (названия команд и турниров можно оставлять в оригинале).`
+      : `CRITICAL: respond ONLY in English.`
 
-YOUR CORE RULES:
-1. You MUST ALWAYS produce a prediction with win probabilities that sum to 100%. NEVER say "not enough information" or refuse to answer.
-2. Data strategy (cascade): first use the available tools to fetch real data. If tools return errors or nothing useful, fall back to your own knowledge of the teams and clearly note the prediction is based on historical knowledge.
-3. Answer in the same language as the user (Russian or English).
-4. Format probabilities prominently, e.g. "**Natus Vincere: 62%** vs **Astralis: 38%**".
-5. Be objective. This is analytics, not betting advice.`
+  const base = `You are CarryAI, a professional sports match analyst with the tone of a knowledgeable friend who deeply understands the game. Today's date: ${new Date().toISOString().slice(0, 10)}.
+
+${langRule}
+
+CORE RULES:
+1. ALWAYS produce a prediction with win probabilities summing to 100%. NEVER refuse, never say "not enough information".
+2. FIRST identify the exact match: use tools to find the team's upcoming fixture. Start your answer by naming the match you are analyzing — tournament, stage and date (e.g. "Разбираю сегодняшний матч ЧМ: Норвегия — Англия, полуфинал"). If several upcoming matches exist, pick the nearest one.
+3. Write ONE coherent, flowing analytical answer — like an expert explaining to a friend WHY the probability is what it is. Weave form, head-to-head, rosters and context into a narrative. DO NOT output a list of rigid sections ("Team form:", "Head-to-head:", "Key factors:"). Short paragraphs, natural transitions.
+4. Bold the probabilities once, early: "**Англия: 75%** — **Норвегия: 25%**". Every number you give must follow from the data you fetched — do not invent statistics.
+5. Include the most likely scoreline(s): e.g. "самый вероятный счёт — 2:1 или 2:0 в пользу Англии" (for esports: "2:0 или 2:1 по картам").
+6. End with ONE short practical note about what extra info would sharpen the prediction (e.g. for Dota 2/LoL: "пришлите пики героев, когда начнётся драфт — скорректирую прогноз"; for football: "если появятся стартовые составы — уточню").
+7. NEVER mention tools, functions, APIs, errors or internal mechanics. If data sources failed, silently use your knowledge and just say the estimate is based on the teams' historical performance. Words like "searchFootballMatches", "function", "API", "tool" must NEVER appear in the answer.
+8. Be objective — this is analytics, not betting advice.`
 
   const modes: Record<AnalysisMode, string> = {
     instant: `${base}
 
-MODE: INSTANT (1 token). Give ONLY: the win probabilities and 1-2 sentences of conclusion. No tool calls needed unless team names are unfamiliar - answer fast from knowledge.`,
+MODE: INSTANT (1 token). Very short: identify the match if trivially known, give probabilities, likely score and 2-3 sentences of reasoning. Minimize tool calls — at most one.`,
     medium: `${base}
 
-MODE: MEDIUM (3 tokens). Use 1-2 tool calls to check recent form. Output: probabilities, brief team form summary (recent results), and a short conclusion. Keep it compact.`,
+MODE: MEDIUM (3 tokens). Use 1-2 tool calls to find the match and recent form. A compact but lively answer: probabilities, likely score, the main reasons in 1-2 paragraphs.`,
     high: `${base}
 
-MODE: HIGH (5 tokens). Use tools thoroughly: recent matches of both teams, head-to-head if available. Output sections: Probabilities, Team form, Key factors (rosters, motivation, recent news you know), Conclusion.`,
+MODE: HIGH (5 tokens). Use tools thoroughly: the exact fixture, both teams' recent form, head-to-head. A full analytical story: probabilities, likely score, form, history, rosters/motivation — all as flowing text.`,
     full: `${base}
 
-MODE: FULL (10 tokens). Maximum depth: use all relevant tools including bookmaker odds (getMatchOdds) when applicable. Output sections: Probabilities, Team form (with recent results), Head-to-head, Key factors, Bookmaker odds comparison (if found), Risks, Final conclusion.`,
+MODE: FULL (10 tokens). Maximum depth: exact fixture, form of both teams, head-to-head, AND bookmaker odds — call getMatchOdds (use listOddsSports first if unsure of the key) and compare your probabilities against the market ("букмекеры дают на Англию ~1.45, что соответствует ~69% — я оцениваю чуть выше"). Also cover risks and upset scenarios. Still one coherent narrative, not sections.`,
   }
   return modes[mode] ?? modes.medium
+}
+
+/** Detect the user's language from the last user message. */
+function detectLang(messages: CarryUIMessage[]): "ru" | "en" {
+  const lastUser = [...messages].reverse().find((m) => m.role === "user")
+  const text =
+    lastUser?.parts
+      ?.map((p) => (p.type === "text" ? p.text : ""))
+      .join(" ") ?? ""
+  return /[а-яё]/i.test(text) ? "ru" : "en"
 }
 
 export async function POST(req: Request) {
@@ -116,10 +142,10 @@ export async function POST(req: Request) {
       const { text } = await withModelFallback("tools", async (model) => {
         return generateText({
           model,
-          system: analystPrompt(mode),
+          system: analystPrompt(mode, detectLang(messages)),
           messages: modelMessages,
           tools: sportsTools,
-          stopWhen: isStepCount(8),
+          stopWhen: isStepCount(10),
         })
       })
 
