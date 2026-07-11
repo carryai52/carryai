@@ -1,27 +1,52 @@
 "use client"
 
-import { Trophy, TrendingUp, BarChart3, Mic, ArrowUp, X, Check } from "lucide-react"
+import { Trophy, TrendingUp, BarChart3, Mic, ArrowUp, X, Check, Gauge, ChevronDown } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { ParticleOrb } from "@/components/particle-orb"
-import { useI18n } from "@/lib/i18n"
+import { useI18n, type TranslationKey } from "@/lib/i18n"
+
+type AnalysisMode = "instant" | "medium" | "high" | "full"
+
+const ANALYSIS_MODES: { id: AnalysisMode; labelKey: TranslationKey; descKey: TranslationKey }[] = [
+  { id: "instant", labelKey: "analysisInstant", descKey: "analysisInstantDesc" },
+  { id: "medium", labelKey: "analysisMedium", descKey: "analysisMediumDesc" },
+  { id: "high", labelKey: "analysisHigh", descKey: "analysisHighDesc" },
+  { id: "full", labelKey: "analysisFull", descKey: "analysisFullDesc" },
+]
 
 export function ChatArea() {
   const { t } = useI18n()
   const [isRecording, setIsRecording] = useState(false)
   const [inputValue, setInputValue] = useState("")
-  const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const [analysisMode, setAnalysisMode] = useState<AnalysisMode>("medium")
+  const [modeMenuOpen, setModeMenuOpen] = useState(false)
+  const inputRef = useRef<HTMLInputElement>(null)
+  const modeMenuRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!modeMenuOpen) return
+    const onClick = (e: MouseEvent) => {
+      if (modeMenuRef.current && !modeMenuRef.current.contains(e.target as Node)) {
+        setModeMenuOpen(false)
+      }
+    }
+    document.addEventListener("mousedown", onClick)
+    return () => document.removeEventListener("mousedown", onClick)
+  }, [modeMenuOpen])
 
   const insertPrompt = (text: string) => {
     setInputValue(text)
     requestAnimationFrame(() => {
-      const el = textareaRef.current
+      const el = inputRef.current
       if (el) {
         el.focus()
         el.setSelectionRange(text.length, text.length)
       }
     })
   }
+
+  const currentMode = ANALYSIS_MODES.find((m) => m.id === analysisMode)!
 
   return (
     <main className="flex-1 flex flex-col relative overflow-hidden">
@@ -72,7 +97,7 @@ export function ChatArea() {
             onClick={() => insertPrompt(t("quickBestBet"))}
           >
             <TrendingUp className="w-4 h-4" />
-            {t("quickBestBet")}
+            {t("quickBestBetShort")}
           </Button>
           <Button
             variant="secondary"
@@ -80,7 +105,7 @@ export function ChatArea() {
             onClick={() => insertPrompt(t("quickAnalysis"))}
           >
             <BarChart3 className="w-4 h-4" />
-            {t("quickAnalysis")}
+            {t("quickAnalysisShort")}
           </Button>
         </div>
 
@@ -132,35 +157,73 @@ export function ChatArea() {
             </div>
           )}
 
-          <div className="input-3d bg-gradient-to-br from-secondary/70 via-secondary/60 to-secondary/50 backdrop-blur-xl rounded-2xl border border-border/50 p-4 shadow-2xl">
-            <div className="space-y-4">
-              <div className="flex items-start gap-3">
-                <textarea
-                  ref={textareaRef}
-                  value={inputValue}
-                  onChange={(e) => setInputValue(e.target.value)}
-                  placeholder={t("placeholder")}
-                  className="flex-1 bg-transparent border-none outline-none resize-none text-foreground placeholder:text-muted-foreground text-lg min-h-[80px] font-normal"
-                />
+          <div className="input-3d bg-gradient-to-br from-secondary/70 via-secondary/60 to-secondary/50 backdrop-blur-xl rounded-full border border-border/50 py-2 pl-6 pr-2 shadow-2xl">
+            <div className="flex items-center gap-2">
+              <input
+                ref={inputRef}
+                type="text"
+                value={inputValue}
+                onChange={(e) => setInputValue(e.target.value)}
+                placeholder={t("placeholder")}
+                className="flex-1 min-w-0 bg-transparent border-none outline-none text-foreground placeholder:text-muted-foreground text-base font-normal"
+              />
+
+              {/* Analysis mode selector */}
+              <div className="relative shrink-0" ref={modeMenuRef}>
+                <button
+                  type="button"
+                  aria-label={t("analysisMode")}
+                  title={t(currentMode.descKey)}
+                  className="btn-3d flex items-center gap-1.5 h-9 px-3 rounded-full bg-secondary/80 border border-border/50 text-sm font-medium text-foreground hover:bg-accent transition-colors"
+                  onClick={() => setModeMenuOpen(!modeMenuOpen)}
+                >
+                  <Gauge className="w-4 h-4" />
+                  {t(currentMode.labelKey)}
+                  <ChevronDown className="w-3 h-3 opacity-60" />
+                </button>
+
+                {modeMenuOpen && (
+                  <div className="absolute bottom-12 right-0 w-72 bg-popover border border-border rounded-xl p-1.5 shadow-2xl animate-in fade-in zoom-in-95 z-20">
+                    {ANALYSIS_MODES.map((mode) => (
+                      <button
+                        key={mode.id}
+                        type="button"
+                        title={t(mode.descKey)}
+                        className={`group w-full flex flex-col items-start gap-0.5 px-3 py-2 rounded-lg text-left transition-colors hover:bg-accent ${
+                          analysisMode === mode.id ? "bg-accent/60" : ""
+                        }`}
+                        onClick={() => {
+                          setAnalysisMode(mode.id)
+                          setModeMenuOpen(false)
+                        }}
+                      >
+                        <span className="flex items-center gap-2 text-sm font-medium text-popover-foreground">
+                          {analysisMode === mode.id && <Check className="w-3.5 h-3.5" />}
+                          {t(mode.labelKey)}
+                        </span>
+                        <span className="text-xs text-muted-foreground leading-snug">{t(mode.descKey)}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
-              <div className="flex items-center justify-end pt-2 border-t border-border/30">
-                <div className="flex items-center gap-2">
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="btn-3d h-9 w-9 text-foreground hover:text-foreground"
-                    onClick={() => setIsRecording(true)}
-                  >
-                    <Mic className="w-4 h-4" />
-                  </Button>
-                  <Button
-                    size="icon"
-                    className="btn-3d btn-glow h-9 w-9 rounded-full bg-gradient-to-br from-primary via-gray-900 to-black hover:from-gray-900 hover:to-black text-white shadow-xl"
-                  >
-                    <ArrowUp className="w-5 h-5" />
-                  </Button>
-                </div>
-              </div>
+
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label="Mic"
+                className="btn-3d h-9 w-9 shrink-0 rounded-full text-foreground hover:text-foreground"
+                onClick={() => setIsRecording(true)}
+              >
+                <Mic className="w-4 h-4" />
+              </Button>
+              <Button
+                size="icon"
+                aria-label="Send"
+                className="btn-3d btn-glow h-9 w-9 shrink-0 rounded-full bg-gradient-to-br from-primary via-gray-900 to-black hover:from-gray-900 hover:to-black text-white shadow-xl"
+              >
+                <ArrowUp className="w-5 h-5" />
+              </Button>
             </div>
           </div>
         </div>

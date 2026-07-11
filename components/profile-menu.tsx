@@ -1,7 +1,7 @@
 "use client"
 
 import { useState } from "react"
-import { User, Settings, CreditCard, X, MessageSquare, Check } from "lucide-react"
+import { User, Settings, CreditCard, X, MessageSquare, Check, ArrowLeft } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useI18n, type Lang, type Theme } from "@/lib/i18n"
 
@@ -209,22 +209,77 @@ function PricingContent() {
 
 function ProfileContent() {
   const { t } = useI18n()
+  const [openedChat, setOpenedChat] = useState<number | null>(null)
 
   const history = [t("historyItem1"), t("historyItem2"), t("historyItem3")]
 
+  if (openedChat !== null) {
+    return (
+      <div>
+        <button
+          className="flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground transition-colors mb-4"
+          onClick={() => setOpenedChat(null)}
+        >
+          <ArrowLeft className="w-4 h-4" />
+          {t("back")}
+        </button>
+        <h3 className="text-sm font-semibold text-card-foreground mb-4">{history[openedChat]}</h3>
+        <div className="space-y-3">
+          <div className="flex justify-end">
+            <div className="max-w-[80%] bg-primary text-primary-foreground rounded-2xl rounded-br-sm px-4 py-2.5 text-sm">
+              {history[openedChat]}
+            </div>
+          </div>
+          <div className="flex justify-start">
+            <div className="max-w-[80%] bg-secondary text-secondary-foreground border border-border rounded-2xl rounded-bl-sm px-4 py-2.5 text-sm">
+              {t("demoAnswer")}
+            </div>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
   return (
-    <div>
-      <h3 className="text-sm font-medium text-muted-foreground mb-3">{t("chatHistory")}</h3>
-      <div className="space-y-2">
-        {history.map((item) => (
-          <button
-            key={item}
-            className="btn-3d w-full flex items-center gap-3 bg-secondary border border-border rounded-xl px-4 py-3 text-left text-sm text-secondary-foreground hover:bg-accent transition-colors"
-          >
-            <MessageSquare className="w-4 h-4 text-muted-foreground shrink-0" />
-            <span className="truncate">{item}</span>
-          </button>
-        ))}
+    <div className="space-y-6">
+      {/* User info */}
+      <div className="flex items-center gap-4">
+        <div className="h-14 w-14 rounded-full bg-gradient-to-br from-secondary to-accent border border-border flex items-center justify-center shrink-0">
+          <User className="w-7 h-7 text-secondary-foreground" />
+        </div>
+        <div className="min-w-0">
+          <p className="text-base font-semibold text-card-foreground truncate">{t("userName")}</p>
+          <p className="text-sm text-muted-foreground">user@example.com</p>
+        </div>
+      </div>
+
+      {/* Plan info */}
+      <div className="grid grid-cols-2 gap-3">
+        <div className="bg-secondary border border-border rounded-xl px-4 py-3">
+          <p className="text-xs text-muted-foreground mb-1">{t("yourPlan")}</p>
+          <p className="text-sm font-semibold text-secondary-foreground">{t("free")}</p>
+        </div>
+        <div className="bg-secondary border border-border rounded-xl px-4 py-3">
+          <p className="text-xs text-muted-foreground mb-1">{t("tokensLeft")}</p>
+          <p className="text-sm font-semibold text-secondary-foreground">5</p>
+        </div>
+      </div>
+
+      {/* Chat history */}
+      <div>
+        <h3 className="text-sm font-medium text-muted-foreground mb-3">{t("chatHistory")}</h3>
+        <div className="space-y-2">
+          {history.map((item, i) => (
+            <button
+              key={item}
+              className="btn-3d w-full flex items-center gap-3 bg-secondary border border-border rounded-xl px-4 py-3 text-left text-sm text-secondary-foreground hover:bg-accent transition-colors"
+              onClick={() => setOpenedChat(i)}
+            >
+              <MessageSquare className="w-4 h-4 text-muted-foreground shrink-0" />
+              <span className="truncate">{item}</span>
+            </button>
+          ))}
+        </div>
       </div>
     </div>
   )
