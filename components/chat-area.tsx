@@ -21,8 +21,16 @@ export function ChatArea() {
   const [inputValue, setInputValue] = useState("")
   const [analysisMode, setAnalysisMode] = useState<AnalysisMode>("medium")
   const [modeMenuOpen, setModeMenuOpen] = useState(false)
-  const inputRef = useRef<HTMLInputElement>(null)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
   const modeMenuRef = useRef<HTMLDivElement>(null)
+
+  const resizeInput = () => {
+    const el = inputRef.current
+    if (el) {
+      el.style.height = "auto"
+      el.style.height = `${Math.min(el.scrollHeight, 200)}px`
+    }
+  }
 
   useEffect(() => {
     if (!modeMenuOpen) return
@@ -42,6 +50,7 @@ export function ChatArea() {
       if (el) {
         el.focus()
         el.setSelectionRange(text.length, text.length)
+        resizeInput()
       }
     })
   }
@@ -157,33 +166,36 @@ export function ChatArea() {
             </div>
           )}
 
-          <div className="input-3d bg-gradient-to-br from-secondary/70 via-secondary/60 to-secondary/50 backdrop-blur-xl rounded-full border border-border/50 py-2 pl-6 pr-2 shadow-2xl">
-            <div className="flex items-center gap-2">
-              <input
+          <div className="input-3d relative bg-gradient-to-br from-secondary/70 via-secondary/60 to-secondary/50 backdrop-blur-xl rounded-[26px] border border-border/50 py-2 pl-5 pr-2 shadow-2xl">
+            <div className="flex items-end gap-1.5 sm:gap-2">
+              <textarea
                 ref={inputRef}
-                type="text"
+                rows={1}
                 value={inputValue}
-                onChange={(e) => setInputValue(e.target.value)}
+                onChange={(e) => {
+                  setInputValue(e.target.value)
+                  resizeInput()
+                }}
                 placeholder={t("placeholder")}
-                className="flex-1 min-w-0 bg-transparent border-none outline-none text-foreground placeholder:text-muted-foreground text-base font-normal"
+                className="flex-1 min-w-0 bg-transparent border-none outline-none resize-none text-foreground placeholder:text-muted-foreground text-base font-normal leading-relaxed py-1.5 max-h-[200px] overflow-y-auto"
               />
 
               {/* Analysis mode selector */}
-              <div className="relative shrink-0" ref={modeMenuRef}>
+              <div className="shrink-0" ref={modeMenuRef}>
                 <button
                   type="button"
                   aria-label={t("analysisMode")}
                   title={t(currentMode.descKey)}
-                  className="btn-3d flex items-center gap-1.5 h-9 px-3 rounded-full bg-secondary/80 border border-border/50 text-sm font-medium text-foreground hover:bg-accent transition-colors"
+                  className="btn-3d flex items-center gap-1.5 h-9 px-2.5 sm:px-3 rounded-full bg-secondary/80 border border-border/50 text-sm font-medium text-foreground hover:bg-accent transition-colors"
                   onClick={() => setModeMenuOpen(!modeMenuOpen)}
                 >
                   <Gauge className="w-4 h-4" />
-                  {t(currentMode.labelKey)}
+                  <span className="hidden sm:inline">{t(currentMode.labelKey)}</span>
                   <ChevronDown className="w-3 h-3 opacity-60" />
                 </button>
 
                 {modeMenuOpen && (
-                  <div className="absolute bottom-12 right-0 w-72 bg-popover border border-border rounded-xl p-1.5 shadow-2xl animate-in fade-in zoom-in-95 z-20">
+                  <div className="absolute bottom-full mb-2 left-0 right-0 sm:left-auto sm:right-0 sm:w-72 mx-2 sm:mx-0 bg-popover border border-border rounded-xl p-1.5 shadow-2xl animate-in fade-in zoom-in-95 z-20">
                     {ANALYSIS_MODES.map((mode) => (
                       <button
                         key={mode.id}
