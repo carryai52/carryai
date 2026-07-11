@@ -77,9 +77,9 @@ const translations = {
     welcomeTokens2: "токена",
     welcomeTokens5: "токенов",
     welcomeStart: "Начать работу",
-    welcomeStep1: "О сервисе",
-    welcomeStep2: "Тарифы",
-    welcomeStep3: "Токены",
+    welcomePlanFreeTokens: "5 токенов при регистрации",
+    welcomePlanProTokens: "50 токенов в месяц",
+    welcomePlanHighTokens: "100 токенов в месяц",
   },
   en: {
     title: "Ready to win today?",
@@ -152,9 +152,9 @@ const translations = {
     welcomeTokens2: "tokens",
     welcomeTokens5: "tokens",
     welcomeStart: "Get started",
-    welcomeStep1: "About",
-    welcomeStep2: "Plans",
-    welcomeStep3: "Tokens",
+    welcomePlanFreeTokens: "5 tokens at sign-up",
+    welcomePlanProTokens: "50 tokens per month",
+    welcomePlanHighTokens: "100 tokens per month",
   },
 } as const
 

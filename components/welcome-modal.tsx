@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useState } from "react"
-import { Sparkles, Zap, Gauge, Search, Layers, X } from "lucide-react"
+import { Sparkles, Zap, Gauge, Search, Layers, X, Info, CreditCard, Coins } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useI18n } from "@/lib/i18n"
 
@@ -24,9 +24,9 @@ export function WelcomeModal() {
   if (!open) return null
 
   const plans = [
-    { name: t("free"), price: "$0", desc: t("welcomePlanFreeDesc") },
-    { name: t("pro"), price: "$19.99", desc: t("welcomePlanProDesc"), highlight: true },
-    { name: t("high"), price: "$49.99", desc: t("welcomePlanHighDesc") },
+    { name: t("free"), price: "$0", desc: t("welcomePlanFreeDesc"), tokens: t("welcomePlanFreeTokens") },
+    { name: t("pro"), price: "$19.99", desc: t("welcomePlanProDesc"), tokens: t("welcomePlanProTokens"), highlight: true },
+    { name: t("high"), price: "$49.99", desc: t("welcomePlanHighDesc"), tokens: t("welcomePlanHighTokens") },
   ]
 
   const modes = [
@@ -71,18 +71,20 @@ export function WelcomeModal() {
             <p className="text-sm text-muted-foreground text-pretty">{t("welcomeSubtitle")}</p>
           </header>
 
-          {/* 1. About */}
+          {/* About */}
           <section className="flex flex-col gap-2">
-            <h3 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">
-              1. {t("welcomeAboutTitle")}
+            <h3 className="flex items-center gap-2 text-sm font-semibold uppercase tracking-wider text-muted-foreground">
+              <Info className="w-4 h-4 text-primary" aria-hidden="true" />
+              {t("welcomeAboutTitle")}
             </h3>
             <p className="text-sm text-foreground leading-relaxed text-pretty">{t("welcomeAboutText")}</p>
           </section>
 
-          {/* 2. Plans */}
+          {/* Plans */}
           <section className="flex flex-col gap-3">
-            <h3 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">
-              2. {t("welcomePlansTitle")}
+            <h3 className="flex items-center gap-2 text-sm font-semibold uppercase tracking-wider text-muted-foreground">
+              <CreditCard className="w-4 h-4 text-primary" aria-hidden="true" />
+              {t("welcomePlansTitle")}
             </h3>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               {plans.map((plan) => (
@@ -97,16 +99,21 @@ export function WelcomeModal() {
                     {plan.price}
                     <span className="text-xs font-normal text-muted-foreground">{t("perMonth")}</span>
                   </span>
+                  <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                    <Coins className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
+                    {plan.tokens}
+                  </span>
                   <span className="text-xs text-muted-foreground leading-relaxed">{plan.desc}</span>
                 </div>
               ))}
             </div>
           </section>
 
-          {/* 3. Token cost */}
+          {/* Token cost */}
           <section className="flex flex-col gap-3">
-            <h3 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">
-              3. {t("welcomeCostTitle")}
+            <h3 className="flex items-center gap-2 text-sm font-semibold uppercase tracking-wider text-muted-foreground">
+              <Coins className="w-4 h-4 text-primary" aria-hidden="true" />
+              {t("welcomeCostTitle")}
             </h3>
             <p className="text-sm text-foreground leading-relaxed">{t("welcomeCostText")}</p>
             <ul className="flex flex-col gap-2">
