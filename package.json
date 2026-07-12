@@ -68,6 +68,7 @@
     "date-fns": "4.1.0",
     "drizzle-orm": "^0.45.2",
     "embla-carousel-react": "8.5.1",
+    "flag-icons": "^7.5.0",
     "expo": "latest",
     "expo-asset": "latest",
     "expo-file-system": "latest",

@@ -3,7 +3,7 @@
 import { useEffect, useRef } from "react"
 import { HelpCircle, Loader2 } from "lucide-react"
 import { useI18n } from "@/lib/i18n"
-import type { CarryUIMessage, ClarificationData } from "@/lib/ai/types"
+import type { CarryUIMessage, ClarificationData, ClarificationOption } from "@/lib/ai/types"
 
 function renderInline(text: string) {
   // minimal markdown: **bold**
@@ -58,7 +58,7 @@ function ClarificationCard({
 }: {
   data: ClarificationData
   disabled: boolean
-  onSelect: (option: string) => void
+  onSelect: (option: ClarificationOption) => void
 }) {
   return (
     <div className="flex flex-col gap-3 rounded-2xl border border-primary/30 bg-primary/5 p-4">
@@ -69,13 +69,13 @@ function ClarificationCard({
       <div className="flex flex-wrap gap-2">
         {data.options.map((option) => (
           <button
-            key={option}
+            key={`${option.kind}-${option.label}`}
             type="button"
             disabled={disabled}
             className="btn-3d rounded-full border border-border/60 bg-secondary/70 px-4 py-1.5 text-sm font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-50"
             onClick={() => onSelect(option)}
           >
-            {option}
+            {option.label}
           </button>
         ))}
       </div>
@@ -90,7 +90,7 @@ export function ChatMessages({
 }: {
   messages: CarryUIMessage[]
   status: string
-  onClarify: (option: string) => void
+  onClarify: (option: ClarificationOption) => void
 }) {
   const { t } = useI18n()
   const bottomRef = useRef<HTMLDivElement>(null)

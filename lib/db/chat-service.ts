@@ -1,5 +1,6 @@
 import { and, eq, gte, sql } from "drizzle-orm"
 import type { AnalysisMode } from "@/lib/ai/types"
+import type { ClarificationOption } from "@/lib/ai/types"
 import { db } from "@/lib/db"
 import { chat, chatMessage, user } from "@/lib/db/schema"
 
@@ -12,7 +13,7 @@ interface MessageSettlement {
 }
 
 export async function persistClarification(
-  input: MessageSettlement & { question: string; options: string[] },
+  input: MessageSettlement & { question: string; options: ClarificationOption[] },
 ): Promise<void> {
   await db.transaction(async (tx) => {
     const inserted = await tx
@@ -34,7 +35,7 @@ export async function persistClarification(
       chatId: input.chatId,
       userId: input.userId,
       role: "assistant",
-      content: `[Уточнение] ${input.question} Варианты: ${input.options.join(" / ")}`,
+      content: `[Уточнение] ${input.question} Варианты: ${input.options.map((option) => option.label).join(" / ")}`,
       mode: input.mode,
       tokensCharged: 0,
     })

@@ -1,16 +1,28 @@
 "use client"
 
 import { useState } from "react"
-import { User, Settings, CreditCard, X, MessageSquare, Check, ArrowLeft } from "lucide-react"
+import { ArrowLeft, User, Settings, CreditCard, X, MessageSquare, Check, Loader2, Phone } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useI18n, type Lang, type Theme } from "@/lib/i18n"
+import { PaymentDialog, type PurchaseItem } from "@/components/payment-dialog"
+import { canPurchasePlan, PLAN_CATALOG, TOKEN_PACKS } from "@/lib/billing/catalog"
 
 type ModalType = "settings" | "pricing" | "profile" | null
 
-export function ProfileMenu() {
+export interface ProfileData {
+  displayName: string
+  username: string | null
+  phone: string | null
+  plan: string
+  tokens: number
+  chats: Array<{ id: number; title: string }>
+}
+
+export function ProfileMenu({ profile }: { profile: ProfileData }) {
   const { t, lang, setLang, theme, setTheme } = useI18n()
   const [menuOpen, setMenuOpen] = useState(false)
   const [modal, setModal] = useState<ModalType>(null)
+  const [purchase, setPurchase] = useState<PurchaseItem | null>(null)
 
   const openModal = (type: ModalType) => {
     setModal(type)
@@ -86,11 +98,12 @@ export function ProfileMenu() {
             </div>
 
             {modal === "settings" && <SettingsContent lang={lang} setLang={setLang} theme={theme} setTheme={setTheme} />}
-            {modal === "pricing" && <PricingContent />}
-            {modal === "profile" && <ProfileContent />}
+            {modal === "pricing" && <PricingContent currentPlan={profile.plan} onPurchase={setPurchase} />}
+            {modal === "profile" && <ProfileContent profile={profile} />}
           </div>
         </div>
       )}
+      {purchase && <PaymentDialog item={purchase} onClose={() => setPurchase(null)} />}
     </>
   )
 }
@@ -144,20 +157,22 @@ function OptionButton({ active, onClick, label }: { active: boolean; onClick: ()
   )
 }
 
-function PricingContent() {
+function PricingContent({
+  currentPlan,
+  onPurchase,
+}: {
+  currentPlan: string
+  onPurchase: (item: PurchaseItem) => void
+}) {
   const { t } = useI18n()
 
-  const plans = [
-    { name: t("free"), price: "$0", desc: t("freeDesc"), current: true },
-    { name: t("pro"), price: "$19.99", desc: t("proDesc"), current: false },
-    { name: t("high"), price: "$49.99", desc: t("highDesc"), current: false },
-  ]
+  const plans = PLAN_CATALOG.map((plan) => ({
+    ...plan,
+    name: t(plan.nameKey),
+    desc: t(plan.pricingDescriptionKey),
+  }))
 
-  const packs = [
-    { amount: t("tokens10"), price: "$9.99" },
-    { amount: t("tokens50"), price: "$49.99" },
-    { amount: t("tokens100"), price: "$89.99" },
-  ]
+  const packs = TOKEN_PACKS.map((pack) => ({ ...pack, amount: t(pack.amountKey) }))
 
   return (
     <div className="space-y-8">
@@ -176,9 +191,10 @@ function PricingContent() {
             <p className="text-xs text-muted-foreground leading-relaxed flex-1">{plan.desc}</p>
             <Button
               className="btn-3d w-full bg-primary text-primary-foreground hover:bg-primary/90"
-              disabled={plan.current}
+              disabled={!canPurchasePlan(plan, currentPlan)}
+              onClick={() => onPurchase({ id: plan.id, name: plan.name, price: plan.price, kind: "plan" })}
             >
-              {plan.current ? t("currentPlan") : t("choosePlan")}
+              {plan.id === currentPlan ? t("currentPlan") : plan.purchasable ? t("choosePlan") : plan.name}
             </Button>
           </div>
         ))}
@@ -195,7 +211,11 @@ function PricingContent() {
               <span className="text-sm font-medium text-secondary-foreground">{pack.amount}</span>
               <div className="flex items-center gap-3">
                 <span className="text-sm font-semibold text-secondary-foreground">{pack.price}</span>
-                <Button size="sm" className="btn-3d bg-primary text-primary-foreground hover:bg-primary/90">
+                <Button
+                  size="sm"
+                  className="btn-3d bg-primary text-primary-foreground hover:bg-primary/90"
+                  onClick={() => onPurchase({ id: pack.id, name: pack.amount, price: pack.price, kind: "tokens" })}
+                >
                   {t("buy")}
                 </Button>
               </div>
@@ -207,35 +227,59 @@ function PricingContent() {
   )
 }
 
-function ProfileContent() {
+function ProfileContent({ profile }: { profile: ProfileData }) {
   const { t } = useI18n()
-  const [openedChat, setOpenedChat] = useState<number | null>(null)
+  const [openedChat, setOpenedChat] = useState<{ id: number; title: string } | null>(null)
+  const [chatMessages, setChatMessages] = useState<Array<{ id: number; role: string; content: string }>>([])
+  const [chatLoading, setChatLoading] = useState(false)
 
-  const history = [t("historyItem1"), t("historyItem2"), t("historyItem3")]
+  const openChat = async (selected: { id: number; title: string }) => {
+    setOpenedChat(selected)
+    setChatMessages([])
+    setChatLoading(true)
+    try {
+      const response = await fetch(`/api/chats/${selected.id}`)
+      if (response.ok) {
+        const payload = (await response.json()) as { messages: Array<{ id: number; role: string; content: string }> }
+        setChatMessages(payload.messages)
+      }
+    } finally {
+      setChatLoading(false)
+    }
+  }
 
-  if (openedChat !== null) {
+  if (openedChat) {
     return (
       <div>
         <button
-          className="flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground transition-colors mb-4"
+          type="button"
+          className="mb-4 flex items-center gap-2 text-sm text-muted-foreground transition-colors hover:text-foreground"
           onClick={() => setOpenedChat(null)}
         >
-          <ArrowLeft className="w-4 h-4" />
+          <ArrowLeft className="h-4 w-4" />
           {t("back")}
         </button>
-        <h3 className="text-sm font-semibold text-card-foreground mb-4">{history[openedChat]}</h3>
-        <div className="space-y-3">
-          <div className="flex justify-end">
-            <div className="max-w-[80%] bg-primary text-primary-foreground rounded-2xl rounded-br-sm px-4 py-2.5 text-sm">
-              {history[openedChat]}
-            </div>
+        <h3 className="mb-4 text-sm font-semibold text-card-foreground">{openedChat.title}</h3>
+        {chatLoading ? (
+          <div className="flex justify-center py-8"><Loader2 className="h-5 w-5 animate-spin text-primary" /></div>
+        ) : (
+          <div className="space-y-3">
+            {chatMessages.map((message) => (
+              <div key={message.id} className={message.role === "user" ? "flex justify-end" : "flex justify-start"}>
+                <div
+                  className={`max-w-[85%] whitespace-pre-wrap rounded-2xl px-4 py-2.5 text-sm ${
+                    message.role === "user"
+                      ? "rounded-br-sm bg-primary text-primary-foreground"
+                      : "rounded-bl-sm border border-border bg-secondary text-secondary-foreground"
+                  }`}
+                >
+                  {message.content}
+                </div>
+              </div>
+            ))}
+            {chatMessages.length === 0 && <p className="text-sm text-muted-foreground">Сообщений пока нет</p>}
           </div>
-          <div className="flex justify-start">
-            <div className="max-w-[80%] bg-secondary text-secondary-foreground border border-border rounded-2xl rounded-bl-sm px-4 py-2.5 text-sm">
-              {t("demoAnswer")}
-            </div>
-          </div>
-        </div>
+        )}
       </div>
     )
   }
@@ -248,8 +292,14 @@ function ProfileContent() {
           <User className="w-7 h-7 text-secondary-foreground" />
         </div>
         <div className="min-w-0">
-          <p className="text-base font-semibold text-card-foreground truncate">{t("userName")}</p>
-          <p className="text-sm text-muted-foreground">user@example.com</p>
+          <p className="text-base font-semibold text-card-foreground truncate">{profile.displayName}</p>
+          <p className="text-sm text-primary">{profile.username ? `@${profile.username}` : profile.phone}</p>
+          {profile.username && profile.phone && (
+            <p className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
+              <Phone className="h-3 w-3" />
+              {profile.phone}
+            </p>
+          )}
         </div>
       </div>
 
@@ -257,11 +307,11 @@ function ProfileContent() {
       <div className="grid grid-cols-2 gap-3">
         <div className="bg-secondary border border-border rounded-xl px-4 py-3">
           <p className="text-xs text-muted-foreground mb-1">{t("yourPlan")}</p>
-          <p className="text-sm font-semibold text-secondary-foreground">{t("free")}</p>
+          <p className="text-sm font-semibold capitalize text-secondary-foreground">{profile.plan}</p>
         </div>
         <div className="bg-secondary border border-border rounded-xl px-4 py-3">
           <p className="text-xs text-muted-foreground mb-1">{t("tokensLeft")}</p>
-          <p className="text-sm font-semibold text-secondary-foreground">5</p>
+          <p className="text-sm font-semibold text-secondary-foreground">{profile.tokens}</p>
         </div>
       </div>
 
@@ -269,16 +319,18 @@ function ProfileContent() {
       <div>
         <h3 className="text-sm font-medium text-muted-foreground mb-3">{t("chatHistory")}</h3>
         <div className="space-y-2">
-          {history.map((item, i) => (
+          {profile.chats.map((item) => (
             <button
-              key={item}
-              className="btn-3d w-full flex items-center gap-3 bg-secondary border border-border rounded-xl px-4 py-3 text-left text-sm text-secondary-foreground hover:bg-accent transition-colors"
-              onClick={() => setOpenedChat(i)}
+              type="button"
+              key={item.id}
+              className="btn-3d w-full flex items-center gap-3 bg-secondary border border-border rounded-xl px-4 py-3 text-left text-sm text-secondary-foreground hover:bg-accent"
+              onClick={() => openChat(item)}
             >
               <MessageSquare className="w-4 h-4 text-muted-foreground shrink-0" />
-              <span className="truncate">{item}</span>
+              <span className="truncate">{item.title}</span>
             </button>
           ))}
+          {profile.chats.length === 0 && <p className="text-sm text-muted-foreground">История пока пуста</p>}
         </div>
       </div>
     </div>

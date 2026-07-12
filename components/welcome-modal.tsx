@@ -4,12 +4,15 @@ import { useEffect, useState } from "react"
 import { Sparkles, Zap, Gauge, Search, Layers, X, Info, CreditCard, Coins } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useI18n } from "@/lib/i18n"
+import { PaymentDialog, type PurchaseItem } from "@/components/payment-dialog"
+import { PLAN_CATALOG } from "@/lib/billing/catalog"
 
 const STORAGE_KEY = "carryai-welcome-seen"
 
 export function WelcomeModal() {
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
+  const [purchase, setPurchase] = useState<PurchaseItem | null>(null)
 
   useEffect(() => {
     const seen = window.localStorage.getItem(STORAGE_KEY)
@@ -23,11 +26,12 @@ export function WelcomeModal() {
 
   if (!open) return null
 
-  const plans = [
-    { name: t("free"), price: "$0", desc: t("welcomePlanFreeDesc"), tokens: t("welcomePlanFreeTokens") },
-    { name: t("pro"), price: "$19.99", desc: t("welcomePlanProDesc"), tokens: t("welcomePlanProTokens"), highlight: true },
-    { name: t("high"), price: "$49.99", desc: t("welcomePlanHighDesc"), tokens: t("welcomePlanHighTokens") },
-  ]
+  const plans = PLAN_CATALOG.map((plan) => ({
+    ...plan,
+    name: t(plan.nameKey),
+    desc: t(plan.welcomeDescriptionKey),
+    tokens: t(plan.welcomeTokensKey),
+  }))
 
   const modes = [
     { icon: Zap, name: t("analysisInstant"), cost: 1, desc: t("welcomeCostInstant") },
@@ -88,11 +92,14 @@ export function WelcomeModal() {
             </h3>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               {plans.map((plan) => (
-                <div
+                <button
+                  type="button"
                   key={plan.name}
+                  disabled={!plan.purchasable}
+                  onClick={() => setPurchase({ id: plan.id, name: plan.name, price: plan.price, kind: "plan" })}
                   className={`flex flex-col gap-1 rounded-xl border p-4 ${
-                    plan.highlight ? "border-primary bg-primary/5" : "border-border bg-secondary/40"
-                  }`}
+                    plan.highlighted ? "border-primary bg-primary/5" : "border-border bg-secondary/40"
+                  } text-left transition-colors enabled:hover:border-primary/70 enabled:hover:bg-primary/10 disabled:cursor-default`}
                 >
                   <span className="text-sm font-semibold text-foreground">{plan.name}</span>
                   <span className="text-xl font-bold text-foreground">
@@ -104,7 +111,7 @@ export function WelcomeModal() {
                     {plan.tokens}
                   </span>
                   <span className="text-xs text-muted-foreground leading-relaxed">{plan.desc}</span>
-                </div>
+                </button>
               ))}
             </div>
           </section>
@@ -143,6 +150,7 @@ export function WelcomeModal() {
           </Button>
         </div>
       </div>
+      {purchase && <PaymentDialog item={purchase} onClose={() => setPurchase(null)} />}
     </div>
   )
 }

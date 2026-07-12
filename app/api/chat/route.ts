@@ -32,8 +32,21 @@ const classificationSchema = z.object({
   clarificationNeeded: z.boolean().describe("True if a clarifying question must be asked before analysis"),
   clarificationQuestion: z.string().describe("The clarifying question in the user's language, empty if not needed"),
   clarificationOptions: z
-    .array(z.string())
-    .describe("2-4 short answer options for the clarifying question, empty if not needed"),
+    .array(
+      z.discriminatedUnion("kind", [
+        z.object({
+          kind: z.literal("send"),
+          label: z.string().describe("Short text displayed on a concrete-answer button"),
+          value: z.string().describe("Concrete answer to send immediately"),
+        }),
+        z.object({
+          kind: z.literal("input"),
+          label: z.string().describe("Short action label displayed on a manual-input button"),
+          placeholder: z.string().describe("Specific example of what the user should type"),
+        }),
+      ]),
+    )
+    .describe("2-4 concrete choices or manual-input actions, empty if not needed"),
 })
 
 const CLASSIFIER_PROMPT = `You are a sports query classifier for CarryAI, a match analysis service.
@@ -53,7 +66,9 @@ Rules:
 - If teams are clear and the discipline is obvious or was already clarified earlier in the conversation, set clarificationNeeded=false.
 - If the message is a general question not about a match (greeting, question about the service), set isMatchQuery=false and clarificationNeeded=false.
 - Always write clarificationQuestion and options in the SAME LANGUAGE as the user's message.
-- Options must be short (2-6 words) and concrete.`
+- Options must be short and useful. A concrete answer such as "Dota 2" or "NAVI vs Spirit" uses kind="send" and value equal to the answer.
+- NEVER send action labels such as "Указать команды", "Указать дату", "Другой матч" or "Custom teams" as answers. These must use kind="input" and include a specific placeholder such as "Напишите: NAVI vs Team Spirit, 15 июля".
+- Prefer one manual-input action plus genuinely concrete choices. Do not offer vague choices like "Обе игры" when the user asked about one match.`
 
 function analystPrompt(mode: AnalysisMode, lang: "ru" | "en"): string {
   const langRule =

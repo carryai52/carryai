@@ -51,6 +51,23 @@ pnpm db:migrate
 pnpm db:studio
 ```
 
+## AI model configuration
+
+Model IDs can be changed in Vercel without editing application code:
+
+- `GEMINI_ANALYSIS_MODEL` — primary model for user-facing analysis with sports tools.
+- `GROQ_STRUCTURED_MODEL` — fast classifier that must support structured JSON output.
+- `GROQ_TOOLS_MODEL` — Groq fallback that must support reliable multi-step tool calling.
+- `OPENROUTER_MODEL` — final fallback when Gemini and Groq candidates fail.
+
+The fallback order is Gemini → Groq → OpenRouter for analysis and Groq → Gemini → OpenRouter for classification. Only replace these values with provider-compatible model IDs; an incompatible structured-output or tool-calling model will be skipped by the fallback chain.
+
+API keys can be rotated by adding suffixes `_2` through `_10`, for example `GEMINI_API_KEY_2`.
+
+## Payments
+
+The current checkout dialog is a non-charging placeholder. Do not enable its final action until a hosted checkout provider, signed webhooks, idempotent order records, and server-side token fulfillment are implemented.
+
 ## Deployment
 
 The production application is deployed at [carryai.vercel.app](https://carryai.vercel.app). Changes merged into `main` are deployed through the connected Vercel project.

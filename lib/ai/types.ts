@@ -2,9 +2,13 @@ import type { UIMessage } from "ai"
 
 export type AnalysisMode = "instant" | "medium" | "high" | "full"
 
+export type ClarificationOption =
+  | { kind: "send"; label: string; value: string }
+  | { kind: "input"; label: string; placeholder: string }
+
 export interface ClarificationData {
   question: string
-  options: string[]
+  options: ClarificationOption[]
 }
 
 export type CarryUIMessage = UIMessage<

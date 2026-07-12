@@ -19,6 +19,9 @@ export const user = pgTable("user", {
   tokens: integer("tokens").notNull().default(5),
   isAdmin: boolean("isAdmin").notNull().default(false),
   telegramChatId: text("telegramChatId"),
+  telegramUsername: text("telegramUsername"),
+  telegramFirstName: text("telegramFirstName"),
+  telegramLastName: text("telegramLastName"),
   lastSeenAt: timestamp("lastSeenAt"),
 })
 
@@ -73,6 +76,9 @@ export const phoneVerification = pgTable("phone_verification", {
   verified: boolean("verified").notNull().default(false),
   attempts: integer("attempts").notNull().default(0),
   telegramChatId: text("telegramChatId"),
+  telegramUsername: text("telegramUsername"),
+  telegramFirstName: text("telegramFirstName"),
+  telegramLastName: text("telegramLastName"),
   loginToken: text("loginToken").unique(),
   createdAt: timestamp("createdAt").notNull().defaultNow(),
 })

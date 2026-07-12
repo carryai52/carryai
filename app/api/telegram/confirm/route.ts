@@ -4,6 +4,7 @@ import { auth } from "@/lib/auth"
 import { db } from "@/lib/db"
 import { phoneVerification, user } from "@/lib/db/schema"
 import { normalizePhone } from "@/lib/telegram"
+import { telegramProfileName } from "@/lib/telegram-profile"
 
 /** Promote a Telegram chat binding only after Better Auth verified the OTP. */
 export async function POST() {
@@ -15,7 +16,13 @@ export async function POST() {
 
   const normalized = normalizePhone(phone)
   const [verification] = await db
-    .select({ id: phoneVerification.id, telegramChatId: phoneVerification.telegramChatId })
+    .select({
+      id: phoneVerification.id,
+      telegramChatId: phoneVerification.telegramChatId,
+      telegramUsername: phoneVerification.telegramUsername,
+      telegramFirstName: phoneVerification.telegramFirstName,
+      telegramLastName: phoneVerification.telegramLastName,
+    })
     .from(phoneVerification)
     .where(
       and(
@@ -31,6 +38,13 @@ export async function POST() {
     return Response.json({ promoted: false })
   }
 
+  const telegramProfile = {
+    telegramUsername: verification.telegramUsername,
+    telegramFirstName: verification.telegramFirstName,
+    telegramLastName: verification.telegramLastName,
+  }
+  const profileName = telegramProfileName(telegramProfile)
+
   await db.transaction(async (tx) => {
     await tx
       .update(phoneVerification)
@@ -38,7 +52,11 @@ export async function POST() {
       .where(eq(phoneVerification.id, verification.id))
     await tx
       .update(user)
-      .set({ telegramChatId: verification.telegramChatId })
+      .set({
+        telegramChatId: verification.telegramChatId,
+        ...telegramProfile,
+        ...(profileName ? { name: profileName } : {}),
+      })
       .where(eq(user.id, session.user.id))
   })
 

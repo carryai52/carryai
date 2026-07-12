@@ -8,7 +8,8 @@ import { DefaultChatTransport } from "ai"
 import { ParticleOrb } from "@/components/particle-orb"
 import { ChatMessages } from "@/components/chat-messages"
 import { useI18n, type TranslationKey } from "@/lib/i18n"
-import type { AnalysisMode, CarryUIMessage } from "@/lib/ai/types"
+import type { AnalysisMode, CarryUIMessage, ClarificationOption } from "@/lib/ai/types"
+import { resolveClarificationAction } from "@/lib/ai/clarification"
 
 const chatTransport = new DefaultChatTransport({ api: "/api/chat" })
 
@@ -29,6 +30,7 @@ export function ChatArea() {
   const modeMenuRef = useRef<HTMLDivElement>(null)
   const chatIdRef = useRef<number | null>(null)
   const [tokensError, setTokensError] = useState(false)
+  const [clarificationPlaceholder, setClarificationPlaceholder] = useState<string | null>(null)
 
   const { messages, sendMessage, status, setMessages } = useChat<CarryUIMessage>({
     transport: chatTransport,
@@ -56,6 +58,7 @@ export function ChatArea() {
       { body: { mode: analysisMode, chatId: chatIdRef.current ?? undefined } },
     )
     setInputValue("")
+    setClarificationPlaceholder(null)
     requestAnimationFrame(() => {
       const el = inputRef.current
       if (el) {
@@ -99,6 +102,18 @@ export function ChatArea() {
         resizeInput()
       }
     })
+  }
+
+  const handleClarification = (option: ClarificationOption) => {
+    const action = resolveClarificationAction(option)
+    if (action.kind === "send") {
+      submitMessage(action.text)
+      return
+    }
+
+    setInputValue("")
+    setClarificationPlaceholder(action.placeholder ?? t("placeholder"))
+    requestAnimationFrame(() => inputRef.current?.focus())
   }
 
   const currentMode = ANALYSIS_MODES.find((m) => m.id === analysisMode)!
@@ -146,7 +161,7 @@ export function ChatArea() {
               </Button>
             </div>
             <div className="flex-1 w-full overflow-y-auto no-scrollbar min-h-0">
-              <ChatMessages messages={messages} status={status} onClarify={submitMessage} />
+              <ChatMessages messages={messages} status={status} onClarify={handleClarification} />
             </div>
           </>
         )}
@@ -264,7 +279,7 @@ export function ChatArea() {
                     submitMessage(inputValue)
                   }
                 }}
-                placeholder={t("placeholder")}
+                placeholder={clarificationPlaceholder ?? t("placeholder")}
                 className="no-scrollbar flex-1 min-w-0 bg-transparent border-none outline-none resize-none text-foreground placeholder:text-muted-foreground text-base font-normal leading-relaxed py-1.5 max-h-[200px] overflow-y-auto"
               />
 

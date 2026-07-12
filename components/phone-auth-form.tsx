@@ -118,7 +118,7 @@ export function PhoneAuthForm() {
                 aria-haspopup="listbox"
                 aria-expanded={pickerOpen}
               >
-                <span aria-hidden="true">{country.flag}</span>
+                <span className={`fi fi-${country.code.toLowerCase()} rounded-sm`} aria-hidden="true" />
                 <span className="font-medium">{country.dial}</span>
                 <ChevronDown className="w-4 h-4 text-muted-foreground" aria-hidden="true" />
               </button>
@@ -149,7 +149,7 @@ export function PhoneAuthForm() {
                     aria-label="Поиск страны"
                   />
                 </div>
-                <ul role="listbox" className="max-h-64 overflow-y-auto">
+                <ul role="listbox" className="country-scrollbar max-h-64 overflow-y-auto">
                   {filteredCountries.map((c) => (
                     <li key={`${c.code}-${c.dial}`}>
                       <button
@@ -163,7 +163,7 @@ export function PhoneAuthForm() {
                         }}
                         className="flex items-center gap-3 w-full px-3 py-2 text-sm text-foreground hover:bg-accent transition-colors text-left"
                       >
-                        <span aria-hidden="true">{c.flag}</span>
+                        <span className={`fi fi-${c.code.toLowerCase()} rounded-sm`} aria-hidden="true" />
                         <span className="flex-1 truncate">{c.name}</span>
                         <span className="text-muted-foreground">{c.dial}</span>
                       </button>

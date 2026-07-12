@@ -3,6 +3,7 @@ import { phoneVerification, user as userTable } from "@/lib/db/schema"
 import { and, desc, eq, gt } from "drizzle-orm"
 import { randomBytes } from "node:crypto"
 import { parseTelegramLoginToken } from "@/lib/telegram-login"
+import { telegramProfileFromSender, telegramProfileName } from "@/lib/telegram-profile"
 
 const TG_API = `https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}`
 
@@ -84,7 +85,7 @@ export async function handleTelegramUpdate(update: Record<string, unknown>) {
   const message = update.message as
     | {
         chat?: { id?: number }
-        from?: { id?: number }
+        from?: { id?: number; username?: string; first_name?: string; last_name?: string }
         text?: string
         contact?: { phone_number?: string; user_id?: number }
       }
@@ -122,6 +123,8 @@ export async function handleTelegramUpdate(update: Record<string, unknown>) {
       return
     }
     const normalized = normalizePhone(message.contact.phone_number)
+    const telegramProfile = telegramProfileFromSender(message.from ?? {})
+    const profileName = telegramProfileName(telegramProfile)
 
     // Find the latest pending code for this phone
     const [pending] = await db
@@ -140,13 +143,17 @@ export async function handleTelegramUpdate(update: Record<string, unknown>) {
     // Remember the chat id for this phone for future logins
     await db
       .update(phoneVerification)
-      .set({ telegramChatId: String(chatId) })
+      .set({ telegramChatId: String(chatId), ...telegramProfile })
       .where(eq(phoneVerification.phone, normalized))
 
     // Also persist on the user if they already exist
     await db
       .update(userTable)
-      .set({ telegramChatId: String(chatId) })
+      .set({
+        telegramChatId: String(chatId),
+        ...telegramProfile,
+        ...(profileName ? { name: profileName } : {}),
+      })
       .where(eq(userTable.phoneNumber, `+${normalized}`))
 
     if (pending) {

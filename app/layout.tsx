@@ -3,6 +3,7 @@ import type { Metadata } from "next"
 import { Space_Grotesk, Inter } from "next/font/google"
 import { Analytics } from "@vercel/analytics/next"
 import "./globals.css"
+import "flag-icons/css/flag-icons.min.css"
 
 const spaceGrotesk = Space_Grotesk({
   subsets: ["latin"],
