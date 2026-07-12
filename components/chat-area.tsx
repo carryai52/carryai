@@ -1,12 +1,14 @@
 "use client"
 
-import { Trophy, TrendingUp, BarChart3, Mic, ArrowUp, X, Check, Gauge, ChevronDown } from "lucide-react"
+import { Trophy, TrendingUp, BarChart3, Mic, ArrowUp, X, Check, Gauge, ChevronDown, Plus } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useEffect, useRef, useState } from "react"
+import { useChat } from "@ai-sdk/react"
+import { DefaultChatTransport } from "ai"
 import { ParticleOrb } from "@/components/particle-orb"
+import { ChatMessages } from "@/components/chat-messages"
 import { useI18n, type TranslationKey } from "@/lib/i18n"
-
-type AnalysisMode = "instant" | "medium" | "high" | "full"
+import type { AnalysisMode, CarryUIMessage } from "@/lib/ai/types"
 
 const ANALYSIS_MODES: { id: AnalysisMode; labelKey: TranslationKey; descKey: TranslationKey }[] = [
   { id: "instant", labelKey: "analysisInstant", descKey: "analysisInstantDesc" },
@@ -23,6 +25,51 @@ export function ChatArea() {
   const [modeMenuOpen, setModeMenuOpen] = useState(false)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const modeMenuRef = useRef<HTMLDivElement>(null)
+  const modeRef = useRef<AnalysisMode>(analysisMode)
+  modeRef.current = analysisMode
+
+  const chatIdRef = useRef<number | null>(null)
+  const [tokensError, setTokensError] = useState(false)
+
+  const { messages, sendMessage, status, setMessages } = useChat<CarryUIMessage>({
+    transport: new DefaultChatTransport({
+      api: "/api/chat",
+      body: () => ({ mode: modeRef.current, chatId: chatIdRef.current ?? undefined }),
+    }),
+    onData: (part) => {
+      if (part.type === "data-chatId") {
+        chatIdRef.current = (part.data as { chatId: number }).chatId
+      }
+    },
+    onError: (error) => {
+      if (error.message.includes("not_enough_tokens") || error.message.includes("402")) {
+        setTokensError(true)
+      }
+    },
+  })
+
+  const hasMessages = messages.length > 0
+  const isBusy = status === "submitted" || status === "streaming"
+
+  const submitMessage = (text: string) => {
+    const trimmed = text.trim()
+    if (!trimmed || isBusy) return
+    setTokensError(false)
+    sendMessage({ text: trimmed })
+    setInputValue("")
+    requestAnimationFrame(() => {
+      const el = inputRef.current
+      if (el) {
+        el.style.height = "auto"
+      }
+    })
+  }
+
+  const startNewChat = () => {
+    chatIdRef.current = null
+    setTokensError(false)
+    setMessages([])
+  }
 
   const resizeInput = () => {
     const el = inputRef.current
@@ -80,18 +127,46 @@ export function ChatArea() {
       />
 
       {/* Main Content */}
-      <div className="relative z-10 flex-1 flex flex-col items-center justify-center px-6 pb-6">
-        <div className="relative mb-8">
-          <ParticleOrb />
-        </div>
+      <div
+        className={`relative z-10 flex-1 flex flex-col items-center px-6 pb-6 min-h-0 ${
+          hasMessages ? "justify-end" : "justify-center"
+        }`}
+      >
+        {hasMessages && (
+          <>
+            <div className="absolute top-4 left-6 z-20">
+              <Button
+                variant="secondary"
+                size="sm"
+                className="btn-3d gap-2 bg-secondary/70 backdrop-blur-sm text-foreground hover:bg-accent"
+                onClick={startNewChat}
+                disabled={isBusy}
+              >
+                <Plus className="w-4 h-4" />
+                {t("newChat")}
+              </Button>
+            </div>
+            <div className="flex-1 w-full overflow-y-auto no-scrollbar min-h-0">
+              <ChatMessages messages={messages} status={status} onClarify={submitMessage} />
+            </div>
+          </>
+        )}
+
+        {!hasMessages && (
+          <div className="relative mb-8">
+            <ParticleOrb />
+          </div>
+        )}
 
         {/* Title */}
-        <h1 className="text-4xl font-semibold text-foreground mb-8 text-center font-[var(--font-heading)] tracking-tight text-balance">
-          {t("title")}
-        </h1>
+        {!hasMessages && (
+          <h1 className="text-4xl font-semibold text-foreground mb-8 text-center font-[var(--font-heading)] tracking-tight text-balance">
+            {t("title")}
+          </h1>
+        )}
 
         {/* Quick Actions */}
-        <div className="flex flex-wrap items-center justify-center gap-3 mb-8">
+        <div className={`flex-wrap items-center justify-center gap-3 mb-8 ${hasMessages ? "hidden" : "flex"}`}>
           <Button
             variant="secondary"
             className="btn-3d btn-glow gap-2 bg-gradient-to-br from-secondary/90 to-secondary/70 text-foreground hover:from-secondary/70 hover:to-secondary/50 backdrop-blur-sm shadow-lg font-medium"
@@ -120,6 +195,14 @@ export function ChatArea() {
 
         {/* Input Area */}
         <div className="w-full max-w-4xl">
+          {tokensError && (
+            <div
+              role="alert"
+              className="mb-3 rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive-foreground"
+            >
+              {t("notEnoughTokens")}
+            </div>
+          )}
           {isRecording && (
             <div className="mb-3 input-3d bg-gradient-to-r from-black/90 via-black/95 to-black/90 backdrop-blur-xl rounded-full border border-border/50 px-6 py-3 shadow-2xl animate-in slide-in-from-bottom-2 fade-in duration-300">
               <div className="flex items-center justify-between gap-6">
@@ -175,6 +258,12 @@ export function ChatArea() {
                 onChange={(e) => {
                   setInputValue(e.target.value)
                   resizeInput()
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                    e.preventDefault()
+                    submitMessage(inputValue)
+                  }
                 }}
                 placeholder={t("placeholder")}
                 className="no-scrollbar flex-1 min-w-0 bg-transparent border-none outline-none resize-none text-foreground placeholder:text-muted-foreground text-base font-normal leading-relaxed py-1.5 max-h-[200px] overflow-y-auto"
@@ -232,7 +321,9 @@ export function ChatArea() {
               <Button
                 size="icon"
                 aria-label="Send"
-                className="btn-3d btn-glow h-9 w-9 shrink-0 rounded-full bg-gradient-to-br from-primary via-gray-900 to-black hover:from-gray-900 hover:to-black text-white shadow-xl"
+                disabled={isBusy || !inputValue.trim()}
+                className="btn-3d btn-glow h-9 w-9 shrink-0 rounded-full bg-gradient-to-br from-primary via-gray-900 to-black hover:from-gray-900 hover:to-black text-white shadow-xl disabled:opacity-50"
+                onClick={() => submitMessage(inputValue)}
               >
                 <ArrowUp className="w-5 h-5" />
               </Button>
