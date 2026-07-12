@@ -17,9 +17,30 @@ const inter = Inter({
 })
 
 export const metadata: Metadata = {
-  title: "v0 App",
-  description: "Created with v0",
-  generator: "v0.app",
+  metadataBase: new URL("https://carryai.vercel.app"),
+  title: {
+    default: "CarryAI — анализ спортивных матчей",
+    template: "%s | CarryAI",
+  },
+  description:
+    "CarryAI анализирует форму команд, очные встречи и актуальные данные, чтобы дать аргументированный прогноз матча.",
+  applicationName: "CarryAI",
+  authors: [{ name: "CarryAI" }],
+  creator: "CarryAI",
+  publisher: "CarryAI",
+  openGraph: {
+    type: "website",
+    locale: "ru_RU",
+    url: "/",
+    siteName: "CarryAI",
+    title: "CarryAI — анализ спортивных матчей",
+    description: "Аргументированные прогнозы на основе формы, статистики и контекста матча.",
+  },
+  twitter: {
+    card: "summary",
+    title: "CarryAI — анализ спортивных матчей",
+    description: "Аргументированные прогнозы на основе формы, статистики и контекста матча.",
+  },
   icons: {
     icon: [
       {
@@ -45,7 +66,7 @@ export default function RootLayout({
   children: React.ReactNode
 }>) {
   return (
-    <html lang="en">
+    <html lang="ru">
       <body className={`${inter.variable} ${spaceGrotesk.variable} font-sans antialiased`}>
         {children}
         <Analytics />

@@ -10,6 +10,8 @@ import { ChatMessages } from "@/components/chat-messages"
 import { useI18n, type TranslationKey } from "@/lib/i18n"
 import type { AnalysisMode, CarryUIMessage } from "@/lib/ai/types"
 
+const chatTransport = new DefaultChatTransport({ api: "/api/chat" })
+
 const ANALYSIS_MODES: { id: AnalysisMode; labelKey: TranslationKey; descKey: TranslationKey }[] = [
   { id: "instant", labelKey: "analysisInstant", descKey: "analysisInstantDesc" },
   { id: "medium", labelKey: "analysisMedium", descKey: "analysisMediumDesc" },
@@ -25,17 +27,11 @@ export function ChatArea() {
   const [modeMenuOpen, setModeMenuOpen] = useState(false)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const modeMenuRef = useRef<HTMLDivElement>(null)
-  const modeRef = useRef<AnalysisMode>(analysisMode)
-  modeRef.current = analysisMode
-
   const chatIdRef = useRef<number | null>(null)
   const [tokensError, setTokensError] = useState(false)
 
   const { messages, sendMessage, status, setMessages } = useChat<CarryUIMessage>({
-    transport: new DefaultChatTransport({
-      api: "/api/chat",
-      body: () => ({ mode: modeRef.current, chatId: chatIdRef.current ?? undefined }),
-    }),
+    transport: chatTransport,
     onData: (part) => {
       if (part.type === "data-chatId") {
         chatIdRef.current = (part.data as { chatId: number }).chatId
@@ -55,7 +51,10 @@ export function ChatArea() {
     const trimmed = text.trim()
     if (!trimmed || isBusy) return
     setTokensError(false)
-    sendMessage({ text: trimmed })
+    sendMessage(
+      { text: trimmed },
+      { body: { mode: analysisMode, chatId: chatIdRef.current ?? undefined } },
+    )
     setInputValue("")
     requestAnimationFrame(() => {
       const el = inputRef.current

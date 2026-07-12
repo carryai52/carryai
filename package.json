@@ -1,12 +1,27 @@
 {
-  "name": "my-v0-project",
+  "name": "carryai",
   "version": "0.1.0",
   "private": true,
+  "packageManager": "pnpm@10.14.0",
+  "engines": {
+    "node": ">=20.19.0 <25"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild",
+      "unrs-resolver"
+    ]
+  },
   "scripts": {
     "build": "next build",
     "dev": "next dev",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate": "drizzle-kit migrate",
+    "db:studio": "drizzle-kit studio",
     "lint": "eslint .",
-    "start": "next start"
+    "start": "next start",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@ai-sdk/google": "^4.0.12",
@@ -62,9 +77,9 @@
     "next": "16.0.10",
     "next-themes": "^0.4.6",
     "pg": "^8.22.0",
-    "react": "19.2.0",
+    "react": "19.2.3",
     "react-day-picker": "9.8.0",
-    "react-dom": "19.2.0",
+    "react-dom": "19.2.3",
     "react-hook-form": "^7.60.0",
     "react-native": "latest",
     "react-resizable-panels": "^2.1.7",
@@ -74,7 +89,7 @@
     "tailwindcss-animate": "^1.0.7",
     "three": "latest",
     "vaul": "^1.1.2",
-    "zod": "3.25.76"
+    "zod": "^4.1.13"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.1.9",
@@ -83,9 +98,14 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "@types/three": "^0.185.1",
+    "dotenv": "^16.6.1",
+    "drizzle-kit": "^0.31.4",
+    "eslint": "^9.39.1",
+    "eslint-config-next": "16.0.10",
     "postcss": "^8.5",
     "tailwindcss": "^4.1.9",
     "tw-animate-css": "1.3.3",
-    "typescript": "^5"
+    "typescript": "^5",
+    "vitest": "^3.2.4"
   }
 }

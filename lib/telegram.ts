@@ -1,6 +1,8 @@
 import { db } from "@/lib/db"
 import { phoneVerification, user as userTable } from "@/lib/db/schema"
 import { and, desc, eq, gt } from "drizzle-orm"
+import { randomBytes } from "node:crypto"
+import { parseTelegramLoginToken } from "@/lib/telegram-login"
 
 const TG_API = `https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}`
 
@@ -31,12 +33,19 @@ async function tgSendMessage(chatId: string | number, text: string, replyMarkup?
 export async function sendOtpViaTelegram(phone: string, code: string) {
   const normalized = normalizePhone(phone)
   const expiresAt = new Date(Date.now() + 5 * 60 * 1000)
+  const loginToken = randomBytes(18).toString("base64url")
 
   // Known chat id from a previous verification or existing user?
   const [existingVerif] = await db
     .select({ telegramChatId: phoneVerification.telegramChatId })
     .from(phoneVerification)
-    .where(and(eq(phoneVerification.phone, normalized), gt(phoneVerification.createdAt, new Date(Date.now() - 30 * 24 * 3600 * 1000))))
+    .where(
+      and(
+        eq(phoneVerification.phone, normalized),
+        eq(phoneVerification.verified, true),
+        gt(phoneVerification.createdAt, new Date(Date.now() - 30 * 24 * 3600 * 1000)),
+      ),
+    )
     .orderBy(desc(phoneVerification.id))
     .limit(1)
 
@@ -55,6 +64,7 @@ export async function sendOtpViaTelegram(phone: string, code: string) {
     code,
     expiresAt,
     telegramChatId: chatId,
+    loginToken,
   })
 
   if (chatId) {
@@ -82,6 +92,28 @@ export async function handleTelegramUpdate(update: Record<string, unknown>) {
   if (!message?.chat?.id) return
 
   const chatId = message.chat.id
+  const loginToken = parseTelegramLoginToken(message.text)
+
+  if (loginToken) {
+    // The deep link only proves that the browser had a current login request.
+    // Never trust its Telegram chat id until this sender shares their own contact.
+    const linked = await db
+      .select({ id: phoneVerification.id })
+      .from(phoneVerification)
+      .where(
+        and(
+          eq(phoneVerification.loginToken, loginToken),
+          eq(phoneVerification.verified, false),
+          gt(phoneVerification.expiresAt, new Date()),
+        ),
+      )
+      .limit(1)
+
+    if (linked.length === 0) {
+      await tgSendMessage(chatId, "Ссылка на вход устарела. Запросите новый код на сайте CarryAI.")
+      return
+    }
+  }
 
   if (message.contact?.phone_number) {
     // Only trust the contact if it belongs to the sender

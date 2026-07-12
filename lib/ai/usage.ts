@@ -24,7 +24,7 @@ export function trackApiUsage(opts: { provider: string; keyLabel: string; error?
         rateLimited: sql`${apiUsage.rateLimited} OR ${rateLimited}`,
       },
     })
-    .catch((e) => console.error("[v0] trackApiUsage failed:", e instanceof Error ? e.message : e))
+    .catch((e) => console.error("[carryai] trackApiUsage failed:", e instanceof Error ? e.message : e))
 }
 
 /** Known daily limits per provider key (free tiers), for the admin dashboard. */

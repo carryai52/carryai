@@ -3,7 +3,7 @@
 import { auth } from "@/lib/auth"
 import { db } from "@/lib/db"
 import { user, chat, chatMessage, apiUsage } from "@/lib/db/schema"
-import { and, desc, eq, gte, sql } from "drizzle-orm"
+import { desc, eq, sql } from "drizzle-orm"
 import { headers } from "next/headers"
 
 /** Throws unless the current session belongs to an admin. */

@@ -1,5 +1,12 @@
 import { tool } from "ai"
 import { z } from "zod"
+import { summarizeH2HMarket } from "./odds"
+
+const toolTimeoutMs = Math.min(Math.max(Number(process.env.CARRY_TOOL_TIMEOUT_MS) || 10_000, 2_000), 30_000)
+
+function provenance(source: string) {
+  return { source, fetchedAt: new Date().toISOString() }
+}
 
 function collectKeys(prefix: string): string[] {
   const keys: string[] = []
@@ -24,7 +31,7 @@ async function fetchWithKeyRotation(
   for (const key of keys) {
     try {
       const { url, headers } = buildRequest(key)
-      const res = await fetch(url, { headers })
+      const res = await fetch(url, { headers, cache: "no-store", signal: AbortSignal.timeout(toolTimeoutMs) })
       if (res.ok) return await res.json()
       lastStatus = res.status
       // rotate only on auth/rate-limit errors; other errors won't be fixed by a new key
@@ -67,6 +74,7 @@ export const sportsTools = {
       )
       if (Array.isArray(data)) {
         return data.map((m: Record<string, unknown>) => ({
+          ...provenance("PandaScore"),
           name: m.name,
           status: m.status,
           begin_at: m.begin_at,
@@ -115,7 +123,11 @@ export const sportsTools = {
             results: m.results,
           }))
         : matches
-      return { team: { id: team.id, name: team.name, acronym: team.acronym }, recentMatches: recent }
+      return {
+        ...provenance("PandaScore"),
+        team: { id: team.id, name: team.name, acronym: team.acronym },
+        recentMatches: recent,
+      }
     },
   }),
 
@@ -162,6 +174,7 @@ export const sportsTools = {
           const teamsObj = f.teams as Record<string, { name?: string; winner?: boolean | null }> | undefined
           const goals = f.goals as Record<string, unknown> | undefined
           return {
+            id: fixture?.id,
             date: fixture?.date,
             status: (fixture?.status as Record<string, unknown>)?.short,
             tournament: league?.name,
@@ -175,9 +188,72 @@ export const sportsTools = {
       }
 
       return {
+        ...provenance("API-Football"),
         team: { id: found.id, name: found.name, national: found.national },
         upcomingFixtures: simplify(next),
         recentResults: simplify(last),
+      }
+    },
+  }),
+
+  getFootballMatchContext: tool({
+    description:
+      "Get verified context for an exact football fixture: venue, referee, confirmed lineups, team statistics and reported injuries. Call only after searchFootballMatches returned the fixture id.",
+    inputSchema: z.object({
+      fixtureId: z.number().int().positive().describe("API-Football fixture id from searchFootballMatches"),
+    }),
+    execute: async ({ fixtureId }) => {
+      const [fixtureData, injuryData] = await Promise.all([
+        fetchWithKeyRotation(
+          (key) => ({
+            url: `https://v3.football.api-sports.io/fixtures?id=${fixtureId}`,
+            headers: { "x-apisports-key": key },
+          }),
+          "API_SPORTS_KEY",
+        ),
+        fetchWithKeyRotation(
+          (key) => ({
+            url: `https://v3.football.api-sports.io/injuries?fixture=${fixtureId}`,
+            headers: { "x-apisports-key": key },
+          }),
+          "API_SPORTS_KEY",
+        ),
+      ])
+
+      const match = (fixtureData as { response?: Array<Record<string, unknown>> }).response?.[0]
+      if (!match) return { error: "Fixture context not found", raw: fixtureData }
+
+      const fixture = match.fixture as Record<string, unknown> | undefined
+      const venue = fixture?.venue as Record<string, unknown> | undefined
+      const lineups = (match.lineups as Array<Record<string, unknown>> | undefined) ?? []
+      const statistics = (match.statistics as Array<Record<string, unknown>> | undefined) ?? []
+      const injuries = (injuryData as { response?: Array<Record<string, unknown>> }).response ?? []
+
+      return {
+        ...provenance("API-Football"),
+        fixtureId,
+        venue: { name: venue?.name, city: venue?.city },
+        referee: fixture?.referee,
+        lineups: lineups.map((lineup) => ({
+          team: (lineup.team as Record<string, unknown> | undefined)?.name,
+          formation: lineup.formation,
+          confirmedStartXI: ((lineup.startXI as Array<Record<string, unknown>> | undefined) ?? []).map(
+            (entry) => (entry.player as Record<string, unknown> | undefined)?.name,
+          ),
+        })),
+        statistics: statistics.map((teamStats) => ({
+          team: (teamStats.team as Record<string, unknown> | undefined)?.name,
+          values: ((teamStats.statistics as Array<Record<string, unknown>> | undefined) ?? []).map((stat) => ({
+            type: stat.type,
+            value: stat.value,
+          })),
+        })),
+        reportedInjuries: injuries.map((entry) => ({
+          team: (entry.team as Record<string, unknown> | undefined)?.name,
+          player: (entry.player as Record<string, unknown> | undefined)?.name,
+          type: (entry.player as Record<string, unknown> | undefined)?.type,
+          reason: (entry.player as Record<string, unknown> | undefined)?.reason,
+        })),
       }
     },
   }),
@@ -199,19 +275,23 @@ export const sportsTools = {
       )
       const resp = data as { response?: Array<Record<string, unknown>> }
       if (!resp.response) return data
-      return resp.response.map((f) => {
-        const fixture = f.fixture as Record<string, unknown> | undefined
-        const league = f.league as Record<string, unknown> | undefined
-        const teamsObj = f.teams as Record<string, { name?: string; winner?: boolean | null }> | undefined
-        const goals = f.goals as Record<string, unknown> | undefined
-        return {
-          date: fixture?.date,
-          tournament: league?.name,
-          home: teamsObj?.home?.name,
-          away: teamsObj?.away?.name,
-          score: goals ? `${goals.home ?? "-"}:${goals.away ?? "-"}` : undefined,
-        }
-      })
+      return {
+        ...provenance("API-Football"),
+        matches: resp.response.map((f) => {
+          const fixture = f.fixture as Record<string, unknown> | undefined
+          const league = f.league as Record<string, unknown> | undefined
+          const teamsObj = f.teams as Record<string, { name?: string; winner?: boolean | null }> | undefined
+          const goals = f.goals as Record<string, unknown> | undefined
+          return {
+            id: fixture?.id,
+            date: fixture?.date,
+            tournament: league?.name,
+            home: teamsObj?.home?.name,
+            away: teamsObj?.away?.name,
+            score: goals ? `${goals.home ?? "-"}:${goals.away ?? "-"}` : undefined,
+          }
+        }),
+      }
     },
   }),
 
@@ -225,14 +305,19 @@ export const sportsTools = {
       try {
         const res = await fetch(
           `https://www.thesportsdb.com/api/v1/json/3/searchteams.php?t=${encodeURIComponent(teamName)}`,
+          { cache: "no-store", signal: AbortSignal.timeout(toolTimeoutMs) },
         )
         if (!res.ok) return { error: `TheSportsDB status ${res.status}` }
         const data = (await res.json()) as { teams?: Array<Record<string, unknown>> | null }
         if (!data.teams) return { info: "Team not found in TheSportsDB" }
         const team = data.teams[0]
-        const eventsRes = await fetch(`https://www.thesportsdb.com/api/v1/json/3/eventslast.php?id=${team.idTeam}`)
+        const eventsRes = await fetch(`https://www.thesportsdb.com/api/v1/json/3/eventslast.php?id=${team.idTeam}`, {
+          cache: "no-store",
+          signal: AbortSignal.timeout(toolTimeoutMs),
+        })
         const events = eventsRes.ok ? ((await eventsRes.json()) as { results?: unknown }) : null
         return {
+          ...provenance("TheSportsDB"),
           team: { name: team.strTeam, sport: team.strSport, league: team.strLeague },
           recentEvents: events?.results ?? [],
         }
@@ -283,12 +368,17 @@ export const sportsTools = {
           )
           if (filtered.length > 0) events = filtered
         }
-        return events.slice(0, 10).map((ev) => ({
-          home_team: ev.home_team,
-          away_team: ev.away_team,
-          commence_time: ev.commence_time,
-          odds: ((ev.bookmakers as Array<Record<string, unknown>>) ?? []).slice(0, 2),
-        }))
+        return events.slice(0, 10).map((ev) => {
+          const bookmakers = (ev.bookmakers as Array<Record<string, unknown>>) ?? []
+          return {
+            ...provenance("The Odds API"),
+            home_team: ev.home_team,
+            away_team: ev.away_team,
+            commence_time: ev.commence_time,
+            marketConsensus: summarizeH2HMarket(bookmakers),
+            sampleBookmakers: bookmakers.slice(0, 2),
+          }
+        })
       }
       return data
     },

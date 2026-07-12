@@ -4,10 +4,12 @@ import { useMemo, useRef, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { authClient } from "@/lib/auth-client"
 import { countries, type Country } from "@/lib/countries"
-import { ChevronDown, Loader2, Phone, Search, ShieldCheck } from "lucide-react"
+import { ChevronDown, Loader2, Phone, Search, Send, ShieldCheck } from "lucide-react"
 import { useRouter } from "next/navigation"
+import { buildTelegramLoginUrl } from "@/lib/telegram-login"
 
-const TELEGRAM_BOT_URL = "https://t.me/carryaibot"
+const TELEGRAM_BOT_USERNAME = process.env.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME ?? "carryaibot"
+const DEFAULT_TELEGRAM_BOT_URL = buildTelegramLoginUrl(TELEGRAM_BOT_USERNAME, null)
 
 type Step = "phone" | "code"
 
@@ -21,6 +23,7 @@ export function PhoneAuthForm() {
   const [code, setCode] = useState("")
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [telegramBotUrl, setTelegramBotUrl] = useState(DEFAULT_TELEGRAM_BOT_URL)
   const codeInputRef = useRef<HTMLInputElement>(null)
 
   const fullPhone = `${country.dial}${localNumber.replace(/\D/g, "")}`
@@ -43,6 +46,17 @@ export function PhoneAuthForm() {
       if (err) {
         setError(err.message ?? "Не удалось отправить код")
       } else {
+        const linkResponse = await fetch("/api/telegram/login-link", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ phone: fullPhone }),
+        })
+        if (linkResponse.ok) {
+          const link = (await linkResponse.json()) as { startToken?: string }
+          if (link.startToken) {
+            setTelegramBotUrl(buildTelegramLoginUrl(TELEGRAM_BOT_USERNAME, link.startToken))
+          }
+        }
         setStep("code")
         requestAnimationFrame(() => codeInputRef.current?.focus())
       }
@@ -68,6 +82,7 @@ export function PhoneAuthForm() {
       if (err) {
         setError(err.message === "Invalid OTP" ? "Неверный код" : (err.message ?? "Ошибка проверки кода"))
       } else {
+        await fetch("/api/telegram/confirm", { method: "POST" }).catch(() => null)
         router.push("/")
         router.refresh()
       }
@@ -171,12 +186,12 @@ export function PhoneAuthForm() {
           <div className="rounded-lg bg-secondary/60 border border-border p-3 text-xs text-muted-foreground leading-relaxed">
             Код придёт в Telegram. Если вы входите впервые, откройте бота{" "}
             <a
-              href={TELEGRAM_BOT_URL}
+              href={telegramBotUrl}
               target="_blank"
               rel="noopener noreferrer"
               className="text-foreground font-medium underline underline-offset-2"
             >
-              @carryaibot
+              @{TELEGRAM_BOT_USERNAME}
             </a>{" "}
             и подтвердите номер кнопкой «Поделиться контактом» — бот сразу пришлёт код.
           </div>
@@ -213,15 +228,22 @@ export function PhoneAuthForm() {
             {loading ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> : "Войти"}
           </Button>
 
+          <Button asChild variant="outline" className="h-11 w-full">
+            <a href={telegramBotUrl} target="_blank" rel="noopener noreferrer">
+              <Send className="w-4 h-4" aria-hidden="true" />
+              Открыть Telegram и получить код
+            </a>
+          </Button>
+
           <div className="rounded-lg bg-secondary/60 border border-border p-3 text-xs text-muted-foreground leading-relaxed">
             Не пришёл код? Откройте{" "}
             <a
-              href={TELEGRAM_BOT_URL}
+              href={telegramBotUrl}
               target="_blank"
               rel="noopener noreferrer"
               className="text-foreground font-medium underline underline-offset-2"
             >
-              @carryaibot
+              @{TELEGRAM_BOT_USERNAME}
             </a>
             , нажмите Start и подтвердите номер — код придёт мгновенно.
           </div>
@@ -232,6 +254,7 @@ export function PhoneAuthForm() {
               setStep("phone")
               setCode("")
               setError(null)
+              setTelegramBotUrl(DEFAULT_TELEGRAM_BOT_URL)
             }}
             className="text-sm text-muted-foreground hover:text-foreground transition-colors"
           >

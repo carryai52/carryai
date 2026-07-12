@@ -7,18 +7,20 @@ import {
   Output,
 } from "ai"
 import { z } from "zod"
-import { and, eq, sql } from "drizzle-orm"
+import { and, eq } from "drizzle-orm"
 import { headers } from "next/headers"
 import { withModelFallback } from "@/lib/ai/providers"
+import { getModeCost, normalizeAnalysisMode } from "@/lib/ai/chat-policy"
 import { sportsTools } from "@/lib/ai/sports-tools"
 import type { AnalysisMode, CarryUIMessage } from "@/lib/ai/types"
 import { auth } from "@/lib/auth"
 import { db } from "@/lib/db"
 import { chat, chatMessage, user } from "@/lib/db/schema"
+import { persistClarification, settleCompletedAnalysis } from "@/lib/db/chat-service"
 
 export const maxDuration = 60
 
-const MODE_COST: Record<AnalysisMode, number> = { instant: 1, medium: 3, high: 5, full: 10 }
+const maxToolSteps = Math.min(Math.max(Number(process.env.CARRY_MAX_TOOL_STEPS) || 10, 2), 15)
 
 const classificationSchema = z.object({
   teams: z.array(z.string()).describe("Normalized full team names mentioned in the query"),
@@ -69,11 +71,13 @@ CORE RULES:
 1. ALWAYS produce a prediction with win probabilities summing to 100%. NEVER refuse, never say "not enough information". The ONLY exception: when you cannot identify WHICH match the user means (rule 2) — then ask one clarifying question instead.
 2. FIRST identify the exact match via tools. Name the match at the start — but take the tournament, stage and date STRICTLY from the fetched fixture data (the "tournament" and "round" fields). NEVER guess or assume the competition name: if the data says FIFA World Cup, say ЧМ; if it says UEFA Euro Qualifiers, say квалификация Евро. If tools returned NO upcoming fixture between these teams, DO NOT analyze a hypothetical matchup — instead ask the user a short clarifying question: which match do they mean? If tools returned other upcoming fixtures for these teams, list them as options ("В ближайшее время я вижу у Англии матч с Сербией 15 июня и с Андоррой 18 июня — какой из них вас интересует? Или вы про другую встречу?"). This clarification replaces the prediction — no probabilities in that case.
 3. Write ONE coherent, flowing story — explain WHY the numbers are what they are, weaving form, head-to-head and context together. No rigid sections, no "Team form:" headers. Short paragraphs, natural flow.
-4. Bold the probabilities once, early: "**Англия: 75%** — **Норвегия: 25%**". Every number must follow from fetched data — do not invent statistics.
+4. Bold the probabilities once, early: "**Англия: 75%** — **Норвегия: 25%**". Every number must follow from fetched data — do not invent statistics. Use whole percentages; false precision is not confidence.
 5. Include the most likely scoreline(s): "самый вероятный счёт — 2:1 или 2:0" (esports: "2:0 или 2:1 по картам").
-6. YOU do the research — never ask the user for information you can find yourself (injuries, news, form, lineups, odds: that's YOUR job via tools and knowledge). You may ONLY invite the user to share what genuinely cannot be known in advance: hero/agent picks once the draft starts (Dota 2, LoL, Valorant) or the announced starting lineup right before kickoff. One short sentence at most, and only when relevant.
-7. NEVER mention tools, functions, APIs, errors or internal mechanics. If data sources failed, silently use your knowledge and just note the estimate is based on the teams' historical level. Words like "function", "API", "tool" must NEVER appear.
-8. Be objective — this is analytics, not betting advice. If the user asks about bets/handicaps, you may discuss which outcomes look over- or under-priced, but frame it as analysis, add that odds move and nothing is guaranteed.`
+6. EVIDENCE ORDER: exact fixture identity and date first; then vig-free market consensus when available; then recent form; then head-to-head. Head-to-head from old seasons is weak evidence. Do not double-count the same signal.
+7. Injuries, confirmed lineups, roster changes and breaking news may be used ONLY when they are explicitly present in fetched current data. Never reconstruct them from model memory. If they are unavailable, say briefly that they are not verified and do not use them to move the probabilities.
+8. NEVER mention tools, functions, APIs, errors or internal mechanics. If current data is incomplete, be transparent about lower confidence and base the estimate only on the verified facts returned. Never invent a tournament, fixture, statistic, injury, lineup or bookmaker number.
+9. CALIBRATION: when marketConsensus is present, treat its vig-free probabilities as the neutral baseline. Move away from it only when recent verified evidence supports the adjustment, and explain that evidence. Market probability is a reference point, not proof.
+10. Be objective — this is analytics, not betting advice. If the user asks about bets/handicaps, you may discuss which outcomes look over- or under-priced, but frame it as analysis, add that odds move and nothing is guaranteed.`
 
   const modes: Record<AnalysisMode, string> = {
     instant: `${base}
@@ -84,10 +88,10 @@ MODE: INSTANT (1 token). Very short: identify the match if trivially known, give
 MODE: MEDIUM (3 tokens). Use 1-2 tool calls to find the match and recent form. A compact but lively answer: probabilities, likely score, the main reasons in 1-2 paragraphs.`,
     high: `${base}
 
-MODE: HIGH (5 tokens). Use tools thoroughly: the exact fixture, both teams' recent form, head-to-head. A full analytical story: probabilities, likely score, form, history, rosters/motivation — all as flowing text.`,
+MODE: HIGH (5 tokens). Use tools thoroughly: the exact fixture, both teams' recent form, head-to-head, and getFootballMatchContext for football. A full analytical story: probabilities, likely score, verified form and available confirmed team context — all as flowing text.`,
     full: `${base}
 
-MODE: FULL (10 tokens). Maximum depth: exact fixture, form of both teams, head-to-head, AND bookmaker odds — call getMatchOdds (use listOddsSports first if unsure of the key) and compare your probabilities against the market ("букмекеры дают на Англию ~1.45, что соответствует ~69% — я оцениваю чуть выше"). Also cover risks and upset scenarios. Still one coherent narrative, not sections.`,
+MODE: FULL (10 tokens). Maximum depth: exact fixture, form of both teams, head-to-head, verified match context for football, AND bookmaker odds — call getMatchOdds (use listOddsSports first if unsure of the key) and compare your probabilities against marketConsensus. Also cover risks and upset scenarios. Still one coherent narrative, not sections.`,
   }
   return modes[mode] ?? modes.medium
 }
@@ -113,6 +117,11 @@ function lastUserText(messages: CarryUIMessage[]): string {
   )
 }
 
+/** Stable AI SDK message id used to make retries idempotent. */
+function lastUserMessageId(messages: CarryUIMessage[]): string | null {
+  return [...messages].reverse().find((message) => message.role === "user")?.id ?? null
+}
+
 export async function POST(req: Request) {
   const session = await auth.api.getSession({ headers: await headers() })
   if (!session?.user) {
@@ -120,17 +129,32 @@ export async function POST(req: Request) {
   }
   const userId = session.user.id
 
-  const {
-    messages,
-    mode = "medium",
-    chatId,
-  }: { messages: CarryUIMessage[]; mode?: AnalysisMode; chatId?: number } = await req.json()
+  const body: { messages?: CarryUIMessage[]; mode?: unknown; chatId?: number } = await req.json()
+  const messages = body.messages ?? []
+  const mode = normalizeAnalysisMode(body.mode)
+  const chatId = body.chatId
+
+  if (messages.length === 0) {
+    return Response.json({ error: "messages_required" }, { status: 400 })
+  }
 
   // Check the token balance up front
   const [dbUser] = await db.select({ tokens: user.tokens }).from(user).where(eq(user.id, userId))
-  const cost = MODE_COST[mode] ?? 3
+  const cost = getModeCost(mode)
   if (!dbUser || dbUser.tokens < cost) {
     return Response.json({ error: "not_enough_tokens" }, { status: 402 })
+  }
+
+  const clientMessageId = lastUserMessageId(messages)
+  if (clientMessageId) {
+    const [existingRequest] = await db
+      .select({ id: chatMessage.id })
+      .from(chatMessage)
+      .where(and(eq(chatMessage.userId, userId), eq(chatMessage.clientMessageId, clientMessageId)))
+      .limit(1)
+    if (existingRequest) {
+      return Response.json({ error: "duplicate_request" }, { status: 409 })
+    }
   }
 
   // Mark activity for the online counter
@@ -172,7 +196,7 @@ export async function POST(req: Request) {
       return output
     })
   } catch (error) {
-    console.error("[v0] Classification failed entirely, proceeding without it:", error)
+    console.error("[carryai] Classification failed entirely, proceeding without it:", error)
   }
 
   // Step 2a: if clarification is needed - stream a clarification data part with options.
@@ -183,19 +207,15 @@ export async function POST(req: Request) {
     classification.clarificationOptions.length > 0
   ) {
     // Persist the user message and the clarification
-    db.insert(chatMessage)
-      .values([
-        { chatId: activeChatId, userId, role: "user", content: userText, mode },
-        {
-          chatId: activeChatId,
-          userId,
-          role: "assistant",
-          content: `[Уточнение] ${classification.clarificationQuestion} Варианты: ${classification.clarificationOptions.join(" / ")}`,
-          mode,
-          tokensCharged: 0,
-        },
-      ])
-      .catch((e) => console.error("[v0] persist clarification failed:", e))
+    await persistClarification({
+      chatId: activeChatId,
+      userId,
+      clientMessageId,
+      userText,
+      mode,
+      question: classification.clarificationQuestion,
+      options: classification.clarificationOptions,
+    })
 
     const stream = createUIMessageStream<CarryUIMessage>({
       execute: ({ writer }) => {
@@ -223,28 +243,21 @@ export async function POST(req: Request) {
           system: analystPrompt(mode, detectLang(messages)),
           messages: modelMessages,
           tools: sportsTools,
-          stopWhen: isStepCount(10),
+          stopWhen: isStepCount(maxToolSteps),
         })
       })
 
-      // Charge tokens only after a successful analysis
-      await db
-        .update(user)
-        .set({ tokens: sql`GREATEST(${user.tokens} - ${cost}, 0)` })
-        .where(eq(user.id, userId))
-        .catch((e) => console.error("[v0] token charge failed:", e))
-
-      // Persist the user message and the answer
-      db.insert(chatMessage)
-        .values([
-          { chatId: activeChatId, userId, role: "user", content: userText, mode },
-          { chatId: activeChatId, userId, role: "assistant", content: text, mode, tokensCharged: cost },
-        ])
-        .catch((e) => console.error("[v0] persist messages failed:", e))
-      db.update(chat)
-        .set({ updatedAt: new Date() })
-        .where(eq(chat.id, activeChatId))
-        .catch(() => {})
+      // Charging, persistence and chat activity update either all succeed or
+      // all roll back. The conditional update prevents concurrent overspend.
+      await settleCompletedAnalysis({
+        chatId: activeChatId,
+        userId,
+        clientMessageId,
+        userText,
+        mode,
+        answer: text,
+        cost,
+      })
 
       const id = "analysis-1"
       writer.write({ type: "text-start", id })

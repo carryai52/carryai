@@ -1,4 +1,4 @@
-import { pgTable, text, timestamp, boolean, serial, integer, date, unique } from "drizzle-orm/pg-core"
+import { boolean, date, index, integer, pgTable, serial, text, timestamp, unique, uniqueIndex } from "drizzle-orm/pg-core"
 
 // --- Better Auth required tables -------------------------------------------
 // Column names are camelCase to match Better Auth's defaults. Do not rename.
@@ -73,27 +73,47 @@ export const phoneVerification = pgTable("phone_verification", {
   verified: boolean("verified").notNull().default(false),
   attempts: integer("attempts").notNull().default(0),
   telegramChatId: text("telegramChatId"),
+  loginToken: text("loginToken").unique(),
   createdAt: timestamp("createdAt").notNull().defaultNow(),
 })
 
-export const chat = pgTable("chat", {
-  id: serial("id").primaryKey(),
-  userId: text("userId").notNull(),
-  title: text("title").notNull().default("Новый чат"),
-  createdAt: timestamp("createdAt").notNull().defaultNow(),
-  updatedAt: timestamp("updatedAt").notNull().defaultNow(),
-})
+export const chat = pgTable(
+  "chat",
+  {
+    id: serial("id").primaryKey(),
+    userId: text("userId")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    title: text("title").notNull().default("Новый чат"),
+    createdAt: timestamp("createdAt").notNull().defaultNow(),
+    updatedAt: timestamp("updatedAt").notNull().defaultNow(),
+  },
+  (t) => [index("chat_user_id_idx").on(t.userId), index("chat_updated_at_idx").on(t.updatedAt)],
+)
 
-export const chatMessage = pgTable("chat_message", {
-  id: serial("id").primaryKey(),
-  chatId: integer("chatId").notNull(),
-  userId: text("userId").notNull(),
-  role: text("role").notNull(), // 'user' | 'assistant'
-  content: text("content").notNull(),
-  mode: text("mode"),
-  tokensCharged: integer("tokensCharged").notNull().default(0),
-  createdAt: timestamp("createdAt").notNull().defaultNow(),
-})
+export const chatMessage = pgTable(
+  "chat_message",
+  {
+    id: serial("id").primaryKey(),
+    chatId: integer("chatId")
+      .notNull()
+      .references(() => chat.id, { onDelete: "cascade" }),
+    userId: text("userId")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    clientMessageId: text("clientMessageId"),
+    role: text("role").notNull(), // 'user' | 'assistant'
+    content: text("content").notNull(),
+    mode: text("mode"),
+    tokensCharged: integer("tokensCharged").notNull().default(0),
+    createdAt: timestamp("createdAt").notNull().defaultNow(),
+  },
+  (t) => [
+    index("chat_message_chat_id_idx").on(t.chatId),
+    index("chat_message_user_id_idx").on(t.userId),
+    uniqueIndex("chat_message_user_client_id_uidx").on(t.userId, t.clientMessageId),
+  ],
+)
 
 export const apiUsage = pgTable(
   "api_usage",

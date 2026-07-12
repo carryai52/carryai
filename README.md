@@ -1,33 +1,56 @@
-# carryai
+# CarryAI
 
-This is a [Next.js](https://nextjs.org) project bootstrapped with [v0](https://v0.app).
+CarryAI is a sports and esports match analysis service. It combines current fixtures, recent form, head-to-head history and market odds with an AI analysis pipeline.
 
-## Built with v0
+## Stack
 
-This repository is linked to a [v0](https://v0.app) project. You can continue developing by visiting the link below -- start new chats to make changes, and v0 will push commits directly to this repo. Every merge to `main` will automatically deploy.
+- Next.js 16 and React 19
+- AI SDK with Gemini, Groq and OpenRouter fallback
+- PostgreSQL (Neon) with Drizzle ORM
+- Better Auth with phone verification through Telegram
+- Vercel deployment and analytics
 
-[Continue working on v0 →](https://v0.app/chat/projects/prj_o64qkTIeJJYnjL29FiBb6YPRIAf6)
+## Local development
 
-## Getting Started
-
-First, run the development server:
+Requirements: Node.js 22 and pnpm 10.14.0.
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
+corepack enable
+pnpm install --frozen-lockfile
+cp .env.example .env.local
+pnpm db:migrate
 pnpm dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Open `http://localhost:3000`.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+To download configured environment variables from the linked Vercel project:
 
-## Learn More
+```bash
+vercel link --team <team> --project <project>
+vercel env pull .env.local --environment=production
+```
 
-To learn more, take a look at the following resources:
+Never commit `.env.local` or API credentials.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-- [v0 Documentation](https://v0.app/docs) - learn about v0 and how to use it.
+## Quality checks
+
+```bash
+pnpm typecheck
+pnpm test
+pnpm build
+```
+
+## Database
+
+The application uses `DATABASE_URL` at runtime. Migration commands use `DATABASE_URL_UNPOOLED` when available to avoid running schema changes through a pooler.
+
+```bash
+pnpm db:generate
+pnpm db:migrate
+pnpm db:studio
+```
+
+## Deployment
+
+The production application is deployed at [carryai.vercel.app](https://carryai.vercel.app). Changes merged into `main` are deployed through the connected Vercel project.

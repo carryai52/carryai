@@ -33,8 +33,8 @@ export interface ModelCandidate {
 export type ModelTask = "structured" | "tools"
 
 const GROQ_MODEL_BY_TASK: Record<ModelTask, string> = {
-  structured: "openai/gpt-oss-120b",
-  tools: "llama-3.3-70b-versatile",
+  structured: process.env.GROQ_STRUCTURED_MODEL ?? "openai/gpt-oss-120b",
+  tools: process.env.GROQ_TOOLS_MODEL ?? "llama-3.3-70b-versatile",
 }
 
 /**
@@ -56,12 +56,15 @@ export function getModelCandidates(task: ModelTask): ModelCandidate[] {
 
   const geminiCandidates: ModelCandidate[] = collectKeys("GEMINI_API_KEY").map((key, i) => {
     const google = createGoogleGenerativeAI({ apiKey: key })
-    return { label: `gemini-key${i + 1}`, model: google("gemini-2.5-flash") }
+    return { label: `gemini-key${i + 1}`, model: google(process.env.GEMINI_ANALYSIS_MODEL ?? "gemini-2.5-flash") }
   })
 
   const openrouterCandidates: ModelCandidate[] = collectKeys("OPENROUTER_API_KEY").map((key, i) => {
     const openrouter = createOpenRouter({ apiKey: key })
-    return { label: `openrouter-key${i + 1}`, model: openrouter.chat("meta-llama/llama-3.3-70b-instruct:free") }
+    return {
+      label: `openrouter-key${i + 1}`,
+      model: openrouter.chat(process.env.OPENROUTER_MODEL ?? "meta-llama/llama-3.3-70b-instruct:free"),
+    }
   })
 
   return task === "tools"
@@ -94,7 +97,7 @@ export async function withModelFallback<T>(
       const message = error instanceof Error ? error.message : String(error)
       const rateLimited = /429|rate.?limit|quota|exhausted/i.test(message)
       trackApiUsage({ provider, keyLabel: candidate.label, error: true, rateLimited })
-      console.error(`[v0] Model candidate ${candidate.label} failed:`, message)
+      console.error(`[carryai] Model candidate ${candidate.label} failed:`, message)
     }
   }
   throw lastError
