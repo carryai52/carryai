@@ -29,4 +29,18 @@ describe("database migrations", () => {
     expect(migration).toContain('"status" text DEFAULT \'pending\' NOT NULL')
     expect(migration).toContain('token_reservation_status_created_idx')
   })
+
+  it("adds idempotent billing storage and auditable checkout modes", () => {
+    const root = process.cwd()
+    const billing = readFileSync(join(root, "drizzle", "0004_whop_billing.sql"), "utf8")
+    const modes = readFileSync(join(root, "drizzle", "0005_whop_checkout_modes.sql"), "utf8")
+    expect(billing).toContain('CREATE TABLE "billing_order"')
+    expect(billing).toContain('CREATE TABLE "billing_webhook_event"')
+    expect(billing).toContain('CREATE TABLE "token_ledger"')
+    expect(billing).toContain('ADD COLUMN "planExpiresAt" timestamp')
+    expect(billing).toContain('billing_order_user_request_uidx')
+    expect(billing).toContain('token_ledger_billing_order_uidx')
+    expect(billing).toContain('token_ledger_external_reference_uidx')
+    expect(modes).toContain('ADD COLUMN "checkoutMode" text DEFAULT \'local\' NOT NULL')
+  })
 })

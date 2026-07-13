@@ -1,29 +1,34 @@
-import { boolean, date, index, integer, pgTable, serial, text, timestamp, unique, uniqueIndex } from "drizzle-orm/pg-core"
+import { boolean, date, index, integer, jsonb, pgTable, serial, text, timestamp, unique, uniqueIndex } from "drizzle-orm/pg-core"
 
 // --- Better Auth required tables -------------------------------------------
 // Column names are camelCase to match Better Auth's defaults. Do not rename.
 
-export const user = pgTable("user", {
-  id: text("id").primaryKey(),
-  name: text("name").notNull(),
-  email: text("email").notNull().unique(),
-  emailVerified: boolean("emailVerified").notNull().default(false),
-  image: text("image"),
-  createdAt: timestamp("createdAt").notNull().defaultNow(),
-  updatedAt: timestamp("updatedAt").notNull().defaultNow(),
-  // phone-number plugin
-  phoneNumber: text("phoneNumber").unique(),
-  phoneNumberVerified: boolean("phoneNumberVerified").notNull().default(false),
-  // aicarry fields
-  plan: text("plan").notNull().default("free"),
-  tokens: integer("tokens").notNull().default(5),
-  isAdmin: boolean("isAdmin").notNull().default(false),
-  telegramChatId: text("telegramChatId"),
-  telegramUsername: text("telegramUsername"),
-  telegramFirstName: text("telegramFirstName"),
-  telegramLastName: text("telegramLastName"),
-  lastSeenAt: timestamp("lastSeenAt"),
-})
+export const user = pgTable(
+  "user",
+  {
+    id: text("id").primaryKey(),
+    name: text("name").notNull(),
+    email: text("email").notNull().unique(),
+    emailVerified: boolean("emailVerified").notNull().default(false),
+    image: text("image"),
+    createdAt: timestamp("createdAt").notNull().defaultNow(),
+    updatedAt: timestamp("updatedAt").notNull().defaultNow(),
+    // phone-number plugin
+    phoneNumber: text("phoneNumber").unique(),
+    phoneNumberVerified: boolean("phoneNumberVerified").notNull().default(false),
+    // aicarry fields
+    plan: text("plan").notNull().default("free"),
+    planExpiresAt: timestamp("planExpiresAt"),
+    tokens: integer("tokens").notNull().default(5),
+    isAdmin: boolean("isAdmin").notNull().default(false),
+    telegramChatId: text("telegramChatId"),
+    telegramUsername: text("telegramUsername"),
+    telegramFirstName: text("telegramFirstName"),
+    telegramLastName: text("telegramLastName"),
+    lastSeenAt: timestamp("lastSeenAt"),
+  },
+  (t) => [index("user_plan_expires_idx").on(t.planExpiresAt)],
+)
 
 export const session = pgTable("session", {
   id: text("id").primaryKey(),
@@ -136,6 +141,82 @@ export const tokenReservation = pgTable(
   (t) => [
     index("token_reservation_user_id_idx").on(t.userId),
     index("token_reservation_status_created_idx").on(t.status, t.createdAt),
+  ],
+)
+
+export const billingOrder = pgTable(
+  "billing_order",
+  {
+    id: text("id").primaryKey(),
+    userId: text("userId")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    requestId: text("requestId").notNull(),
+    productId: text("productId").notNull(),
+    checkoutMode: text("checkoutMode").notNull().default("local"),
+    currency: text("currency").notNull(),
+    amount: integer("amount").notNull(),
+    status: text("status").notNull().default("creating"),
+    whopCheckoutConfigurationId: text("whopCheckoutConfigurationId"),
+    whopPlanId: text("whopPlanId"),
+    whopPaymentId: text("whopPaymentId"),
+    purchaseUrl: text("purchaseUrl"),
+    lastError: text("lastError"),
+    createdAt: timestamp("createdAt").notNull().defaultNow(),
+    updatedAt: timestamp("updatedAt").notNull().defaultNow(),
+    paidAt: timestamp("paidAt"),
+  },
+  (t) => [
+    uniqueIndex("billing_order_user_request_uidx").on(t.userId, t.requestId),
+    uniqueIndex("billing_order_whop_checkout_uidx").on(t.whopCheckoutConfigurationId),
+    uniqueIndex("billing_order_whop_payment_uidx").on(t.whopPaymentId),
+    index("billing_order_user_created_idx").on(t.userId, t.createdAt),
+    index("billing_order_status_updated_idx").on(t.status, t.updatedAt),
+    index("billing_order_whop_plan_idx").on(t.whopPlanId),
+  ],
+)
+
+export const billingWebhookEvent = pgTable(
+  "billing_webhook_event",
+  {
+    id: text("id").primaryKey(),
+    eventType: text("eventType").notNull(),
+    whopPaymentId: text("whopPaymentId"),
+    billingOrderId: text("billingOrderId").references(() => billingOrder.id, { onDelete: "set null" }),
+    status: text("status").notNull().default("processing"),
+    payload: jsonb("payload").notNull(),
+    error: text("error"),
+    createdAt: timestamp("createdAt").notNull().defaultNow(),
+    processedAt: timestamp("processedAt"),
+  },
+  (t) => [
+    index("billing_webhook_event_type_created_idx").on(t.eventType, t.createdAt),
+    index("billing_webhook_event_status_created_idx").on(t.status, t.createdAt),
+    index("billing_webhook_event_order_idx").on(t.billingOrderId),
+    index("billing_webhook_event_payment_idx").on(t.whopPaymentId),
+  ],
+)
+
+export const tokenLedger = pgTable(
+  "token_ledger",
+  {
+    id: text("id").primaryKey(),
+    userId: text("userId")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    billingOrderId: text("billingOrderId")
+      .notNull()
+      .references(() => billingOrder.id, { onDelete: "restrict" }),
+    delta: integer("delta").notNull(),
+    balanceAfter: integer("balanceAfter").notNull(),
+    reason: text("reason").notNull(),
+    externalReference: text("externalReference").notNull(),
+    createdAt: timestamp("createdAt").notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("token_ledger_billing_order_uidx").on(t.billingOrderId),
+    uniqueIndex("token_ledger_external_reference_uidx").on(t.externalReference),
+    index("token_ledger_user_created_idx").on(t.userId, t.createdAt),
   ],
 )
 

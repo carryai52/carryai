@@ -66,7 +66,58 @@ API keys can be rotated by adding suffixes `_2` through `_10`, for example `GEMI
 
 ## Payments
 
-The current checkout dialog is a non-charging placeholder. Do not enable its final action until a hosted checkout provider, signed webhooks, idempotent order records, and server-side token fulfillment are implemented.
+Payments use Whop hosted checkout. The server owns the SKU, regional currency,
+price and fulfillment; clients send only a canonical `productId`, an
+idempotency `requestId`, and the optional `checkoutMode` (`local` by default or
+`crypto`).
+
+- Paid plans are one-time 30-day purchases: Pro grants 50 tokens and High
+  grants 100 tokens. Token packs grant 10, 50 or 100 tokens.
+- Currency is selected from `x-vercel-ip-country`, then `Accept-Language`,
+  across the 12-currency catalog. The major-unit catalog amount is floored with
+  `Math.floor`; that exact value is sent as Whop's `initial_price` and displayed
+  by the app.
+- Local checkout includes Whop's platform-default payment methods and adds
+  crypto only when the selected currency is USD. The explicit crypto checkout
+  mode always uses the floored USD catalog price and enables only crypto (Whop
+  does not offer crypto checkout in non-USD currencies). Actual method
+  availability still depends on Whop and the merchant account.
+- Before exposing crypto in a live merchant account, connect Coinbase from
+  Whop Dashboard → Balance → Additional payment methods → Coinbase. The code
+  cannot complete that account-owner authorization step on the merchant's
+  behalf.
+- `payment.succeeded` is fulfilled transactionally through durable orders,
+  webhook events and a token ledger. Duplicate requests, events and payments do
+  not grant tokens twice.
+- Every checkout creates a unique Whop plan with `stock: 1`, making its hosted
+  URL single-use. Unpaid matching URLs are reused, and each user is limited to
+  10 simultaneous creating/ready orders to cap provider resource creation.
+- An active High term cannot be downgraded through a new Pro checkout. If paid
+  Pro and High webhooks race, fulfillment preserves High deterministically and
+  extends the existing deadline rather than shortening it.
+
+Configure these values from `.env.example`: `WHOP_API_KEY`,
+`WHOP_WEBHOOK_SECRET`, `WHOP_COMPANY_ID`, `WHOP_CRYPTO_ENABLED`, and optionally `WHOP_APP_ID`. Keep
+`WHOP_CRYPTO_ENABLED=false` until Coinbase setup is complete, then set it to
+`true` and redeploy. The API
+credential used to create checkout configurations needs:
+
+- `company:basic:read`
+- `checkout_configuration:create`
+- `checkout_configuration:basic:read`
+- `plan:create`
+- `access_pass:create`
+- `access_pass:update`
+
+Provisioning the webhook through the Whop API additionally needs
+`developer:manage_webhook`. Subscribe it to `payment.succeeded` and point it to:
+
+```text
+https://aicarry.online/api/billing/webhooks/whop
+```
+
+Use the signing secret returned by Whop as `WHOP_WEBHOOK_SECRET`, then apply the
+database migration with `pnpm db:migrate` before enabling checkout in production.
 
 ## Deployment
 

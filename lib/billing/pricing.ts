@@ -37,8 +37,29 @@ export function resolveCurrency(countryCode?: string | null, languages: readonly
   return "USD"
 }
 
+export function parseAcceptLanguage(header: string | null | undefined): string[] {
+  if (!header) return []
+
+  return header
+    .split(",")
+    .map((part, index) => {
+      const [tag, ...parameters] = part.trim().split(";")
+      const qualityParameter = parameters.find((parameter) => parameter.trim().startsWith("q="))
+      const quality = qualityParameter ? Number(qualityParameter.trim().slice(2)) : 1
+      return { tag: tag.trim(), quality: Number.isFinite(quality) ? quality : 0, index }
+    })
+    .filter(({ tag, quality }) => tag.length > 0 && tag !== "*" && quality > 0)
+    .sort((a, b) => b.quality - a.quality || a.index - b.index)
+    .map(({ tag }) => tag)
+    .filter((tag, index, values) => values.indexOf(tag) === index)
+}
+
+export function getChargeAmount(productId: CatalogProductId, currency: Currency): number {
+  return Math.floor(CATALOG_PRICES[currency][productId])
+}
+
 export function formatCatalogPrice(productId: CatalogProductId, currency: Currency, lang: Lang): string {
-  const amount = CATALOG_PRICES[currency][productId]
+  const amount = getChargeAmount(productId, currency)
   const wholeCurrency = currency === "KZT" || currency === "RUB" || currency === "TRY" || currency === "MXN" || currency === "JPY"
   return new Intl.NumberFormat(LOCALE_TAGS[lang], {
     style: "currency",

@@ -1,0 +1,28 @@
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
+import { describe, expect, it } from "vitest"
+
+describe("checkout admission concurrency", () => {
+  const source = readFileSync(join(process.cwd(), "lib", "billing", "checkout.ts"), "utf8")
+
+  it("locks the buyer before counting and inserting active checkouts", () => {
+    const transaction = source.indexOf("const reservation = await db.transaction")
+    const userLock = source.indexOf('.for("update")', transaction)
+    const activeCount = source.indexOf(".select({ activeCount: count() })", userLock)
+    const orderInsert = source.indexOf(".insert(billingOrder)", activeCount)
+
+    expect(transaction).toBeGreaterThanOrEqual(0)
+    expect(userLock).toBeGreaterThan(transaction)
+    expect(activeCount).toBeGreaterThan(userLock)
+    expect(orderInsert).toBeGreaterThan(activeCount)
+  })
+
+  it("calls Whop only after the reservation transaction", () => {
+    const transaction = source.indexOf("const reservation = await db.transaction")
+    const transactionResultHandling = source.indexOf('if (reservation.kind === "reusable")', transaction)
+    const providerCall = source.indexOf("checkoutConfigurations.create", transaction)
+
+    expect(transactionResultHandling).toBeGreaterThan(transaction)
+    expect(providerCall).toBeGreaterThan(transactionResultHandling)
+  })
+})

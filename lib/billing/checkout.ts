@@ -1,0 +1,278 @@
+import { and, count, desc, eq, inArray, lt } from "drizzle-orm"
+import { db } from "@/lib/db"
+import { billingOrder, user } from "@/lib/db/schema"
+import { shouldBlockPlanDowngrade } from "./entitlement-policy"
+import { getChargeAmount, parseAcceptLanguage, resolveCurrency } from "./pricing"
+import { BILLING_PRODUCTS, type CheckoutMode, type PaidProductId } from "./products"
+import { buildWhopCheckoutParams, buildWhopRequestOptions, getWhopClient } from "./whop"
+import { normalizedPurchaseUrl } from "./checkout-url"
+
+const CHECKOUT_STALE_AFTER_MS = 5 * 60 * 1000
+const MAX_ACTIVE_CHECKOUTS_PER_USER = 10
+
+export class BillingCheckoutError extends Error {
+  constructor(
+    public readonly code: string,
+    public readonly status: number,
+    message = code,
+  ) {
+    super(message)
+  }
+}
+
+export interface CheckoutResult {
+  amount: number
+  checkoutMode: CheckoutMode
+  currency: string
+  orderId: string
+  productId: PaidProductId
+  purchaseUrl: string
+  status: string
+}
+
+interface CreateCheckoutInput {
+  appBaseUrl: string
+  countryCode: string | null
+  acceptLanguage: string | null
+  checkoutMode: CheckoutMode
+  productId: PaidProductId
+  requestId: string
+  userId: string
+}
+
+function storedCheckoutResult(order: typeof billingOrder.$inferSelect): CheckoutResult {
+  if (!order.purchaseUrl) throw new BillingCheckoutError("checkout_unavailable", 503)
+  return {
+    amount: order.amount,
+    checkoutMode: order.checkoutMode as CheckoutMode,
+    currency: order.currency,
+    orderId: order.id,
+    productId: order.productId as PaidProductId,
+    purchaseUrl: order.purchaseUrl,
+    status: order.status,
+  }
+}
+
+async function claimExistingOrder(order: typeof billingOrder.$inferSelect): Promise<typeof billingOrder.$inferSelect> {
+  if (order.status === "ready" || order.status === "paid") return order
+
+  const now = new Date()
+  const staleBefore = new Date(now.getTime() - CHECKOUT_STALE_AFTER_MS)
+  const canRetry = order.status === "failed"
+  const condition = canRetry
+    ? and(eq(billingOrder.id, order.id), eq(billingOrder.status, "failed"))
+    : and(eq(billingOrder.id, order.id), eq(billingOrder.status, "creating"), lt(billingOrder.updatedAt, staleBefore))
+
+  const [claimed] = await db
+    .update(billingOrder)
+    .set({ status: "creating", lastError: null, updatedAt: now })
+    .where(condition)
+    .returning()
+
+  if (!claimed) throw new BillingCheckoutError("checkout_in_progress", 409)
+  return claimed
+}
+
+export async function createCheckout(input: CreateCheckoutInput): Promise<CheckoutResult> {
+  const cryptoEnabled = process.env.WHOP_CRYPTO_ENABLED === "true"
+  if (input.checkoutMode === "crypto" && !cryptoEnabled) {
+    throw new BillingCheckoutError("crypto_checkout_unavailable", 503)
+  }
+  const currency =
+    input.checkoutMode === "crypto"
+      ? "USD"
+      : resolveCurrency(input.countryCode, parseAcceptLanguage(input.acceptLanguage))
+  const amount = getChargeAmount(input.productId, currency)
+  const [existingRequest] = await db
+    .select()
+    .from(billingOrder)
+    .where(and(eq(billingOrder.userId, input.userId), eq(billingOrder.requestId, input.requestId)))
+    .limit(1)
+
+  let order: typeof billingOrder.$inferSelect
+  if (existingRequest) {
+    if (existingRequest.productId !== input.productId || existingRequest.checkoutMode !== input.checkoutMode) {
+      throw new BillingCheckoutError("request_id_reused", 409)
+    }
+    if (existingRequest.status === "ready" || existingRequest.status === "paid") {
+      return storedCheckoutResult(existingRequest)
+    }
+    order = await claimExistingOrder(existingRequest)
+  } else {
+    // Serialize checkout reservations per buyer. The user-row lock makes the
+    // active-count check and insert one atomic admission decision even when
+    // parallel requests use different request IDs. Whop is called only after
+    // this short transaction commits.
+    const reservation = await db.transaction(async (tx) => {
+      const [buyer] = await tx
+        .select({ plan: user.plan, planExpiresAt: user.planExpiresAt })
+        .from(user)
+        .where(eq(user.id, input.userId))
+        .for("update")
+      if (!buyer) throw new BillingCheckoutError("billing_user_missing", 404)
+
+      // The first read happened before acquiring the lock, so repeat the
+      // idempotency lookup after it. A concurrent request with the same ID has
+      // necessarily committed before this point.
+      const [concurrentRequest] = await tx
+        .select()
+        .from(billingOrder)
+        .where(and(eq(billingOrder.userId, input.userId), eq(billingOrder.requestId, input.requestId)))
+        .limit(1)
+      if (concurrentRequest) return { kind: "existing" as const, order: concurrentRequest }
+
+      const reservationNow = new Date()
+      const product = BILLING_PRODUCTS[input.productId]
+      if (product.kind === "plan" && shouldBlockPlanDowngrade(buyer.plan, buyer.planExpiresAt, product.plan, reservationNow)) {
+        throw new BillingCheckoutError("plan_downgrade_not_allowed", 409)
+      }
+
+      // Reuse an unpaid single-use URL for the same purchase instead of
+      // creating another provider resource every time the dialog is reopened.
+      const [reusable] = await tx
+        .select()
+        .from(billingOrder)
+        .where(
+          and(
+            eq(billingOrder.userId, input.userId),
+            eq(billingOrder.productId, input.productId),
+            eq(billingOrder.checkoutMode, input.checkoutMode),
+            eq(billingOrder.currency, currency),
+            eq(billingOrder.amount, amount),
+            eq(billingOrder.status, "ready"),
+          ),
+        )
+        .orderBy(desc(billingOrder.createdAt))
+        .limit(1)
+      if (reusable) return { kind: "reusable" as const, order: reusable }
+
+      const [{ activeCount }] = await tx
+        .select({ activeCount: count() })
+        .from(billingOrder)
+        .where(
+          and(
+            eq(billingOrder.userId, input.userId),
+            inArray(billingOrder.status, ["creating", "ready"]),
+          ),
+        )
+      if (activeCount >= MAX_ACTIVE_CHECKOUTS_PER_USER) {
+        throw new BillingCheckoutError("too_many_active_checkouts", 429)
+      }
+
+      const [inserted] = await tx
+        .insert(billingOrder)
+        .values({
+          id: crypto.randomUUID(),
+          userId: input.userId,
+          requestId: input.requestId,
+          productId: input.productId,
+          checkoutMode: input.checkoutMode,
+          currency,
+          amount,
+          status: "creating",
+          updatedAt: reservationNow,
+        })
+        .onConflictDoNothing({ target: [billingOrder.userId, billingOrder.requestId] })
+        .returning()
+
+      if (inserted) return { kind: "created" as const, order: inserted }
+
+      // Defensive fallback for legacy writers that may not take the user lock.
+      const [concurrent] = await tx
+        .select()
+        .from(billingOrder)
+        .where(and(eq(billingOrder.userId, input.userId), eq(billingOrder.requestId, input.requestId)))
+        .limit(1)
+      if (!concurrent) throw new BillingCheckoutError("checkout_order_missing", 503)
+      return { kind: "existing" as const, order: concurrent }
+    })
+
+    if (reservation.kind === "reusable") return storedCheckoutResult(reservation.order)
+
+    if (reservation.kind === "existing") {
+      const concurrent = reservation.order
+      if (concurrent.productId !== input.productId || concurrent.checkoutMode !== input.checkoutMode) {
+        throw new BillingCheckoutError("request_id_reused", 409)
+      }
+      if (concurrent.status === "ready" || concurrent.status === "paid") {
+        return storedCheckoutResult(concurrent)
+      }
+      order = await claimExistingOrder(concurrent)
+    } else {
+      order = reservation.order
+    }
+  }
+
+  const companyId = process.env.WHOP_COMPANY_ID
+  if (!companyId) {
+    await db
+      .update(billingOrder)
+      .set({ status: "failed", lastError: "WHOP_COMPANY_ID is not configured", updatedAt: new Date() })
+      .where(eq(billingOrder.id, order.id))
+    throw new BillingCheckoutError("billing_not_configured", 503)
+  }
+
+  try {
+    const whop = getWhopClient()
+    const checkout = await whop.checkoutConfigurations.create(
+      buildWhopCheckoutParams({
+        amount: order.amount,
+        appBaseUrl: input.appBaseUrl,
+        companyId,
+        checkoutMode: order.checkoutMode as CheckoutMode,
+        cryptoEnabled,
+        currency: order.currency as typeof currency,
+        orderId: order.id,
+        productId: order.productId as PaidProductId,
+        userId: order.userId,
+      }),
+      buildWhopRequestOptions(order.id),
+    )
+
+    if (
+      !checkout.plan ||
+      checkout.company_id !== companyId ||
+      checkout.currency !== order.currency.toLowerCase() ||
+      checkout.plan.currency !== order.currency.toLowerCase() ||
+      checkout.plan.plan_type !== "one_time" ||
+      checkout.plan.initial_price !== order.amount ||
+      checkout.plan.expiration_days !== (order.productId.startsWith("plan-") ? 30 : null)
+    ) {
+      throw new Error("Whop returned a checkout that does not match the local order")
+    }
+
+    const purchaseUrl = normalizedPurchaseUrl(checkout.purchase_url)
+    const [ready] = await db
+      .update(billingOrder)
+      .set({
+        status: "ready",
+        whopCheckoutConfigurationId: checkout.id,
+        whopPlanId: checkout.plan.id,
+        purchaseUrl,
+        lastError: null,
+        updatedAt: new Date(),
+      })
+      .where(and(eq(billingOrder.id, order.id), eq(billingOrder.status, "creating")))
+      .returning()
+
+    if (!ready) throw new Error("Billing order left the creating state unexpectedly")
+    return storedCheckoutResult(ready)
+  } catch (error) {
+    const message = error instanceof Error ? error.message.slice(0, 500) : "unknown_checkout_error"
+    await db
+      .update(billingOrder)
+      .set({ status: "failed", lastError: message, updatedAt: new Date() })
+      .where(and(eq(billingOrder.id, order.id), eq(billingOrder.status, "creating")))
+      .catch(() => {})
+
+    if (error instanceof BillingCheckoutError) throw error
+    throw new BillingCheckoutError("checkout_provider_error", 502, message)
+  }
+}
+
+export function getAppBaseUrl(requestUrl: string): string {
+  if (process.env.BETTER_AUTH_URL) return process.env.BETTER_AUTH_URL.replace(/\/$/, "")
+  if (process.env.VERCEL_PROJECT_PRODUCTION_URL) return `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+  if (process.env.VERCEL_URL) return `https://${process.env.VERCEL_URL}`
+  return new URL(requestUrl).origin
+}

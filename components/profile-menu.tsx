@@ -9,7 +9,7 @@ import { LANGUAGE_OPTIONS } from "@/lib/preferences"
 import { formatCatalogPrice } from "@/lib/billing/pricing"
 import { useRegionalCurrency } from "@/lib/billing/use-regional-currency"
 import { PaymentDialog, type PurchaseItem } from "@/components/payment-dialog"
-import { canPurchasePlan, PLAN_CATALOG, TOKEN_PACKS } from "@/lib/billing/catalog"
+import { canPurchasePlan, PLAN_CATALOG, TOKEN_PACKS, type CatalogProductId } from "@/lib/billing/catalog"
 
 type ModalType = "settings" | "pricing" | "profile" | null
 
@@ -25,7 +25,7 @@ export interface ProfileData {
   chats: Array<{ id: number; title: string }>
 }
 
-export function ProfileMenu({ profile, countryCode }: { profile: ProfileData; countryCode?: string | null }) {
+export function ProfileMenu({ profile, countryCode, cryptoEnabled }: { profile: ProfileData; countryCode?: string | null; cryptoEnabled: boolean }) {
   const { t, lang, setLang, theme, setTheme } = useI18n()
   const [menuOpen, setMenuOpen] = useState(false)
   const [helpOpen, setHelpOpen] = useState(false)
@@ -122,7 +122,7 @@ export function ProfileMenu({ profile, countryCode }: { profile: ProfileData; co
           </div>
         </div>
       )}
-      {purchase && <PaymentDialog item={purchase} onClose={() => setPurchase(null)} />}
+      {purchase && <PaymentDialog cryptoEnabled={cryptoEnabled} item={purchase} onClose={() => setPurchase(null)} />}
     </>
   )
 }
@@ -222,12 +222,14 @@ function PricingContent({
 
   const plans = PLAN_CATALOG.map((plan) => ({
     ...plan,
+    productId: `plan-${plan.id}` as CatalogProductId,
     name: t(plan.nameKey),
     desc: t(plan.pricingDescriptionKey),
     displayPrice: formatCatalogPrice(`plan-${plan.id}`, currency, lang),
+    usdPrice: formatCatalogPrice(`plan-${plan.id}`, "USD", lang),
   }))
 
-  const packs = TOKEN_PACKS.map((pack) => ({ ...pack, amount: t(pack.amountKey), displayPrice: formatCatalogPrice(pack.id, currency, lang) }))
+  const packs = TOKEN_PACKS.map((pack) => ({ ...pack, amount: t(pack.amountKey), displayPrice: formatCatalogPrice(pack.id, currency, lang), usdPrice: formatCatalogPrice(pack.id, "USD", lang) }))
 
   return (
     <div className="space-y-8">
@@ -247,7 +249,7 @@ function PricingContent({
             <Button
               className="btn-3d w-full bg-primary text-primary-foreground hover:bg-primary/90"
               disabled={!canPurchasePlan(plan, currentPlan)}
-              onClick={() => onPurchase({ id: plan.id, name: plan.name, price: plan.displayPrice, kind: "plan" })}
+              onClick={() => onPurchase({ id: plan.productId, name: plan.name, price: plan.displayPrice, currency, usdPrice: plan.usdPrice, kind: "plan" })}
             >
               {plan.id === currentPlan ? t("currentPlan") : plan.purchasable ? t("choosePlan") : plan.name}
             </Button>
@@ -269,7 +271,7 @@ function PricingContent({
                 <Button
                   size="sm"
                   className="btn-3d bg-primary text-primary-foreground hover:bg-primary/90"
-                  onClick={() => onPurchase({ id: pack.id, name: pack.amount, price: pack.displayPrice, kind: "tokens" })}
+                  onClick={() => onPurchase({ id: pack.id, name: pack.amount, price: pack.displayPrice, currency, usdPrice: pack.usdPrice, kind: "tokens" })}
                 >
                   {t("buy")}
                 </Button>

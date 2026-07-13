@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { formatCatalogPrice, resolveCurrency } from "./pricing"
+import { formatCatalogPrice, getChargeAmount, parseAcceptLanguage, resolveCurrency } from "./pricing"
 
 describe("regional pricing", () => {
   it.each([
@@ -28,8 +28,19 @@ describe("regional pricing", () => {
     expect(resolveCurrency("ZZ", ["en-GB"])).toBe("GBP")
   })
 
+  it("parses Accept-Language values in client preference order", () => {
+    expect(parseAcceptLanguage("de-DE,de;q=0.9,en-US;q=0.8")).toEqual(["de-DE", "de", "en-US"])
+  })
+
+  it("floors the actual major-unit amount charged to the customer", () => {
+    expect(getChargeAmount("plan-pro", "USD")).toBe(19)
+    expect(getChargeAmount("tokens-100", "EUR")).toBe(84)
+    expect(getChargeAmount("plan-high", "KZT")).toBe(24_990)
+  })
+
   it("formats the localized commercial price", () => {
     expect(formatCatalogPrice("plan-pro", "KZT", "ru")).toContain("₸")
     expect(formatCatalogPrice("plan-pro", "EUR", "de")).toContain("€")
+    expect(formatCatalogPrice("plan-pro", "USD", "en")).not.toContain("19.99")
   })
 })

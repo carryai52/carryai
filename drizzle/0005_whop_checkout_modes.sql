@@ -1,0 +1,1 @@
+ALTER TABLE "billing_order" ADD COLUMN "checkoutMode" text DEFAULT 'local' NOT NULL;
