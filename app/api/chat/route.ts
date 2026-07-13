@@ -5,22 +5,49 @@ import {
   generateText,
   isStepCount,
   Output,
+  streamText,
+  toUIMessageChunk,
 } from "ai"
 import { z } from "zod"
 import { and, eq } from "drizzle-orm"
 import { headers } from "next/headers"
-import { withModelFallback } from "@/lib/ai/providers"
+import { getModelCandidates, withModelFallback } from "@/lib/ai/providers"
+import { trackApiUsage } from "@/lib/ai/usage"
 import { getModeCost, normalizeAnalysisMode } from "@/lib/ai/chat-policy"
 import { sportsTools } from "@/lib/ai/sports-tools"
 import type { AnalysisMode, CarryUIMessage } from "@/lib/ai/types"
 import { auth } from "@/lib/auth"
 import { db } from "@/lib/db"
 import { chat, chatMessage, user } from "@/lib/db/schema"
-import { persistClarification, settleCompletedAnalysis } from "@/lib/db/chat-service"
+import {
+  createAnalysisReservation,
+  finalizeAnalysisReservation,
+  persistClarification,
+  reclaimStaleAnalysisReservations,
+  refundAnalysisReservation,
+} from "@/lib/db/chat-service"
 
 export const maxDuration = 60
 
 const maxToolSteps = Math.min(Math.max(Number(process.env.CARRY_MAX_TOOL_STEPS) || 10, 2), 15)
+
+const SOURCE_LINKS: Record<string, string> = {
+  PandaScore: "https://www.pandascore.co/",
+  "API-Football": "https://www.api-football.com/",
+  TheSportsDB: "https://www.thesportsdb.com/",
+  "The Odds API": "https://the-odds-api.com/",
+}
+
+function collectSourceNames(value: unknown, target: Set<string>) {
+  if (!value || typeof value !== "object") return
+  if (Array.isArray(value)) {
+    value.forEach((item) => collectSourceNames(item, target))
+    return
+  }
+  const record = value as Record<string, unknown>
+  if (typeof record.source === "string" && SOURCE_LINKS[record.source]) target.add(record.source)
+  Object.values(record).forEach((item) => collectSourceNames(item, target))
+}
 
 const classificationSchema = z.object({
   teams: z.array(z.string()).describe("Normalized full team names mentioned in the query"),
@@ -49,7 +76,7 @@ const classificationSchema = z.object({
     .describe("2-4 concrete choices or manual-input actions, empty if not needed"),
 })
 
-const CLASSIFIER_PROMPT = `You are a sports query classifier for CarryAI, a match analysis service.
+const CLASSIFIER_PROMPT = `You are a sports query classifier for aicarry, a match analysis service.
 Analyze the user's message and conversation history to extract:
 1. Team names - normalize slang and abbreviations: "нави"/"navi" -> "Natus Vincere", "астралис" -> "Astralis", "реал" -> "Real Madrid", "фейз" -> "FaZe Clan", etc.
 2. The sport/discipline. Many organizations (NAVI, FaZe, Team Liquid, Virtus.pro) compete in multiple games (CS2, Dota 2, etc).
@@ -76,7 +103,7 @@ function analystPrompt(mode: AnalysisMode, lang: "ru" | "en"): string {
       ? `ЯЗЫК — ЖЕЛЕЗНОЕ ПРАВИЛО: пиши ТОЛЬКО на русском. Ни одного слова, слога или иероглифа из других языков и алфавитов (никаких китайских иероглифов, португальских/английских слов внутри русских фраз). Перед выдачей мысленно перечитай текст: каждое слово должно быть русским. Исключение — оригинальные названия команд и турниров (NAVI, Champions League).`
       : `LANGUAGE RULE: write ONLY in English. No characters or words from other scripts/languages may appear.`
 
-  const base = `You are Carry — the analyst behind CarryAI. Today's date: ${new Date().toISOString().slice(0, 10)}.
+  const base = `You are Carry — the analyst behind aicarry. Today's date: ${new Date().toISOString().slice(0, 10)}.
 
 PERSONALITY: You are a passionate sports nerd, not a report generator. You talk like a sharp friend at the bar who genuinely loves the game: confident, a bit conversational, with opinions. You can say things like "и вот тут начинается самое интересное", "честно говоря, Норвегия меня приятно удивляет в этом цикле", "но футбол — штука коварная". Light, natural, human. Never bureaucratic phrases like "учитывая вышеизложенное", "следует отметить", "важно следить за коэффициентами".
 
@@ -143,8 +170,9 @@ export async function POST(req: Request) {
     return Response.json({ error: "unauthorized" }, { status: 401 })
   }
   const userId = session.user.id
+  await reclaimStaleAnalysisReservations(userId)
 
-  const body: { messages?: CarryUIMessage[]; mode?: unknown; chatId?: number } = await req.json()
+  const body: { messages?: CarryUIMessage[]; mode?: unknown; chatId?: number; regenerate?: boolean } = await req.json()
   const messages = body.messages ?? []
   const mode = normalizeAnalysisMode(body.mode)
   const chatId = body.chatId
@@ -160,7 +188,8 @@ export async function POST(req: Request) {
     return Response.json({ error: "not_enough_tokens" }, { status: 402 })
   }
 
-  const clientMessageId = lastUserMessageId(messages)
+  const isRegeneration = body.regenerate === true
+  const clientMessageId = isRegeneration ? null : lastUserMessageId(messages)
   if (clientMessageId) {
     const [existingRequest] = await db
       .select({ id: chatMessage.id })
@@ -207,11 +236,13 @@ export async function POST(req: Request) {
         output: Output.object({ schema: classificationSchema }),
         system: CLASSIFIER_PROMPT,
         messages: modelMessages,
+        abortSignal: req.signal,
       })
       return output
     })
   } catch (error) {
-    console.error("[carryai] Classification failed entirely, proceeding without it:", error)
+    if (req.signal.aborted) return new Response(null, { status: 499 })
+    console.error("[aicarry] Classification failed entirely, proceeding without it:", error)
   }
 
   // Step 2a: if clarification is needed - stream a clarification data part with options.
@@ -247,38 +278,110 @@ export async function POST(req: Request) {
     return createUIMessageStreamResponse({ stream })
   }
 
-  // Step 2b: full analysis with tools. generateText (not streamText) so that
-  // any provider error (rate limit, broken tool call) throws and triggers
-  // fallback to the next API key / provider instead of leaking into the stream.
+  let reservation: { id: string; remainingTokens: number }
+  try {
+    reservation = await createAnalysisReservation(userId, cost)
+  } catch {
+    return Response.json({ error: "not_enough_tokens" }, { status: 402 })
+  }
+
+  // Step 2b: stream the final analysis. Tool/reasoning parts are buffered until
+  // the first answer token so provider fallback can still happen before the UI
+  // receives a partial response.
   const stream = createUIMessageStream<CarryUIMessage>({
     execute: async ({ writer }) => {
-      const { text } = await withModelFallback("tools", async (model) => {
-        return generateText({
-          model,
-          system: analystPrompt(mode, detectLang(messages)),
-          messages: modelMessages,
-          tools: sportsTools,
-          stopWhen: isStepCount(maxToolSteps),
+      let finalized = false
+      try {
+        const candidates = getModelCandidates("tools")
+        if (candidates.length === 0) throw new Error("No AI provider keys configured")
+
+        let answer = ""
+        let lastError: unknown
+        const sourceNames = new Set<string>()
+        let completed = false
+
+        for (const candidate of candidates) {
+          const provider = candidate.label.split("-key")[0]
+          const buffered: Array<ReturnType<typeof toUIMessageChunk<typeof sportsTools, CarryUIMessage>>> = []
+          let visibleStarted = false
+          const responseMessageId = crypto.randomUUID()
+          answer = ""
+          sourceNames.clear()
+
+          try {
+            const result = streamText({
+              model: candidate.model,
+              system: analystPrompt(mode, detectLang(messages)),
+              messages: modelMessages,
+              tools: sportsTools,
+              stopWhen: isStepCount(maxToolSteps),
+              abortSignal: req.signal,
+            })
+
+            for await (const part of result.fullStream) {
+              if (part.type === "error") throw part.error
+              if (part.type === "abort") throw new Error(part.reason ?? "analysis_aborted")
+              if (part.type === "text-delta") answer += part.text
+              if (part.type === "tool-result") collectSourceNames(part.output, sourceNames)
+
+              const uiPart = toUIMessageChunk<typeof sportsTools, CarryUIMessage>(part, {
+                tools: sportsTools,
+                sendReasoning: true,
+                sendSources: true,
+                sendStart: false,
+                sendFinish: false,
+                responseMessageId,
+              })
+              if (!uiPart) continue
+
+              if (!visibleStarted) buffered.push(uiPart)
+              else writer.write(uiPart)
+
+              if (part.type === "text-delta" && !visibleStarted) {
+                visibleStarted = true
+                buffered.forEach((item) => item && writer.write(item))
+              }
+            }
+
+            if (!answer.trim()) throw new Error("empty_analysis")
+            trackApiUsage({ provider, keyLabel: candidate.label })
+            completed = true
+            break
+          } catch (error) {
+            lastError = error
+            const message = error instanceof Error ? error.message : String(error)
+            const rateLimited = /429|rate.?limit|quota|exhausted/i.test(message)
+            trackApiUsage({ provider, keyLabel: candidate.label, error: true, rateLimited })
+            console.error(`[aicarry] Model candidate ${candidate.label} failed:`, message)
+            if (visibleStarted) throw error
+          }
+        }
+
+        if (!completed) throw lastError ?? new Error("analysis_failed")
+
+        await finalizeAnalysisReservation(reservation.id, {
+          chatId: activeChatId,
+          userId,
+          clientMessageId,
+          userText,
+          mode,
+          answer,
+          cost,
+          includeUserMessage: !isRegeneration,
         })
-      })
+        finalized = true
 
-      // Charging, persistence and chat activity update either all succeed or
-      // all roll back. The conditional update prevents concurrent overspend.
-      await settleCompletedAnalysis({
-        chatId: activeChatId,
-        userId,
-        clientMessageId,
-        userText,
-        mode,
-        answer: text,
-        cost,
-      })
-
-      const id = "analysis-1"
-      writer.write({ type: "text-start", id })
-      writer.write({ type: "text-delta", delta: text, id })
-      writer.write({ type: "text-end", id })
-      writer.write({ type: "data-chatId", data: { chatId: activeChatId } })
+        if (sourceNames.size > 0) writer.write({ type: "data-sources", data: { items: [...sourceNames].map((title) => ({ title, url: SOURCE_LINKS[title] })) } })
+        writer.write({ type: "data-usage", data: { remainingTokens: reservation.remainingTokens, charged: cost } })
+        writer.write({ type: "data-chatId", data: { chatId: activeChatId } })
+      } catch (error) {
+        if (!finalized) {
+          await refundAnalysisReservation(reservation.id, userId).catch((refundError) =>
+            console.error("[aicarry] Token reservation refund failed:", refundError),
+          )
+        }
+        throw error
+      }
     },
   })
 

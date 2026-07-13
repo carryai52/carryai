@@ -1,6 +1,6 @@
-# CarryAI
+# aicarry
 
-CarryAI is a sports and esports match analysis service. It combines current fixtures, recent form, head-to-head history and market odds with an AI analysis pipeline.
+aicarry is a sports and esports match analysis service. It combines current fixtures, recent form, head-to-head history and market odds with an AI analysis pipeline.
 
 ## Stack
 
@@ -70,4 +70,4 @@ The current checkout dialog is a non-charging placeholder. Do not enable its fin
 
 ## Deployment
 
-The production application is deployed at [carryai.vercel.app](https://carryai.vercel.app). Changes merged into `main` are deployed through the connected Vercel project.
+The production application is deployed at [aicarry.online](https://aicarry.online). Changes merged into `main` are deployed through the connected Vercel project.

@@ -1,7 +1,8 @@
 "use client"
 
 import { useState } from "react"
-import { ArrowLeft, User, Settings, CreditCard, X, MessageSquare, Check, Loader2, Phone } from "lucide-react"
+import Link from "next/link"
+import { ArrowLeft, User, Settings, CreditCard, X, MessageSquare, Check, Loader2, Phone, Shield, LifeBuoy, Home } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useI18n, type Lang, type Theme } from "@/lib/i18n"
 import { PaymentDialog, type PurchaseItem } from "@/components/payment-dialog"
@@ -15,6 +16,7 @@ export interface ProfileData {
   phone: string | null
   plan: string
   tokens: number
+  isAdmin: boolean
   chats: Array<{ id: number; title: string }>
 }
 
@@ -56,6 +58,20 @@ export function ProfileMenu({ profile }: { profile: ProfileData }) {
               <CreditCard className="w-4 h-4" />
               {t("pricing")}
             </button>
+            {profile.isAdmin && (
+              <Link href="/admin" className="dropdown-item flex items-center gap-3">
+                <Shield className="w-4 h-4" />
+                Админ-панель
+              </Link>
+            )}
+            <a href="mailto:support@aicarry.online" className="dropdown-item flex items-center gap-3">
+              <LifeBuoy className="w-4 h-4" />
+              Поддержка
+            </a>
+            <Link href="/" className="dropdown-item flex items-center gap-3">
+              <Home className="w-4 h-4" />
+              На главную
+            </Link>
           </div>
         )}
         <Button

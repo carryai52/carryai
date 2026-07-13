@@ -97,7 +97,7 @@ export async function withModelFallback<T>(
       const message = error instanceof Error ? error.message : String(error)
       const rateLimited = /429|rate.?limit|quota|exhausted/i.test(message)
       trackApiUsage({ provider, keyLabel: candidate.label, error: true, rateLimited })
-      console.error(`[carryai] Model candidate ${candidate.label} failed:`, message)
+      console.error(`[aicarry] Model candidate ${candidate.label} failed:`, message)
     }
   }
   throw lastError

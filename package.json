@@ -1,10 +1,10 @@
 {
-  "name": "carryai",
+  "name": "aicarry",
   "version": "0.1.0",
   "private": true,
   "packageManager": "pnpm@10.14.0",
   "engines": {
-    "node": ">=20.19.0 <25"
+    "node": "22.x"
   },
   "pnpm": {
     "onlyBuiltDependencies": [

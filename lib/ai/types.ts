@@ -11,10 +11,21 @@ export interface ClarificationData {
   options: ClarificationOption[]
 }
 
+export interface UsageData {
+  remainingTokens: number
+  charged: number
+}
+
+export interface SourceData {
+  items: Array<{ title: string; url: string }>
+}
+
 export type CarryUIMessage = UIMessage<
   never,
   {
     clarification: ClarificationData
     chatId: { chatId: number }
+    usage: UsageData
+    sources: SourceData
   }
 >

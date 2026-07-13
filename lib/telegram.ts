@@ -71,7 +71,7 @@ export async function sendOtpViaTelegram(phone: string, code: string) {
   if (chatId) {
     await tgSendMessage(
       chatId,
-      `Ваш код подтверждения CarryAI: <b>${code}</b>\n\nКод действителен 5 минут. Никому его не сообщайте.`,
+      `Ваш код подтверждения aicarry: <b>${code}</b>\n\nКод действителен 5 минут. Никому его не сообщайте.`,
     )
   }
 }
@@ -111,7 +111,7 @@ export async function handleTelegramUpdate(update: Record<string, unknown>) {
       .limit(1)
 
     if (linked.length === 0) {
-      await tgSendMessage(chatId, "Ссылка на вход устарела. Запросите новый код на сайте CarryAI.")
+      await tgSendMessage(chatId, "Ссылка на вход устарела. Запросите новый код на сайте aicarry.")
       return
     }
   }
@@ -159,13 +159,13 @@ export async function handleTelegramUpdate(update: Record<string, unknown>) {
     if (pending) {
       await tgSendMessage(
         chatId,
-        `Ваш код подтверждения CarryAI: <b>${pending.code}</b>\n\nВведите его на сайте. Код действителен 5 минут.`,
+        `Ваш код подтверждения aicarry: <b>${pending.code}</b>\n\nВведите его на сайте. Код действителен 5 минут.`,
         { remove_keyboard: true },
       )
     } else {
       await tgSendMessage(
         chatId,
-        "Активных запросов на вход нет. Запросите код на сайте CarryAI, затем вернитесь сюда.",
+        "Активных запросов на вход нет. Запросите код на сайте aicarry, затем вернитесь сюда.",
         { remove_keyboard: true },
       )
     }
@@ -175,7 +175,7 @@ export async function handleTelegramUpdate(update: Record<string, unknown>) {
   // /start or any text: prompt for contact
   await tgSendMessage(
     chatId,
-    "Добро пожаловать в CarryAI!\n\nЧтобы получить код входа, подтвердите свой номер телефона кнопкой ниже.",
+    "Добро пожаловать в aicarry!\n\nЧтобы получить код входа, подтвердите свой номер телефона кнопкой ниже.",
     {
       keyboard: [[{ text: "Подтвердить номер телефона", request_contact: true }]],
       resize_keyboard: true,

@@ -5,8 +5,8 @@ describe("Telegram login links", () => {
   const token = "abcDEF0123456789_-token"
 
   it("round-trips a per-login token through the deep link", () => {
-    const url = buildTelegramLoginUrl("@carryaibot", token)
-    expect(url).toBe(`https://t.me/carryaibot?start=login_${token}`)
+    const url = buildTelegramLoginUrl("@aicarrybot", token)
+    expect(url).toBe(`https://t.me/aicarrybot?start=login_${token}`)
     expect(parseTelegramLoginToken(`/start login_${token}`)).toBe(token)
   })
 

@@ -14,7 +14,7 @@ export const user = pgTable("user", {
   // phone-number plugin
   phoneNumber: text("phoneNumber").unique(),
   phoneNumberVerified: boolean("phoneNumberVerified").notNull().default(false),
-  // CarryAI fields
+  // aicarry fields
   plan: text("plan").notNull().default("free"),
   tokens: integer("tokens").notNull().default(5),
   isAdmin: boolean("isAdmin").notNull().default(false),
@@ -65,7 +65,7 @@ export const verification = pgTable("verification", {
   updatedAt: timestamp("updatedAt").defaultNow(),
 })
 
-// --- CarryAI app tables ------------------------------------------------------
+// --- aicarry app tables ------------------------------------------------------
 
 /** Pending OTP codes waiting to be delivered via the Telegram bot. */
 export const phoneVerification = pgTable("phone_verification", {
@@ -118,6 +118,24 @@ export const chatMessage = pgTable(
     index("chat_message_chat_id_idx").on(t.chatId),
     index("chat_message_user_id_idx").on(t.userId),
     uniqueIndex("chat_message_user_client_id_uidx").on(t.userId, t.clientMessageId),
+  ],
+)
+
+export const tokenReservation = pgTable(
+  "token_reservation",
+  {
+    id: text("id").primaryKey(),
+    userId: text("userId")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    cost: integer("cost").notNull(),
+    status: text("status").notNull().default("pending"),
+    createdAt: timestamp("createdAt").notNull().defaultNow(),
+    updatedAt: timestamp("updatedAt").notNull().defaultNow(),
+  },
+  (t) => [
+    index("token_reservation_user_id_idx").on(t.userId),
+    index("token_reservation_status_created_idx").on(t.status, t.createdAt),
   ],
 )
 

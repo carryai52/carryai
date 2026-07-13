@@ -2,6 +2,7 @@
 @import "tw-animate-css";
 
 @custom-variant dark (&:is(.dark *));
+@custom-variant light (&:is(.light *));
 
 :root {
   --background: oklch(0 0 0);
@@ -141,6 +142,18 @@
 }
 
 @layer utilities {
+  .legal-copy h2 {
+    @apply text-xl font-semibold text-white;
+  }
+
+  .legal-copy p {
+    @apply mt-3 leading-7 text-zinc-400;
+  }
+
+  .legal-copy a {
+    @apply text-white underline underline-offset-4;
+  }
+
   /* Added shader-style animated gradient orbs */
   .shader-orb {
     position: absolute;

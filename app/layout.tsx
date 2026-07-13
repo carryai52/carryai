@@ -18,47 +18,37 @@ const inter = Inter({
 })
 
 export const metadata: Metadata = {
-  metadataBase: new URL("https://carryai.vercel.app"),
+  metadataBase: new URL("https://aicarry.online"),
   title: {
-    default: "CarryAI — анализ спортивных матчей",
-    template: "%s | CarryAI",
+    default: "aicarry — AI-анализ спортивных матчей",
+    template: "%s | aicarry",
   },
   description:
-    "CarryAI анализирует форму команд, очные встречи и актуальные данные, чтобы дать аргументированный прогноз матча.",
-  applicationName: "CarryAI",
-  authors: [{ name: "CarryAI" }],
-  creator: "CarryAI",
-  publisher: "CarryAI",
+    "aicarry анализирует форму команд, очные встречи и актуальные данные, чтобы дать аргументированный прогноз матча.",
+  applicationName: "aicarry",
+  authors: [{ name: "aicarry" }],
+  creator: "aicarry",
+  publisher: "aicarry",
   openGraph: {
     type: "website",
     locale: "ru_RU",
     url: "/",
-    siteName: "CarryAI",
-    title: "CarryAI — анализ спортивных матчей",
+    siteName: "aicarry",
+    title: "aicarry — AI-анализ спортивных матчей",
     description: "Аргументированные прогнозы на основе формы, статистики и контекста матча.",
+    images: [{ url: "/og-image.jpg", width: 1200, height: 630, alt: "aicarry" }],
   },
   twitter: {
-    card: "summary",
-    title: "CarryAI — анализ спортивных матчей",
+    card: "summary_large_image",
+    title: "aicarry — AI-анализ спортивных матчей",
     description: "Аргументированные прогнозы на основе формы, статистики и контекста матча.",
+    images: ["/og-image.jpg"],
   },
   icons: {
-    icon: [
-      {
-        url: "/icon-light-32x32.png",
-        media: "(prefers-color-scheme: light)",
-      },
-      {
-        url: "/icon-dark-32x32.png",
-        media: "(prefers-color-scheme: dark)",
-      },
-      {
-        url: "/icon.svg",
-        type: "image/svg+xml",
-      },
-    ],
-    apple: "/apple-icon.png",
+    icon: [{ url: "/favicon.ico" }, { url: "/favicon.svg", type: "image/svg+xml" }],
+    apple: "/apple-touch-icon.png",
   },
+  manifest: "/site.webmanifest",
 }
 
 export default function RootLayout({

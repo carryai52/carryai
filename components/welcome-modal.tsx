@@ -7,7 +7,7 @@ import { useI18n } from "@/lib/i18n"
 import { PaymentDialog, type PurchaseItem } from "@/components/payment-dialog"
 import { PLAN_CATALOG } from "@/lib/billing/catalog"
 
-const STORAGE_KEY = "carryai-welcome-seen"
+const STORAGE_KEY = "aicarry-welcome-seen"
 
 export function WelcomeModal() {
   const { t } = useI18n()

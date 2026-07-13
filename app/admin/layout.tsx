@@ -12,7 +12,7 @@ export default async function AdminLayout({ children }: { children: ReactNode })
   if (!session?.user) redirect("/sign-in")
 
   const [me] = await db.select({ isAdmin: user.isAdmin }).from(user).where(eq(user.id, session.user.id))
-  if (!me?.isAdmin) redirect("/")
+  if (!me?.isAdmin) redirect("/chat")
 
   return (
     <div className="min-h-screen bg-background">

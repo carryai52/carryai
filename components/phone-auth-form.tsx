@@ -8,12 +8,12 @@ import { ChevronDown, Loader2, Phone, Search, Send, ShieldCheck } from "lucide-r
 import { useRouter } from "next/navigation"
 import { buildTelegramLoginUrl } from "@/lib/telegram-login"
 
-const TELEGRAM_BOT_USERNAME = process.env.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME ?? "carryaibot"
+const TELEGRAM_BOT_USERNAME = process.env.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME ?? "aicarrybot"
 const DEFAULT_TELEGRAM_BOT_URL = buildTelegramLoginUrl(TELEGRAM_BOT_USERNAME, null)
 
 type Step = "phone" | "code"
 
-export function PhoneAuthForm() {
+export function PhoneAuthForm({ mode = "login" }: { mode?: "login" | "signup" }) {
   const router = useRouter()
   const [step, setStep] = useState<Step>("phone")
   const [country, setCountry] = useState<Country>(countries[0])
@@ -83,7 +83,7 @@ export function PhoneAuthForm() {
         setError(err.message === "Invalid OTP" ? "Неверный код" : (err.message ?? "Ошибка проверки кода"))
       } else {
         await fetch("/api/telegram/confirm", { method: "POST" }).catch(() => null)
-        router.push("/")
+        router.push("/chat")
         router.refresh()
       }
     } catch {
@@ -99,7 +99,9 @@ export function PhoneAuthForm() {
         <div className="flex items-center justify-center w-12 h-12 rounded-full bg-primary text-primary-foreground mb-2">
           <Phone className="w-5 h-5" aria-hidden="true" />
         </div>
-        <h1 className="text-2xl font-semibold text-foreground text-balance">Вход в CarryAI</h1>
+        <h1 className="text-2xl font-semibold text-foreground text-balance">
+          {mode === "signup" ? "Создать аккаунт aicarry" : "Вход в aicarry"}
+        </h1>
         <p className="text-sm text-muted-foreground leading-relaxed">
           {step === "phone"
             ? "Укажите номер телефона — мы отправим код подтверждения в Telegram"
@@ -261,6 +263,11 @@ export function PhoneAuthForm() {
             Изменить номер
           </button>
         </div>
+      )}
+      {mode === "signup" && (
+        <p className="mt-5 text-center text-[11px] leading-5 text-muted-foreground">
+          Продолжая, вы принимаете <a className="underline underline-offset-2 hover:text-foreground" href="/terms">Terms of Service</a> и подтверждаете, что ознакомились с <a className="underline underline-offset-2 hover:text-foreground" href="/privacy">Privacy Policy</a>.
+        </p>
       )}
     </div>
   )

@@ -22,4 +22,11 @@ describe("database migrations", () => {
     }
     expect(JSON.parse(snapshot)).toHaveProperty("tables")
   })
+
+  it("adds durable token reservations for streaming analyses", () => {
+    const migration = readFileSync(join(process.cwd(), "drizzle", "0003_brave_doctor_octopus.sql"), "utf8")
+    expect(migration).toContain('CREATE TABLE "token_reservation"')
+    expect(migration).toContain('"status" text DEFAULT \'pending\' NOT NULL')
+    expect(migration).toContain('token_reservation_status_created_idx')
+  })
 })

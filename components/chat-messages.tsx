@@ -1,168 +1,121 @@
 "use client"
 
-import { useEffect, useRef } from "react"
-import { HelpCircle, Loader2 } from "lucide-react"
+import { useEffect, useRef, useState } from "react"
+import { Check, ChevronDown, ChevronRight, Copy, Loader2, RefreshCcw, RotateCcw, Sparkles } from "lucide-react"
+import { AicarryLogo } from "@/components/aicarry-logo"
 import { useI18n } from "@/lib/i18n"
-import type { CarryUIMessage, ClarificationData, ClarificationOption } from "@/lib/ai/types"
+import type { CarryUIMessage, ClarificationData, ClarificationOption, SourceData } from "@/lib/ai/types"
 
 function renderInline(text: string) {
-  // minimal markdown: **bold**
-  const parts = text.split(/(\*\*[^*]+\*\*)/g)
-  return parts.map((part, i) =>
-    part.startsWith("**") && part.endsWith("**") ? (
-      <strong key={i} className="font-semibold text-foreground">
-        {part.slice(2, -2)}
-      </strong>
-    ) : (
-      <span key={i}>{part}</span>
-    ),
-  )
+  const parts = text.split(/(\*\*[^*]+\*\*|https?:\/\/[^\s)]+)/g)
+  return parts.map((part, index) => {
+    if (part.startsWith("**") && part.endsWith("**")) return <strong key={index} className="font-semibold text-white">{part.slice(2, -2)}</strong>
+    if (/^https?:\/\//.test(part)) return <a key={index} className="text-white underline decoration-white/30 underline-offset-4 hover:decoration-white" href={part} target="_blank" rel="noreferrer">{part}</a>
+    return <span key={index}>{part}</span>
+  })
 }
 
-function MessageText({ text }: { text: string }) {
-  const blocks = text.split("\n")
-  return (
-    <div className="flex flex-col gap-1.5">
-      {blocks.map((line, i) => {
-        const trimmed = line.trim()
-        if (!trimmed) return null
-        if (trimmed.startsWith("### ") || trimmed.startsWith("## ")) {
-          return (
-            <p key={i} className="text-sm font-semibold text-foreground mt-2">
-              {renderInline(trimmed.replace(/^#+\s*/, ""))}
-            </p>
-          )
-        }
-        if (trimmed.startsWith("- ") || trimmed.startsWith("* ")) {
-          return (
-            <p key={i} className="text-sm text-foreground/90 leading-relaxed pl-4 relative">
-              <span className="absolute left-1 top-[0.55em] w-1 h-1 rounded-full bg-primary" aria-hidden="true" />
-              {renderInline(trimmed.slice(2))}
-            </p>
-          )
-        }
-        return (
-          <p key={i} className="text-sm text-foreground/90 leading-relaxed">
-            {renderInline(trimmed)}
-          </p>
-        )
-      })}
+function MessageText({ text, streaming }: { text: string; streaming?: boolean }) {
+  return <div className="space-y-2.5 text-[15px] leading-7 text-zinc-200">
+    {text.split("\n").map((line, index) => {
+      const value = line.trim()
+      if (!value) return <div key={index} className="h-1" />
+      if (/^#{1,3}\s/.test(value)) return <h3 key={index} className="pt-2 text-base font-semibold text-white">{renderInline(value.replace(/^#{1,3}\s*/, ""))}</h3>
+      if (/^[-*]\s/.test(value)) return <div key={index} className="relative pl-5"><span className="absolute left-1 top-[.72em] h-1 w-1 rounded-full bg-zinc-500" />{renderInline(value.slice(2))}</div>
+      if (/^\d+[.)]\s/.test(value)) return <div key={index} className="pl-1">{renderInline(value)}</div>
+      return <p key={index}>{renderInline(value)}</p>
+    })}
+    {streaming && <span className="inline-block h-4 w-1 animate-pulse rounded-full bg-zinc-300 align-middle" aria-label="Ответ продолжается" />}
+  </div>
+}
+
+function ClarificationCard({ data, disabled, onSelect }: { data: ClarificationData; disabled: boolean; onSelect: (option: ClarificationOption) => void }) {
+  return <div className="rounded-2xl border border-white/10 bg-white/[.035] p-4"><div className="flex items-start gap-2"><Sparkles className="mt-0.5 h-4 w-4 text-zinc-400" /><p className="text-sm font-medium leading-6 text-white">{data.question}</p></div><div className="mt-3 flex flex-wrap gap-2">{data.options.map((option) => <button key={`${option.kind}-${option.label}`} type="button" disabled={disabled} className="rounded-full border border-white/10 bg-white/5 px-4 py-2 text-sm text-zinc-200 transition hover:bg-white/10 disabled:opacity-40" onClick={() => onSelect(option)}>{option.label}</button>)}</div></div>
+}
+
+function CopyButton({ text, label = "Копировать" }: { text: string; label?: string }) {
+  const [copied, setCopied] = useState(false)
+  const copy = async () => { await navigator.clipboard.writeText(text); setCopied(true); window.setTimeout(() => setCopied(false), 1600) }
+  return <button type="button" className="inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-xs text-zinc-500 transition hover:bg-white/5 hover:text-zinc-200" onClick={copy}>{copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}{copied ? "Скопировано" : label}</button>
+}
+
+const TOOL_LABELS: Record<string, string> = {
+  findEsportsMatches: "Ищу событие",
+  getEsportsTeamForm: "Проверяю форму",
+  findFootballTeamAndFixtures: "Ищу матч",
+  getFootballMatchContext: "Проверяю составы и контекст",
+  getFootballHeadToHead: "Сравниваю личные встречи",
+  getFootballTeamForm: "Сравниваю форму команд",
+  listOddsSports: "Проверяю доступные рынки",
+  getMatchOdds: "Сверяю коэффициенты",
+}
+
+function ReasoningBlock({ reasoning, tools, busy }: { reasoning: string; tools: Array<{ name: string; state?: string }>; busy: boolean }) {
+  if (!reasoning && tools.length === 0) return null
+  return <details className="group rounded-xl border border-white/8 bg-white/[.025] px-3 py-2" open={busy}>
+    <summary className="flex cursor-pointer list-none items-center gap-2 text-xs font-medium text-zinc-400"><ChevronRight className="h-3.5 w-3.5 transition group-open:rotate-90" />{busy ? "Анализирую данные…" : "Как строился анализ"}</summary>
+    <div className="mt-3 space-y-2 border-t border-white/8 pt-3 text-xs leading-5 text-zinc-500">
+      {tools.map((tool, index) => <div key={`${tool.name}-${index}`} className="flex items-center gap-2">{tool.state === "output-available" || tool.state === "result" ? <Check className="h-3.5 w-3.5 text-zinc-300" /> : <Loader2 className="h-3.5 w-3.5 animate-spin" />}<span>{TOOL_LABELS[tool.name] ?? "Обрабатываю данные"}</span></div>)}
+      {reasoning && <p className="whitespace-pre-wrap">{reasoning}</p>}
     </div>
-  )
+  </details>
 }
 
-function ClarificationCard({
-  data,
-  disabled,
-  onSelect,
-}: {
-  data: ClarificationData
-  disabled: boolean
-  onSelect: (option: ClarificationOption) => void
-}) {
-  return (
-    <div className="flex flex-col gap-3 rounded-2xl border border-primary/30 bg-primary/5 p-4">
-      <div className="flex items-center gap-2">
-        <HelpCircle className="w-4 h-4 text-primary shrink-0" aria-hidden="true" />
-        <p className="text-sm font-medium text-foreground">{data.question}</p>
-      </div>
-      <div className="flex flex-wrap gap-2">
-        {data.options.map((option) => (
-          <button
-            key={`${option.kind}-${option.label}`}
-            type="button"
-            disabled={disabled}
-            className="btn-3d rounded-full border border-border/60 bg-secondary/70 px-4 py-1.5 text-sm font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-50"
-            onClick={() => onSelect(option)}
-          >
-            {option.label}
-          </button>
-        ))}
-      </div>
-    </div>
-  )
+function SourcesBlock({ sources }: { sources: Array<{ title: string; url: string }> }) {
+  if (sources.length === 0) return null
+  return <details className="group"><summary className="flex cursor-pointer list-none items-center gap-1.5 text-xs font-medium text-zinc-400 hover:text-zinc-200">Источники · {sources.length}<ChevronDown className="h-3.5 w-3.5 transition group-open:rotate-180" /></summary><div className="mt-2 flex flex-wrap gap-2">{sources.map((source) => <a key={`${source.url}-${source.title}`} href={source.url} target="_blank" rel="noreferrer" className="max-w-full truncate rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-zinc-400 transition hover:bg-white/10 hover:text-white">{source.title}</a>)}</div></details>
 }
 
-export function ChatMessages({
-  messages,
-  status,
-  onClarify,
-}: {
-  messages: CarryUIMessage[]
-  status: string
-  onClarify: (option: ClarificationOption) => void
-}) {
+export function ChatMessages({ messages, status, onClarify, onRegenerate }: { messages: CarryUIMessage[]; status: string; onClarify: (option: ClarificationOption) => void; onRegenerate: () => void }) {
   const { t } = useI18n()
-  const bottomRef = useRef<HTMLDivElement>(null)
-
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" })
-  }, [messages, status])
-
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const followRef = useRef(true)
+  const [atBottom, setAtBottom] = useState(true)
   const isBusy = status === "submitted" || status === "streaming"
 
-  return (
-    <div className="w-full max-w-3xl mx-auto flex flex-col gap-4 px-6 py-6">
-      {messages.map((message, mi) => {
-        const isLast = mi === messages.length - 1
-        if (message.role === "user") {
-          return (
-            <div key={message.id} className="self-end max-w-[85%]">
-              <div className="rounded-2xl rounded-br-md bg-primary/15 border border-primary/20 px-4 py-2.5">
-                {message.parts.map((part, i) =>
-                  part.type === "text" ? (
-                    <p key={i} className="text-sm text-foreground leading-relaxed whitespace-pre-wrap">
-                      {part.text}
-                    </p>
-                  ) : null,
-                )}
-              </div>
+  const scrollToBottom = (smooth = true) => {
+    const element = scrollRef.current
+    if (!element) return
+    followRef.current = true
+    element.scrollTo({ top: element.scrollHeight, behavior: smooth ? "smooth" : "auto" })
+    setAtBottom(true)
+  }
+
+  useEffect(() => { if (status === "submitted") followRef.current = true }, [status])
+  useEffect(() => { if (followRef.current) scrollToBottom(status !== "streaming") }, [messages, status])
+
+  return <div className="relative min-h-0 flex-1">
+    <div ref={scrollRef} className="h-full overflow-y-auto overscroll-contain" onScroll={(event) => { const element = event.currentTarget; const nearBottom = element.scrollHeight - element.scrollTop - element.clientHeight < 96; followRef.current = nearBottom; setAtBottom(nearBottom) }}>
+      <div className="mx-auto flex w-full max-w-3xl flex-col gap-8 px-4 py-8 sm:px-6 sm:py-10">
+        {messages.map((message, messageIndex) => {
+          const text = message.parts.filter((part) => part.type === "text").map((part) => part.text).join("\n")
+          const isLast = messageIndex === messages.length - 1
+          if (message.role === "user") return <div key={message.id} className="group flex justify-end"><div className="max-w-[88%]"><div className="rounded-[22px] rounded-br-md bg-zinc-800 px-4 py-2.5 text-[15px] leading-6 text-zinc-100 shadow-sm"><p className="whitespace-pre-wrap">{text}</p></div><div className="flex justify-end opacity-0 transition group-hover:opacity-100"><CopyButton text={text} /></div></div></div>
+
+          const reasoning = message.parts.filter((part) => part.type === "reasoning").map((part) => part.text).join("\n")
+          const tools = message.parts.filter((part) => part.type.startsWith("tool-")).map((part) => ({ name: part.type.slice(5), state: "state" in part ? String(part.state) : undefined }))
+          const nativeSources = message.parts.filter((part) => part.type === "source-url").map((part) => ({ title: part.title ?? new URL(part.url).hostname, url: part.url }))
+          const dataSources = message.parts.filter((part) => part.type === "data-sources").flatMap((part) => (part.data as SourceData).items)
+          const sources = [...nativeSources, ...dataSources].filter((source, index, all) => all.findIndex((candidate) => candidate.url === source.url) === index)
+          const clarifications = message.parts.filter((part) => part.type === "data-clarification")
+          const isStreaming = isLast && status === "streaming"
+
+          return <div key={message.id} className="group flex items-start gap-3 sm:gap-4">
+            <div className="mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/5"><AicarryLogo mark className="h-4" /></div>
+            <div className="min-w-0 flex-1 space-y-3">
+              <ReasoningBlock reasoning={reasoning} tools={tools} busy={isStreaming} />
+              {text && <MessageText text={text} streaming={isStreaming} />}
+              {clarifications.map((part, index) => <ClarificationCard key={index} data={part.data as ClarificationData} disabled={!isLast || isBusy} onSelect={onClarify} />)}
+              {!isStreaming && <SourcesBlock sources={sources} />}
+              {text && !isStreaming && <div className="flex flex-wrap items-center gap-1 opacity-70 transition group-hover:opacity-100"><CopyButton text={text} />{isLast && <button type="button" className="inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-xs text-zinc-500 transition hover:bg-white/5 hover:text-zinc-200" onClick={onRegenerate}><RefreshCcw className="h-3.5 w-3.5" />Повторить ответ</button>}</div>}
             </div>
-          )
-        }
-        return (
-          <div key={message.id} className="self-start w-full max-w-[95%] flex flex-col gap-3">
-            {message.parts.map((part, i) => {
-              if (part.type === "text" && part.text.trim()) {
-                return (
-                  <div key={i} className="rounded-2xl rounded-bl-md bg-secondary/50 border border-border/40 px-4 py-3">
-                    <MessageText text={part.text} />
-                  </div>
-                )
-              }
-              if (part.type === "data-clarification") {
-                return (
-                  <ClarificationCard
-                    key={i}
-                    data={part.data as ClarificationData}
-                    disabled={!isLast || isBusy}
-                    onSelect={onClarify}
-                  />
-                )
-              }
-              if (part.type.startsWith("tool-")) {
-                return null
-              }
-              return null
-            })}
           </div>
-        )
-      })}
+        })}
 
-      {isBusy && (
-        <div className="self-start flex items-center gap-2 rounded-2xl bg-secondary/40 border border-border/40 px-4 py-2.5">
-          <Loader2 className="w-4 h-4 animate-spin text-primary" aria-hidden="true" />
-          <span className="text-sm text-muted-foreground">{t("chatThinking")}</span>
-        </div>
-      )}
-
-      {status === "error" && (
-        <div className="self-start rounded-2xl bg-destructive/10 border border-destructive/30 px-4 py-2.5">
-          <p className="text-sm text-destructive">{t("chatError")}</p>
-        </div>
-      )}
-
-      <div ref={bottomRef} />
+        {status === "submitted" && <div className="flex items-start gap-4"><div className="flex h-7 w-7 items-center justify-center rounded-full border border-white/10 bg-white/5"><AicarryLogo mark className="h-4" /></div><div className="flex items-center gap-2 pt-1 text-sm text-zinc-500"><Loader2 className="h-4 w-4 animate-spin" />{t("chatThinking")}</div></div>}
+        {status === "error" && <div className="ml-11 rounded-2xl border border-red-400/20 bg-red-400/8 p-4"><p className="text-sm text-red-200">{t("chatError")}</p><button type="button" onClick={onRegenerate} className="mt-3 inline-flex items-center gap-2 text-xs font-semibold text-red-100 underline underline-offset-4"><RotateCcw className="h-3.5 w-3.5" />Повторить</button></div>}
+      </div>
     </div>
-  )
+    {!atBottom && <button type="button" className="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-full border border-white/10 bg-[#191b1f] px-4 py-2 text-xs font-medium text-zinc-200 shadow-xl" onClick={() => scrollToBottom(true)}><ChevronDown className="h-4 w-4" />К новому ответу</button>}
+  </div>
 }

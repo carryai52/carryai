@@ -1,14 +1,16 @@
 "use client"
 
-import { Trophy, TrendingUp, BarChart3, Mic, ArrowUp, X, Check, Gauge, ChevronDown, Plus } from "lucide-react"
-import { Button } from "@/components/ui/button"
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { useChat } from "@ai-sdk/react"
 import { DefaultChatTransport } from "ai"
-import { ParticleOrb } from "@/components/particle-orb"
+import { ArrowUp, BarChart3, Check, ChevronDown, CircleStop, Coins, Gauge, Plus, Trophy, TrendingUp } from "lucide-react"
+import { Button } from "@/components/ui/button"
+import { AicarryLogo } from "@/components/aicarry-logo"
 import { ChatMessages } from "@/components/chat-messages"
+import { ParticleOrb } from "@/components/particle-orb"
 import { useI18n, type TranslationKey } from "@/lib/i18n"
-import type { AnalysisMode, CarryUIMessage, ClarificationOption } from "@/lib/ai/types"
+import { MODE_COST, selectAffordableMode } from "@/lib/ai/chat-policy"
+import type { AnalysisMode, CarryUIMessage, ClarificationOption, UsageData } from "@/lib/ai/types"
 import { resolveClarificationAction } from "@/lib/ai/clarification"
 
 const chatTransport = new DefaultChatTransport({ api: "/api/chat" })
@@ -20,328 +22,151 @@ const ANALYSIS_MODES: { id: AnalysisMode; labelKey: TranslationKey; descKey: Tra
   { id: "full", labelKey: "analysisFull", descKey: "analysisFullDesc" },
 ]
 
-export function ChatArea() {
+export function ChatArea({ initialTokens }: { initialTokens: number }) {
   const { t } = useI18n()
-  const [isRecording, setIsRecording] = useState(false)
+  const [tokens, setTokens] = useState(initialTokens)
   const [inputValue, setInputValue] = useState("")
-  const [analysisMode, setAnalysisMode] = useState<AnalysisMode>("medium")
+  const [analysisMode, setAnalysisMode] = useState<AnalysisMode>(() => selectAffordableMode(initialTokens, "medium") ?? "instant")
   const [modeMenuOpen, setModeMenuOpen] = useState(false)
+  const [tokensError, setTokensError] = useState(false)
+  const [clarificationPlaceholder, setClarificationPlaceholder] = useState<string | null>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const modeMenuRef = useRef<HTMLDivElement>(null)
   const chatIdRef = useRef<number | null>(null)
-  const [tokensError, setTokensError] = useState(false)
-  const [clarificationPlaceholder, setClarificationPlaceholder] = useState<string | null>(null)
 
-  const { messages, sendMessage, status, setMessages } = useChat<CarryUIMessage>({
+  const { messages, sendMessage, regenerate, stop, status, setMessages } = useChat<CarryUIMessage>({
     transport: chatTransport,
     onData: (part) => {
-      if (part.type === "data-chatId") {
-        chatIdRef.current = (part.data as { chatId: number }).chatId
-      }
+      if (part.type === "data-chatId") chatIdRef.current = (part.data as { chatId: number }).chatId
+      if (part.type === "data-usage") setTokens((part.data as UsageData).remainingTokens)
     },
     onError: (error) => {
-      if (error.message.includes("not_enough_tokens") || error.message.includes("402")) {
-        setTokensError(true)
-      }
+      if (error.message.includes("not_enough_tokens") || error.message.includes("402")) setTokensError(true)
     },
   })
 
   const hasMessages = messages.length > 0
   const isBusy = status === "submitted" || status === "streaming"
+  const selectedCost = MODE_COST[analysisMode]
+  const canSend = tokens >= selectedCost
+  const currentMode = ANALYSIS_MODES.find((mode) => mode.id === analysisMode)!
+
+  useEffect(() => {
+    if (tokens >= selectedCost) return
+    const fallback = selectAffordableMode(tokens, analysisMode)
+    if (fallback) setAnalysisMode(fallback)
+  }, [analysisMode, selectedCost, tokens])
+
+  useEffect(() => {
+    if (!modeMenuOpen) return
+    const close = (event: MouseEvent) => {
+      if (modeMenuRef.current && !modeMenuRef.current.contains(event.target as Node)) setModeMenuOpen(false)
+    }
+    document.addEventListener("mousedown", close)
+    return () => document.removeEventListener("mousedown", close)
+  }, [modeMenuOpen])
+
+  const resizeInput = () => {
+    const element = inputRef.current
+    if (!element) return
+    element.style.height = "auto"
+    element.style.height = `${Math.min(element.scrollHeight, 180)}px`
+  }
 
   const submitMessage = (text: string) => {
     const trimmed = text.trim()
     if (!trimmed || isBusy) return
+    if (!canSend) {
+      setTokensError(true)
+      return
+    }
     setTokensError(false)
-    sendMessage(
-      { text: trimmed },
-      { body: { mode: analysisMode, chatId: chatIdRef.current ?? undefined } },
-    )
+    sendMessage({ text: trimmed }, { body: { mode: analysisMode, chatId: chatIdRef.current ?? undefined } })
     setInputValue("")
     setClarificationPlaceholder(null)
-    requestAnimationFrame(() => {
-      const el = inputRef.current
-      if (el) {
-        el.style.height = "auto"
-      }
-    })
+    requestAnimationFrame(resizeInput)
+  }
+
+  const repeatLastAnswer = () => {
+    if (isBusy || !canSend) {
+      setTokensError(!canSend)
+      return
+    }
+    regenerate({ body: { mode: analysisMode, chatId: chatIdRef.current ?? undefined, regenerate: true } })
   }
 
   const startNewChat = () => {
     chatIdRef.current = null
     setTokensError(false)
     setMessages([])
+    requestAnimationFrame(() => inputRef.current?.focus())
   }
-
-  const resizeInput = () => {
-    const el = inputRef.current
-    if (el) {
-      el.style.height = "auto"
-      el.style.height = `${Math.min(el.scrollHeight, 200)}px`
-    }
-  }
-
-  useEffect(() => {
-    if (!modeMenuOpen) return
-    const onClick = (e: MouseEvent) => {
-      if (modeMenuRef.current && !modeMenuRef.current.contains(e.target as Node)) {
-        setModeMenuOpen(false)
-      }
-    }
-    document.addEventListener("mousedown", onClick)
-    return () => document.removeEventListener("mousedown", onClick)
-  }, [modeMenuOpen])
 
   const insertPrompt = (text: string) => {
     setInputValue(text)
-    requestAnimationFrame(() => {
-      const el = inputRef.current
-      if (el) {
-        el.focus()
-        el.setSelectionRange(text.length, text.length)
-        resizeInput()
-      }
-    })
+    requestAnimationFrame(() => { inputRef.current?.focus(); resizeInput() })
   }
 
   const handleClarification = (option: ClarificationOption) => {
     const action = resolveClarificationAction(option)
-    if (action.kind === "send") {
-      submitMessage(action.text)
-      return
-    }
-
+    if (action.kind === "send") return submitMessage(action.text)
     setInputValue("")
     setClarificationPlaceholder(action.placeholder ?? t("placeholder"))
     requestAnimationFrame(() => inputRef.current?.focus())
   }
 
-  const currentMode = ANALYSIS_MODES.find((m) => m.id === analysisMode)!
+  const shortage = Math.max(selectedCost - tokens, 0)
+  const balanceLabel = useMemo(() => `${tokens} ${tokens === 1 ? "токен" : tokens > 1 && tokens < 5 ? "токена" : "токенов"}`, [tokens])
 
   return (
-    <main className="flex-1 flex flex-col relative overflow-hidden">
-      <div className="absolute inset-0 bg-background" />
+    <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-[#08090b]">
+      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_15%,rgba(255,255,255,.06),transparent_32%),linear-gradient(rgba(255,255,255,.025)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,.025)_1px,transparent_1px)] bg-[size:auto,56px_56px,56px_56px]" />
 
-      {/* Animated gradient orbs for shader effect */}
-      <div className="absolute inset-0 overflow-hidden">
-        <div className="shader-orb shader-orb-1" />
-        <div className="shader-orb shader-orb-2" />
-        <div className="shader-orb shader-orb-3" />
-      </div>
+      <header className="relative z-20 flex h-16 shrink-0 items-center justify-between border-b border-white/8 bg-black/30 px-4 pl-16 backdrop-blur-xl md:pl-5">
+        <AicarryLogo className="h-6" />
+        <div className="flex items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-medium text-zinc-300"><Coins className="h-3.5 w-3.5" />{balanceLabel}</span>
+          {hasMessages && <Button variant="ghost" size="sm" className="rounded-full text-zinc-300 hover:bg-white/10 hover:text-white" onClick={startNewChat} disabled={isBusy}><Plus className="h-4 w-4" /><span className="hidden sm:inline">{t("newChat")}</span></Button>}
+        </div>
+      </header>
 
-      {/* Animated grid overlay */}
-      <div className="absolute inset-0 opacity-[0.15] grid-background" />
-
-      {/* Noise texture for depth */}
-      <div
-        className="absolute inset-0 opacity-[0.03] mix-blend-soft-light pointer-events-none"
-        style={{
-          backgroundImage: `url("data:image/svg+xml,%3Csvg viewBox='0 0 400 400' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)'/%3E%3C/svg%3E")`,
-        }}
-      />
-
-      {/* Main Content */}
-      <div
-        className={`relative z-10 flex-1 flex flex-col items-center px-6 pb-6 min-h-0 ${
-          hasMessages ? "justify-end" : "justify-center"
-        }`}
-      >
-        {hasMessages && (
-          <>
-            <div className="absolute top-4 left-6 z-20">
-              <Button
-                variant="secondary"
-                size="sm"
-                className="btn-3d gap-2 bg-secondary/70 backdrop-blur-sm text-foreground hover:bg-accent"
-                onClick={startNewChat}
-                disabled={isBusy}
-              >
-                <Plus className="w-4 h-4" />
-                {t("newChat")}
-              </Button>
+      <div className="relative z-10 flex min-h-0 flex-1 flex-col">
+        {hasMessages ? (
+          <ChatMessages messages={messages} status={status} onClarify={handleClarification} onRegenerate={repeatLastAnswer} />
+        ) : (
+          <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-5 py-10 text-center">
+            <div className="relative scale-75 sm:scale-90"><ParticleOrb /></div>
+            <h1 className="mt-4 text-3xl font-semibold tracking-tight text-white sm:text-4xl">Что разберём сегодня?</h1>
+            <p className="mt-3 max-w-lg text-sm leading-6 text-zinc-500">Назовите команды и турнир — aicarry найдёт матч, проверит данные и объяснит прогноз.</p>
+            <div className="mt-7 flex max-w-2xl flex-wrap justify-center gap-2">
+              <button className="rounded-full border border-white/10 bg-white/5 px-4 py-2 text-sm text-zinc-300 transition hover:bg-white/10 hover:text-white" onClick={() => insertPrompt(t("quickWhoWins"))}><Trophy className="mr-2 inline h-4 w-4" />{t("quickWhoWins")}</button>
+              <button className="rounded-full border border-white/10 bg-white/5 px-4 py-2 text-sm text-zinc-300 transition hover:bg-white/10 hover:text-white" onClick={() => insertPrompt(t("quickBestBet"))}><TrendingUp className="mr-2 inline h-4 w-4" />{t("quickBestBetShort")}</button>
+              <button className="rounded-full border border-white/10 bg-white/5 px-4 py-2 text-sm text-zinc-300 transition hover:bg-white/10 hover:text-white" onClick={() => insertPrompt(t("quickAnalysis"))}><BarChart3 className="mr-2 inline h-4 w-4" />{t("quickAnalysisShort")}</button>
             </div>
-            <div className="flex-1 w-full overflow-y-auto no-scrollbar min-h-0">
-              <ChatMessages messages={messages} status={status} onClarify={handleClarification} />
-            </div>
-          </>
-        )}
-
-        {!hasMessages && (
-          <div className="relative mb-8">
-            <ParticleOrb />
           </div>
         )}
 
-        {/* Title */}
-        {!hasMessages && (
-          <h1 className="text-4xl font-semibold text-foreground mb-8 text-center font-[var(--font-heading)] tracking-tight text-balance">
-            {t("title")}
-          </h1>
-        )}
-
-        {/* Quick Actions */}
-        <div className={`flex-wrap items-center justify-center gap-3 mb-8 ${hasMessages ? "hidden" : "flex"}`}>
-          <Button
-            variant="secondary"
-            className="btn-3d btn-glow gap-2 bg-gradient-to-br from-secondary/90 to-secondary/70 text-foreground hover:from-secondary/70 hover:to-secondary/50 backdrop-blur-sm shadow-lg font-medium"
-            onClick={() => insertPrompt(t("quickWhoWins"))}
-          >
-            <Trophy className="w-4 h-4" />
-            {t("quickWhoWins")}
-          </Button>
-          <Button
-            variant="secondary"
-            className="btn-3d btn-glow gap-2 bg-gradient-to-br from-secondary/90 to-secondary/70 text-foreground hover:from-secondary/70 hover:to-secondary/50 backdrop-blur-sm shadow-lg font-medium"
-            onClick={() => insertPrompt(t("quickBestBet"))}
-          >
-            <TrendingUp className="w-4 h-4" />
-            {t("quickBestBetShort")}
-          </Button>
-          <Button
-            variant="secondary"
-            className="btn-3d btn-glow gap-2 bg-gradient-to-br from-secondary/90 to-secondary/70 text-foreground hover:from-secondary/70 hover:to-secondary/50 backdrop-blur-sm shadow-lg font-medium"
-            onClick={() => insertPrompt(t("quickAnalysis"))}
-          >
-            <BarChart3 className="w-4 h-4" />
-            {t("quickAnalysisShort")}
-          </Button>
-        </div>
-
-        {/* Input Area */}
-        <div className="w-full max-w-4xl">
-          {tokensError && (
-            <div
-              role="alert"
-              className="mb-3 rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive-foreground"
-            >
-              {t("notEnoughTokens")}
-            </div>
-          )}
-          {isRecording && (
-            <div className="mb-3 input-3d bg-gradient-to-r from-black/90 via-black/95 to-black/90 backdrop-blur-xl rounded-full border border-border/50 px-6 py-3 shadow-2xl animate-in slide-in-from-bottom-2 fade-in duration-300">
-              <div className="flex items-center justify-between gap-6">
-                {/* Left: Recording indicator */}
-                <div className="flex items-center gap-2 shrink-0">
-                  <div className="w-2 h-2 rounded-full bg-destructive animate-pulse" />
-                  <p className="text-sm font-medium text-foreground">{t("recording")}</p>
+        <div className="shrink-0 bg-gradient-to-t from-[#08090b] via-[#08090b] to-transparent px-3 pb-3 pt-5 sm:px-5 sm:pb-5">
+          <div className="mx-auto max-w-3xl">
+            {(tokensError || !canSend) && (
+              <div role="alert" className="mb-2 flex items-center justify-between gap-3 rounded-xl border border-amber-400/20 bg-amber-400/8 px-4 py-2.5 text-sm text-amber-100">
+                <span>{tokens === 0 ? "Токены закончились. Пополните баланс, чтобы продолжить." : `Для ${t(currentMode.labelKey)} не хватает ${shortage} токен${shortage === 1 ? "а" : "ов"}.`}</span>
+                <button className="shrink-0 text-xs font-semibold underline underline-offset-4" onClick={() => setTokensError(false)}>Закрыть</button>
+              </div>
+            )}
+            <div className="rounded-[24px] border border-white/12 bg-[#14161a]/95 p-2 shadow-2xl shadow-black/40 backdrop-blur-xl focus-within:border-white/25">
+              <textarea ref={inputRef} rows={1} value={inputValue} onChange={(event) => { setInputValue(event.target.value); resizeInput() }} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); submitMessage(inputValue) } }} placeholder={clarificationPlaceholder ?? "Спросите о матче…"} className="no-scrollbar max-h-[180px] min-h-11 w-full resize-none bg-transparent px-3 py-2 text-[15px] leading-6 text-white outline-none placeholder:text-zinc-600" />
+              <div className="flex items-center justify-between gap-2 px-1">
+                <div ref={modeMenuRef} className="relative">
+                  <button type="button" aria-label={t("analysisMode")} className="flex h-9 items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-3 text-xs font-medium text-zinc-300 transition hover:bg-white/10" onClick={() => setModeMenuOpen((open) => !open)}><Gauge className="h-3.5 w-3.5" />{t(currentMode.labelKey)} · {selectedCost}<ChevronDown className="h-3 w-3" /></button>
+                  {modeMenuOpen && <div className="absolute bottom-full left-0 mb-2 w-[min(20rem,calc(100vw-2rem))] rounded-2xl border border-white/10 bg-[#17191d] p-1.5 shadow-2xl">
+                    {ANALYSIS_MODES.map((mode) => { const cost = MODE_COST[mode.id]; const affordable = tokens >= cost; return <button key={mode.id} type="button" disabled={!affordable} className={`flex w-full items-start gap-3 rounded-xl px-3 py-2.5 text-left transition ${analysisMode === mode.id ? "bg-white/10" : "hover:bg-white/5"} disabled:cursor-not-allowed disabled:opacity-40`} onClick={() => { setAnalysisMode(mode.id); setModeMenuOpen(false); setTokensError(false) }}><span className="mt-0.5 flex h-4 w-4 items-center justify-center">{analysisMode === mode.id && <Check className="h-3.5 w-3.5" />}</span><span className="min-w-0 flex-1"><span className="block text-sm font-medium text-white">{t(mode.labelKey)}</span><span className="block text-xs leading-5 text-zinc-500">{t(mode.descKey)}</span></span><span className="rounded-full bg-white/8 px-2 py-1 text-[11px] text-zinc-300">{cost}</span></button> })}
+                  </div>}
                 </div>
-
-                {/* Center: Voice wave animation spanning full width */}
-                <div className="flex-1 flex items-center justify-center gap-[2px] h-10 overflow-hidden">
-                  {[...Array(60)].map((_, i) => (
-                    <div
-                      key={i}
-                      className="voice-wave-bar-horizontal bg-foreground/70 rounded-full shrink-0"
-                      style={{
-                        width: "2px",
-                        animationDelay: `${-i * 0.03}s`,
-                        animationDirection: "reverse",
-                      }}
-                    />
-                  ))}
-                </div>
-
-                {/* Right: Action buttons */}
-                <div className="flex items-center gap-2 shrink-0">
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="btn-3d h-8 w-8 rounded-full bg-secondary/30 hover:bg-destructive/20 text-white hover:text-destructive"
-                    onClick={() => setIsRecording(false)}
-                  >
-                    <X className="w-4 h-4" />
-                  </Button>
-                  <Button
-                    size="icon"
-                    className="btn-3d btn-glow h-8 w-8 rounded-full bg-gradient-to-br from-primary via-gray-900 to-black hover:from-gray-900 hover:to-black text-white shadow-xl"
-                    onClick={() => setIsRecording(false)}
-                  >
-                    <Check className="w-4 h-4" />
-                  </Button>
-                </div>
+                {isBusy ? <Button size="icon" className="h-9 w-9 rounded-full bg-white text-black hover:bg-zinc-200" onClick={stop} aria-label="Остановить"><CircleStop className="h-4 w-4" /></Button> : <Button size="icon" disabled={!inputValue.trim() || !canSend} className="h-9 w-9 rounded-full bg-white text-black hover:bg-zinc-200 disabled:bg-zinc-700 disabled:text-zinc-500" onClick={() => submitMessage(inputValue)} aria-label="Отправить"><ArrowUp className="h-4 w-4" /></Button>}
               </div>
             </div>
-          )}
-
-          <div className="input-3d relative bg-gradient-to-br from-secondary/70 via-secondary/60 to-secondary/50 backdrop-blur-xl rounded-[26px] border border-border/50 py-2 pl-5 pr-2 shadow-2xl">
-            <div className="flex items-end gap-1.5 sm:gap-2">
-              <textarea
-                ref={inputRef}
-                rows={1}
-                value={inputValue}
-                onChange={(e) => {
-                  setInputValue(e.target.value)
-                  resizeInput()
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-                    e.preventDefault()
-                    submitMessage(inputValue)
-                  }
-                }}
-                placeholder={clarificationPlaceholder ?? t("placeholder")}
-                className="no-scrollbar flex-1 min-w-0 bg-transparent border-none outline-none resize-none text-foreground placeholder:text-muted-foreground text-base font-normal leading-relaxed py-1.5 max-h-[200px] overflow-y-auto"
-              />
-
-              {/* Analysis mode selector */}
-              <div className="shrink-0" ref={modeMenuRef}>
-                <button
-                  type="button"
-                  aria-label={t("analysisMode")}
-                  title={t(currentMode.descKey)}
-                  className="btn-3d flex items-center gap-1.5 h-9 px-2.5 sm:px-3 rounded-full bg-secondary/80 border border-border/50 text-sm font-medium text-foreground hover:bg-accent transition-colors"
-                  onClick={() => setModeMenuOpen(!modeMenuOpen)}
-                >
-                  <Gauge className="w-4 h-4" />
-                  <span className="hidden sm:inline">{t(currentMode.labelKey)}</span>
-                  <ChevronDown className="w-3 h-3 opacity-60" />
-                </button>
-
-                {modeMenuOpen && (
-                  <div className="absolute bottom-full mb-2 left-0 right-0 sm:left-auto sm:right-0 sm:w-72 mx-2 sm:mx-0 bg-popover border border-border rounded-xl p-1.5 shadow-2xl animate-in fade-in zoom-in-95 z-20">
-                    {ANALYSIS_MODES.map((mode) => (
-                      <button
-                        key={mode.id}
-                        type="button"
-                        title={t(mode.descKey)}
-                        className={`group w-full flex flex-col items-start gap-0.5 px-3 py-2 rounded-lg text-left transition-colors hover:bg-accent ${
-                          analysisMode === mode.id ? "bg-accent/60" : ""
-                        }`}
-                        onClick={() => {
-                          setAnalysisMode(mode.id)
-                          setModeMenuOpen(false)
-                        }}
-                      >
-                        <span className="flex items-center gap-2 text-sm font-medium text-popover-foreground">
-                          {analysisMode === mode.id && <Check className="w-3.5 h-3.5" />}
-                          {t(mode.labelKey)}
-                        </span>
-                        <span className="text-xs text-muted-foreground leading-snug">{t(mode.descKey)}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label="Mic"
-                className="btn-3d h-9 w-9 shrink-0 rounded-full text-foreground hover:text-foreground"
-                onClick={() => setIsRecording(true)}
-              >
-                <Mic className="w-4 h-4" />
-              </Button>
-              <Button
-                size="icon"
-                aria-label="Send"
-                disabled={isBusy || !inputValue.trim()}
-                className="btn-3d btn-glow h-9 w-9 shrink-0 rounded-full bg-gradient-to-br from-primary via-gray-900 to-black hover:from-gray-900 hover:to-black text-white shadow-xl disabled:opacity-50"
-                onClick={() => submitMessage(inputValue)}
-              >
-                <ArrowUp className="w-5 h-5" />
-              </Button>
-            </div>
+            <p className="mt-2 text-center text-[11px] text-zinc-600">AI может ошибаться. Проверяйте важные решения по источникам.</p>
           </div>
         </div>
       </div>

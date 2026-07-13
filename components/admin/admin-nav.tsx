@@ -24,7 +24,7 @@ export function AdminNav() {
           <ArrowLeft className="h-4 w-4" />
           <span className="hidden sm:inline">В чат</span>
         </Link>
-        <span className="mr-4 shrink-0 text-sm font-semibold text-foreground">CarryAI Admin</span>
+        <span className="mr-4 shrink-0 text-sm font-semibold text-foreground">aicarry Admin</span>
         <nav className="flex items-center gap-1" aria-label="Админ-навигация">
           {links.map((link) => {
             const active = link.href === "/admin" ? pathname === "/admin" : pathname.startsWith(link.href)
