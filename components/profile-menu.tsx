@@ -2,13 +2,15 @@
 
 import { useState } from "react"
 import Link from "next/link"
-import { ArrowLeft, User, Settings, CreditCard, X, MessageSquare, Check, Loader2, Phone, Shield, LifeBuoy, Home } from "lucide-react"
+import { ArrowLeft, User, Settings, CreditCard, X, MessageSquare, Check, Loader2, Phone, Shield, LifeBuoy, ChevronRight, FileText, Mail, LogIn, UserPlus } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useI18n, type Lang, type Theme } from "@/lib/i18n"
 import { PaymentDialog, type PurchaseItem } from "@/components/payment-dialog"
 import { canPurchasePlan, PLAN_CATALOG, TOKEN_PACKS } from "@/lib/billing/catalog"
 
 type ModalType = "settings" | "pricing" | "profile" | null
+
+const SUPPORT_MAILTO = "mailto:support@aicarry.online?subject=AiCarry%20support&body=Hello%20AiCarry%20support%2C%0A%0A"
 
 export interface ProfileData {
   displayName: string
@@ -23,6 +25,7 @@ export interface ProfileData {
 export function ProfileMenu({ profile }: { profile: ProfileData }) {
   const { t, lang, setLang, theme, setTheme } = useI18n()
   const [menuOpen, setMenuOpen] = useState(false)
+  const [helpOpen, setHelpOpen] = useState(false)
   const [modal, setModal] = useState<ModalType>(null)
   const [purchase, setPurchase] = useState<PurchaseItem | null>(null)
 
@@ -33,10 +36,9 @@ export function ProfileMenu({ profile }: { profile: ProfileData }) {
 
   return (
     <>
-      {/* Profile button - top left on mobile, bottom left on desktop */}
-      <div className="fixed top-4 left-4 bottom-auto md:top-auto md:bottom-4 z-40">
+      <div className="fixed bottom-4 left-4 z-40">
         {menuOpen && (
-          <div className="absolute top-14 bottom-auto md:top-auto md:bottom-14 left-0 min-w-[200px] bg-popover border border-border rounded-xl p-2 shadow-2xl animate-in fade-in zoom-in-95">
+          <div className="absolute bottom-14 left-0 min-w-[220px] rounded-xl border border-border bg-popover p-2 shadow-2xl animate-in fade-in zoom-in-95">
             <button
               className="dropdown-item flex items-center gap-3"
               onClick={() => openModal("profile")}
@@ -61,24 +63,22 @@ export function ProfileMenu({ profile }: { profile: ProfileData }) {
             {profile.isAdmin && (
               <Link href="/admin" className="dropdown-item flex items-center gap-3">
                 <Shield className="w-4 h-4" />
-                Админ-панель
+                {t("adminPanel")}
               </Link>
             )}
-            <a href="mailto:support@aicarry.online" className="dropdown-item flex items-center gap-3">
+            <button type="button" className="dropdown-item flex items-center gap-3" onClick={() => setHelpOpen((value) => !value)}>
               <LifeBuoy className="w-4 h-4" />
-              Поддержка
-            </a>
-            <Link href="/" className="dropdown-item flex items-center gap-3">
-              <Home className="w-4 h-4" />
-              На главную
-            </Link>
+              <span className="flex-1 text-left">{t("help")}</span>
+              <ChevronRight className={`h-4 w-4 transition ${helpOpen ? "rotate-90" : ""}`} />
+            </button>
+            {helpOpen && <HelpPanel />}
           </div>
         )}
         <Button
           size="icon"
           aria-label={t("profile")}
           className="btn-3d btn-glow h-11 w-11 rounded-full bg-secondary text-secondary-foreground hover:bg-secondary/80 border border-border/50 shadow-xl"
-          onClick={() => setMenuOpen(!menuOpen)}
+          onClick={() => { setMenuOpen(!menuOpen); if (menuOpen) setHelpOpen(false) }}
         >
           <User className="w-5 h-5" />
         </Button>
@@ -121,6 +121,39 @@ export function ProfileMenu({ profile }: { profile: ProfileData }) {
       )}
       {purchase && <PaymentDialog item={purchase} onClose={() => setPurchase(null)} />}
     </>
+  )
+}
+
+function HelpPanel() {
+  const { t } = useI18n()
+  return (
+    <div className="absolute bottom-[calc(100%+8px)] left-0 w-[250px] rounded-xl border border-border bg-popover p-2 text-popover-foreground shadow-2xl animate-in fade-in slide-in-from-left-1 sm:bottom-0 sm:left-[calc(100%+8px)]">
+      <Link href="/privacy" target="_blank" className="dropdown-item flex items-center gap-3"><FileText className="h-4 w-4" />{t("privacyPolicy")}</Link>
+      <Link href="/terms" target="_blank" className="dropdown-item flex items-center gap-3"><FileText className="h-4 w-4" />{t("termsOfService")}</Link>
+      <Link href="/refund" target="_blank" className="dropdown-item flex items-center gap-3"><FileText className="h-4 w-4" />{t("refundPolicy")}</Link>
+      <a href={SUPPORT_MAILTO} className="dropdown-item flex items-center gap-3"><Mail className="h-4 w-4" /><span className="min-w-0"><span className="block">{t("support")}</span><span className="block truncate text-[11px] text-muted-foreground">support@aicarry.online</span></span></a>
+    </div>
+  )
+}
+
+export function GuestMenu() {
+  const { t, lang, setLang, theme, setTheme } = useI18n()
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [helpOpen, setHelpOpen] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+
+  return (
+    <div className="fixed bottom-4 left-4 z-40">
+      {menuOpen && <div className="absolute bottom-14 left-0 min-w-[220px] rounded-xl border border-border bg-popover p-2 shadow-2xl animate-in fade-in zoom-in-95">
+        <Link href="/sign-in?mode=login" className="dropdown-item flex items-center gap-3"><LogIn className="h-4 w-4" />{t("login")}</Link>
+        <Link href="/sign-in?mode=signup" className="dropdown-item flex items-center gap-3"><UserPlus className="h-4 w-4" />{t("signup")}</Link>
+        <button type="button" className="dropdown-item flex items-center gap-3" onClick={() => { setSettingsOpen(true); setMenuOpen(false) }}><Settings className="h-4 w-4" />{t("settings")}</button>
+        <button type="button" className="dropdown-item flex items-center gap-3" onClick={() => setHelpOpen((value) => !value)}><LifeBuoy className="h-4 w-4" /><span className="flex-1 text-left">{t("help")}</span><ChevronRight className={`h-4 w-4 transition ${helpOpen ? "rotate-90" : ""}`} /></button>
+        {helpOpen && <HelpPanel />}
+      </div>}
+      <Button size="icon" aria-label={t("profile")} className="btn-3d btn-glow h-11 w-11 rounded-full border border-border/50 bg-secondary text-secondary-foreground shadow-xl hover:bg-secondary/80" onClick={() => { setMenuOpen(!menuOpen); if (menuOpen) setHelpOpen(false) }}><User className="h-5 w-5" /></Button>
+      {settingsOpen && <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/65 p-4 backdrop-blur-sm" onClick={() => setSettingsOpen(false)}><div className="w-full max-w-md rounded-2xl border border-border bg-card p-6 shadow-2xl" role="dialog" aria-modal="true" aria-label={t("settings")} onClick={(event) => event.stopPropagation()}><div className="mb-6 flex items-center justify-between"><h2 className="text-xl font-semibold text-card-foreground">{t("settings")}</h2><Button variant="ghost" size="icon" aria-label={t("close")} className="h-8 w-8" onClick={() => setSettingsOpen(false)}><X className="h-4 w-4" /></Button></div><SettingsContent lang={lang} setLang={setLang} theme={theme} setTheme={setTheme} /></div></div>}
+    </div>
   )
 }
 
@@ -293,7 +326,7 @@ function ProfileContent({ profile }: { profile: ProfileData }) {
                 </div>
               </div>
             ))}
-            {chatMessages.length === 0 && <p className="text-sm text-muted-foreground">Сообщений пока нет</p>}
+            {chatMessages.length === 0 && <p className="text-sm text-muted-foreground">{t("noMessages")}</p>}
           </div>
         )}
       </div>
@@ -346,7 +379,7 @@ function ProfileContent({ profile }: { profile: ProfileData }) {
               <span className="truncate">{item.title}</span>
             </button>
           ))}
-          {profile.chats.length === 0 && <p className="text-sm text-muted-foreground">История пока пуста</p>}
+          {profile.chats.length === 0 && <p className="text-sm text-muted-foreground">{t("noChats")}</p>}
         </div>
       </div>
     </div>

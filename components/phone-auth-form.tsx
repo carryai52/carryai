@@ -7,6 +7,7 @@ import { countries, type Country } from "@/lib/countries"
 import { ChevronDown, Loader2, Phone, Search, Send, ShieldCheck } from "lucide-react"
 import { useRouter } from "next/navigation"
 import { buildTelegramLoginUrl } from "@/lib/telegram-login"
+import { useI18n } from "@/lib/i18n"
 
 const TELEGRAM_BOT_USERNAME = process.env.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME ?? "aicarrybot"
 const DEFAULT_TELEGRAM_BOT_URL = buildTelegramLoginUrl(TELEGRAM_BOT_USERNAME, null)
@@ -14,6 +15,7 @@ const DEFAULT_TELEGRAM_BOT_URL = buildTelegramLoginUrl(TELEGRAM_BOT_USERNAME, nu
 type Step = "phone" | "code"
 
 export function PhoneAuthForm({ mode = "login" }: { mode?: "login" | "signup" }) {
+  const { t, lang } = useI18n()
   const router = useRouter()
   const [step, setStep] = useState<Step>("phone")
   const [country, setCountry] = useState<Country>(countries[0])
@@ -23,28 +25,32 @@ export function PhoneAuthForm({ mode = "login" }: { mode?: "login" | "signup" })
   const [code, setCode] = useState("")
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [legalAccepted, setLegalAccepted] = useState(false)
   const [telegramBotUrl, setTelegramBotUrl] = useState(DEFAULT_TELEGRAM_BOT_URL)
   const codeInputRef = useRef<HTMLInputElement>(null)
 
   const fullPhone = `${country.dial}${localNumber.replace(/\D/g, "")}`
 
+  const displayNames = useMemo(() => new Intl.DisplayNames([lang], { type: "region" }), [lang])
+
   const filteredCountries = useMemo(() => {
     const q = search.trim().toLowerCase()
     if (!q) return countries
-    return countries.filter((c) => c.name.toLowerCase().includes(q) || c.dial.includes(q))
-  }, [search])
+    return countries.filter((c) => (displayNames.of(c.code) ?? c.name).toLowerCase().includes(q) || c.name.toLowerCase().includes(q) || c.dial.includes(q))
+  }, [displayNames, search])
 
   const requestCode = async () => {
     setError(null)
+    if (!legalAccepted) return
     if (!/^\+[1-9]\d{6,14}$/.test(fullPhone)) {
-      setError("Введите корректный номер телефона")
+      setError(t("phoneRequired"))
       return
     }
     setLoading(true)
     try {
       const { error: err } = await authClient.phoneNumber.sendOtp({ phoneNumber: fullPhone })
       if (err) {
-        setError(err.message ?? "Не удалось отправить код")
+        setError(err.message ?? t("codeRequestError"))
       } else {
         const linkResponse = await fetch("/api/telegram/login-link", {
           method: "POST",
@@ -61,7 +67,7 @@ export function PhoneAuthForm({ mode = "login" }: { mode?: "login" | "signup" })
         requestAnimationFrame(() => codeInputRef.current?.focus())
       }
     } catch {
-      setError("Не удалось отправить код. Попробуйте ещё раз.")
+      setError(t("codeRequestError"))
     } finally {
       setLoading(false)
     }
@@ -70,7 +76,7 @@ export function PhoneAuthForm({ mode = "login" }: { mode?: "login" | "signup" })
   const verifyCode = async () => {
     setError(null)
     if (code.trim().length < 4) {
-      setError("Введите код из Telegram")
+      setError(t("enterTelegramCode"))
       return
     }
     setLoading(true)
@@ -80,14 +86,14 @@ export function PhoneAuthForm({ mode = "login" }: { mode?: "login" | "signup" })
         code: code.trim(),
       })
       if (err) {
-        setError(err.message === "Invalid OTP" ? "Неверный код" : (err.message ?? "Ошибка проверки кода"))
+        setError(err.message === "Invalid OTP" ? t("invalidCode") : (err.message ?? t("codeVerifyError")))
       } else {
         await fetch("/api/telegram/confirm", { method: "POST" }).catch(() => null)
-        router.push("/chat")
+        router.push("/")
         router.refresh()
       }
     } catch {
-      setError("Ошибка проверки кода. Попробуйте ещё раз.")
+      setError(t("codeVerifyError"))
     } finally {
       setLoading(false)
     }
@@ -100,12 +106,10 @@ export function PhoneAuthForm({ mode = "login" }: { mode?: "login" | "signup" })
           <Phone className="w-5 h-5" aria-hidden="true" />
         </div>
         <h1 className="text-2xl font-semibold text-foreground text-balance">
-          {mode === "signup" ? "Создать аккаунт aicarry" : "Вход в aicarry"}
+          {mode === "signup" ? t("signUpTitle") : t("signInTitle")}
         </h1>
         <p className="text-sm text-muted-foreground leading-relaxed">
-          {step === "phone"
-            ? "Укажите номер телефона — мы отправим код подтверждения в Telegram"
-            : "Введите код, отправленный в Telegram"}
+          {step === "phone" ? t("phoneIntro") : t("codeIntro")}
         </p>
       </div>
 
@@ -134,7 +138,7 @@ export function PhoneAuthForm({ mode = "login" }: { mode?: "login" | "signup" })
                 }}
                 placeholder="999 123-45-67"
                 className="flex-1 h-11 px-3 rounded-lg border border-border bg-secondary text-foreground text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-                aria-label="Номер телефона"
+                aria-label={t("phoneLabel")}
               />
             </div>
 
@@ -146,9 +150,9 @@ export function PhoneAuthForm({ mode = "login" }: { mode?: "login" | "signup" })
                     autoFocus
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
-                    placeholder="Поиск страны..."
+                    placeholder={t("countrySearch")}
                     className="w-full bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
-                    aria-label="Поиск страны"
+                    aria-label={t("countrySearchLabel")}
                   />
                 </div>
                 <ul role="listbox" className="country-scrollbar max-h-64 overflow-y-auto">
@@ -166,27 +170,29 @@ export function PhoneAuthForm({ mode = "login" }: { mode?: "login" | "signup" })
                         className="flex items-center gap-3 w-full px-3 py-2 text-sm text-foreground hover:bg-accent transition-colors text-left"
                       >
                         <span className={`fi fi-${c.code.toLowerCase()} rounded-sm`} aria-hidden="true" />
-                        <span className="flex-1 truncate">{c.name}</span>
+                        <span className="flex-1 truncate">{displayNames.of(c.code) ?? c.name}</span>
                         <span className="text-muted-foreground">{c.dial}</span>
                       </button>
                     </li>
                   ))}
                   {filteredCountries.length === 0 && (
-                    <li className="px-3 py-4 text-sm text-muted-foreground text-center">Ничего не найдено</li>
+                    <li className="px-3 py-4 text-sm text-muted-foreground text-center">{t("countryEmpty")}</li>
                   )}
                 </ul>
               </div>
             )}
           </div>
 
+          <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-border bg-secondary/60 p-3 text-xs leading-5 text-muted-foreground"><span className="relative mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border border-border bg-background"><input type="checkbox" checked={legalAccepted} onChange={(event) => setLegalAccepted(event.target.checked)} className="peer absolute inset-0 cursor-pointer opacity-0" />{legalAccepted && <ShieldCheck className="h-3.5 w-3.5 text-foreground" />}</span><span>{t("welcomeLegalPrefix")} <a className="underline underline-offset-2 hover:text-foreground" href="/terms" target="_blank">{t("termsOfService")}</a> {t("welcomeLegalAnd")} <a className="underline underline-offset-2 hover:text-foreground" href="/privacy" target="_blank">{t("privacyPolicy")}</a>.</span></label>
+
           {error && <p className="text-sm text-destructive">{error}</p>}
 
-          <Button onClick={requestCode} disabled={loading} className="h-11 w-full">
-            {loading ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> : "Получить код"}
+          <Button onClick={requestCode} disabled={loading || !legalAccepted} className="btn-3d btn-glow h-11 w-full">
+            {loading ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> : t("getCode")}
           </Button>
 
           <div className="rounded-lg bg-secondary/60 border border-border p-3 text-xs text-muted-foreground leading-relaxed">
-            Код придёт в Telegram. Если вы входите впервые, откройте бота{" "}
+            {t("codeTelegramHint")} {" "}
             <a
               href={telegramBotUrl}
               target="_blank"
@@ -194,8 +200,7 @@ export function PhoneAuthForm({ mode = "login" }: { mode?: "login" | "signup" })
               className="text-foreground font-medium underline underline-offset-2"
             >
               @{TELEGRAM_BOT_USERNAME}
-            </a>{" "}
-            и подтвердите номер кнопкой «Поделиться контактом» — бот сразу пришлёт код.
+            </a>
           </div>
         </div>
       )}
@@ -205,7 +210,7 @@ export function PhoneAuthForm({ mode = "login" }: { mode?: "login" | "signup" })
           <div className="flex items-center gap-2 text-sm text-muted-foreground">
             <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span>
-              Код отправлен для номера <span className="text-foreground font-medium">{fullPhone}</span>
+              {t("codeSent")} <span className="text-foreground font-medium">{fullPhone}</span>
             </span>
           </div>
 
@@ -221,24 +226,24 @@ export function PhoneAuthForm({ mode = "login" }: { mode?: "login" | "signup" })
             }}
             placeholder="123456"
             className="h-12 w-full text-center text-2xl tracking-[0.5em] rounded-lg border border-border bg-secondary text-foreground placeholder:text-muted-foreground placeholder:tracking-normal focus:outline-none focus:ring-2 focus:ring-ring"
-            aria-label="Код подтверждения"
+            aria-label={t("codeLabel")}
           />
 
           {error && <p className="text-sm text-destructive">{error}</p>}
 
-          <Button onClick={verifyCode} disabled={loading} className="h-11 w-full">
-            {loading ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> : "Войти"}
+          <Button onClick={verifyCode} disabled={loading} className="btn-3d btn-glow h-11 w-full">
+            {loading ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> : t("login")}
           </Button>
 
           <Button asChild variant="outline" className="h-11 w-full">
             <a href={telegramBotUrl} target="_blank" rel="noopener noreferrer">
               <Send className="w-4 h-4" aria-hidden="true" />
-              Открыть Telegram и получить код
+              {t("openTelegram")}
             </a>
           </Button>
 
           <div className="rounded-lg bg-secondary/60 border border-border p-3 text-xs text-muted-foreground leading-relaxed">
-            Не пришёл код? Откройте{" "}
+            {t("noCodeHint")} {" "}
             <a
               href={telegramBotUrl}
               target="_blank"
@@ -247,7 +252,6 @@ export function PhoneAuthForm({ mode = "login" }: { mode?: "login" | "signup" })
             >
               @{TELEGRAM_BOT_USERNAME}
             </a>
-            , нажмите Start и подтвердите номер — код придёт мгновенно.
           </div>
 
           <button
@@ -260,14 +264,9 @@ export function PhoneAuthForm({ mode = "login" }: { mode?: "login" | "signup" })
             }}
             className="text-sm text-muted-foreground hover:text-foreground transition-colors"
           >
-            Изменить номер
+            {t("changePhone")}
           </button>
         </div>
-      )}
-      {mode === "signup" && (
-        <p className="mt-5 text-center text-[11px] leading-5 text-muted-foreground">
-          Продолжая, вы принимаете <a className="underline underline-offset-2 hover:text-foreground" href="/terms">Terms of Service</a> и подтверждаете, что ознакомились с <a className="underline underline-offset-2 hover:text-foreground" href="/privacy">Privacy Policy</a>.
-        </p>
       )}
     </div>
   )

@@ -1,15 +1,19 @@
+"use client"
+
 import Link from "next/link"
+import { useI18n } from "@/lib/i18n"
 
 export function SiteFooter() {
+  const { t } = useI18n()
   return (
-    <footer className="border-t border-white/10 px-5 py-8 text-sm text-zinc-400">
+    <footer className="border-t border-border px-5 py-8 text-sm text-muted-foreground">
       <div className="mx-auto flex max-w-6xl flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
-        <p>© {new Date().getFullYear()} aicarry. Аналитика, а не гарантия результата.</p>
-        <nav className="flex flex-wrap gap-x-5 gap-y-2" aria-label="Юридические документы">
-          <Link className="transition-colors hover:text-white" href="/privacy">Privacy Policy</Link>
-          <Link className="transition-colors hover:text-white" href="/terms">Terms of Service</Link>
-          <Link className="transition-colors hover:text-white" href="/refund">Refund Policy</Link>
-          <a className="transition-colors hover:text-white" href="mailto:support@aicarry.online">support@aicarry.online</a>
+        <p>{t("footerCopy")}</p>
+        <nav className="flex flex-wrap gap-x-5 gap-y-2" aria-label={t("legalNavigation")}>
+          <Link className="transition-colors hover:text-foreground" href="/privacy">Privacy Policy</Link>
+          <Link className="transition-colors hover:text-foreground" href="/terms">Terms of Service</Link>
+          <Link className="transition-colors hover:text-foreground" href="/refund">Refund Policy</Link>
+          <a className="transition-colors hover:text-foreground" href="mailto:support@aicarry.online?subject=AiCarry%20support">support@aicarry.online</a>
         </nav>
       </div>
     </footer>

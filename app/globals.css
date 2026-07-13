@@ -143,15 +143,15 @@
 
 @layer utilities {
   .legal-copy h2 {
-    @apply text-xl font-semibold text-white;
+    @apply text-xl font-semibold text-foreground;
   }
 
   .legal-copy p {
-    @apply mt-3 leading-7 text-zinc-400;
+    @apply mt-3 leading-7 text-muted-foreground;
   }
 
   .legal-copy a {
-    @apply text-white underline underline-offset-4;
+    @apply text-foreground underline underline-offset-4;
   }
 
   /* Added shader-style animated gradient orbs */

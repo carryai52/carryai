@@ -4,7 +4,16 @@ import { LegalPage } from "@/components/legal-page"
 export const metadata: Metadata = { title: "Refund Policy" }
 
 export default function RefundPage() {
-  return <LegalPage title="Refund Policy" intro="Эта политика применяется к платным тарифам и пакетам токенов aicarry после запуска оплаты через Creem.">
+  const english = <>
+    <section><h2>1. Requesting a refund</h2><p>Email <a href="mailto:support@aicarry.online">support@aicarry.online</a> from the address or number associated with your account. Include the date, amount, Creem order identifier and reason for the request. Do not send your full card number.</p></section>
+    <section><h2>2. Subscriptions</h2><p>You can cancel a subscription to prevent the next charge. We will consider a refund for the current period if you request it within 14 days of the first purchase and have not substantially used the service, or if the service was unavailable because of our failure. Mandatory consumer rights in your country remain unaffected.</p></section>
+    <section><h2>3. Token packs</h2><p>Unused token packs may be refundable within 14 days of purchase. If part of a pack has been used, a refund may be denied or calculated proportionally unless applicable law requires otherwise.</p></section>
+    <section><h2>4. Duplicate or incorrect charges</h2><p>A confirmed duplicate charge or payment for a product that was not delivered will be refunded in full. Contact support first so we can check the order quickly.</p></section>
+    <section><h2>5. Processing time</h2><p>We normally respond within five business days. Approved refunds are sent through Creem to the original payment method; settlement time depends on your bank and payment network.</p></section>
+    <section><h2>6. Abuse</h2><p>We may deny a request where there are signs of fraud, repeated use followed by refunds, or a Terms of Service violation, unless applicable law requires a refund.</p></section>
+  </>
+
+  return <LegalPage title="Refund Policy" introRu="Эта политика применяется к платным тарифам и пакетам токенов AiCarry после запуска оплаты через Creem." introEn="This policy applies to AiCarry paid plans and token packs after payments through Creem are launched." childrenEn={english}>
     <section><h2>1. Как запросить возврат</h2><p>Напишите на <a href="mailto:support@aicarry.online">support@aicarry.online</a> с адреса или номера, связанного с аккаунтом. Укажите дату, сумму, идентификатор заказа Creem и причину обращения. Не отправляйте полный номер карты.</p></section>
     <section><h2>2. Подписки</h2><p>Подписку можно отменить, чтобы предотвратить следующее списание. Возврат за текущий период рассматривается, если запрос подан в течение 14 дней после первой покупки и сервис не был существенно использован, либо если услуга была недоступна по нашей вине. Обязательные права потребителя вашей страны сохраняются.</p></section>
     <section><h2>3. Пакеты токенов</h2><p>Неиспользованные пакеты токенов могут быть возвращены в течение 14 дней после покупки. Если часть пакета уже потрачена, возврат может быть отклонён или рассчитан пропорционально, кроме случаев, когда закон требует иного.</p></section>

@@ -1,6 +1,7 @@
 "use client"
 
 import { useEffect, useMemo, useRef, useState } from "react"
+import { useRouter } from "next/navigation"
 import { useChat } from "@ai-sdk/react"
 import { DefaultChatTransport } from "ai"
 import { ArrowUp, BarChart3, Check, ChevronDown, CircleStop, Coins, Gauge, Plus, Trophy, TrendingUp } from "lucide-react"
@@ -22,8 +23,9 @@ const ANALYSIS_MODES: { id: AnalysisMode; labelKey: TranslationKey; descKey: Tra
   { id: "full", labelKey: "analysisFull", descKey: "analysisFullDesc" },
 ]
 
-export function ChatArea({ initialTokens }: { initialTokens: number }) {
-  const { t } = useI18n()
+export function ChatArea({ initialTokens, guest = false }: { initialTokens: number; guest?: boolean }) {
+  const { t, lang } = useI18n()
+  const router = useRouter()
   const [tokens, setTokens] = useState(initialTokens)
   const [inputValue, setInputValue] = useState("")
   const [analysisMode, setAnalysisMode] = useState<AnalysisMode>(() => selectAffordableMode(initialTokens, "medium") ?? "instant")
@@ -48,14 +50,14 @@ export function ChatArea({ initialTokens }: { initialTokens: number }) {
   const hasMessages = messages.length > 0
   const isBusy = status === "submitted" || status === "streaming"
   const selectedCost = MODE_COST[analysisMode]
-  const canSend = tokens >= selectedCost
+  const canSend = guest || tokens >= selectedCost
   const currentMode = ANALYSIS_MODES.find((mode) => mode.id === analysisMode)!
 
   useEffect(() => {
-    if (tokens >= selectedCost) return
+    if (guest || tokens >= selectedCost) return
     const fallback = selectAffordableMode(tokens, analysisMode)
     if (fallback) setAnalysisMode(fallback)
-  }, [analysisMode, selectedCost, tokens])
+  }, [analysisMode, guest, selectedCost, tokens])
 
   useEffect(() => {
     if (!modeMenuOpen) return
@@ -76,6 +78,10 @@ export function ChatArea({ initialTokens }: { initialTokens: number }) {
   const submitMessage = (text: string) => {
     const trimmed = text.trim()
     if (!trimmed || isBusy) return
+    if (guest) {
+      router.push("/sign-in?mode=signup")
+      return
+    }
     if (!canSend) {
       setTokensError(true)
       return
@@ -104,7 +110,10 @@ export function ChatArea({ initialTokens }: { initialTokens: number }) {
 
   const insertPrompt = (text: string) => {
     setInputValue(text)
-    requestAnimationFrame(() => { inputRef.current?.focus(); resizeInput() })
+    requestAnimationFrame(() => {
+      inputRef.current?.focus()
+      resizeInput()
+    })
   }
 
   const handleClarification = (option: ClarificationOption) => {
@@ -116,57 +125,70 @@ export function ChatArea({ initialTokens }: { initialTokens: number }) {
   }
 
   const shortage = Math.max(selectedCost - tokens, 0)
-  const balanceLabel = useMemo(() => `${tokens} ${tokens === 1 ? "токен" : tokens > 1 && tokens < 5 ? "токена" : "токенов"}`, [tokens])
+  const balanceLabel = useMemo(() => {
+    if (lang === "en") return `${tokens} ${tokens === 1 ? t("tokenOne") : t("tokens")}`
+    const mod10 = tokens % 10
+    const mod100 = tokens % 100
+    const label = mod10 === 1 && mod100 !== 11 ? t("tokenOne") : mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14) ? t("tokenFew") : t("tokens")
+    return `${tokens} ${label}`
+  }, [lang, t, tokens])
 
   return (
-    <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-[#08090b]">
-      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_15%,rgba(255,255,255,.06),transparent_32%),linear-gradient(rgba(255,255,255,.025)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,.025)_1px,transparent_1px)] bg-[size:auto,56px_56px,56px_56px]" />
+    <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-background text-foreground">
+      <div className="grid-background pointer-events-none absolute inset-0 opacity-55" />
+      <div className="pointer-events-none absolute inset-x-0 top-0 h-2/3 bg-gradient-to-b from-muted/35 via-muted/10 to-transparent" />
 
-      <header className="relative z-20 flex h-16 shrink-0 items-center justify-between border-b border-white/8 bg-black/30 px-4 pl-16 backdrop-blur-xl md:pl-5">
-        <AicarryLogo className="h-6" />
-        <div className="flex items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-medium text-zinc-300"><Coins className="h-3.5 w-3.5" />{balanceLabel}</span>
-          {hasMessages && <Button variant="ghost" size="sm" className="rounded-full text-zinc-300 hover:bg-white/10 hover:text-white" onClick={startNewChat} disabled={isBusy}><Plus className="h-4 w-4" /><span className="hidden sm:inline">{t("newChat")}</span></Button>}
-        </div>
-      </header>
+      <AicarryLogo className="absolute left-5 top-5 z-20 h-7" />
+      <div className="absolute right-4 top-4 z-20 flex items-center gap-2">
+        <span className="btn-3d inline-flex items-center gap-1.5 rounded-full border border-border bg-secondary/90 px-3 py-1.5 text-xs font-medium text-secondary-foreground shadow-lg backdrop-blur-xl">
+          <Coins className="h-3.5 w-3.5" />
+          {balanceLabel}
+        </span>
+        {hasMessages && (
+          <Button variant="outline" size="sm" className="btn-3d btn-glow rounded-full bg-secondary/90 text-secondary-foreground shadow-lg backdrop-blur-xl" onClick={startNewChat} disabled={isBusy}>
+            <Plus className="h-4 w-4" />
+            <span className="hidden sm:inline">{t("newChat")}</span>
+          </Button>
+        )}
+      </div>
 
-      <div className="relative z-10 flex min-h-0 flex-1 flex-col">
+      <div className="relative z-10 flex min-h-0 flex-1 flex-col pt-14">
         {hasMessages ? (
           <ChatMessages messages={messages} status={status} onClarify={handleClarification} onRegenerate={repeatLastAnswer} />
         ) : (
-          <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-5 py-10 text-center">
-            <div className="relative scale-75 sm:scale-90"><ParticleOrb /></div>
-            <h1 className="mt-4 text-3xl font-semibold tracking-tight text-white sm:text-4xl">Что разберём сегодня?</h1>
-            <p className="mt-3 max-w-lg text-sm leading-6 text-zinc-500">Назовите команды и турнир — aicarry найдёт матч, проверит данные и объяснит прогноз.</p>
-            <div className="mt-7 flex max-w-2xl flex-wrap justify-center gap-2">
-              <button className="rounded-full border border-white/10 bg-white/5 px-4 py-2 text-sm text-zinc-300 transition hover:bg-white/10 hover:text-white" onClick={() => insertPrompt(t("quickWhoWins"))}><Trophy className="mr-2 inline h-4 w-4" />{t("quickWhoWins")}</button>
-              <button className="rounded-full border border-white/10 bg-white/5 px-4 py-2 text-sm text-zinc-300 transition hover:bg-white/10 hover:text-white" onClick={() => insertPrompt(t("quickBestBet"))}><TrendingUp className="mr-2 inline h-4 w-4" />{t("quickBestBetShort")}</button>
-              <button className="rounded-full border border-white/10 bg-white/5 px-4 py-2 text-sm text-zinc-300 transition hover:bg-white/10 hover:text-white" onClick={() => insertPrompt(t("quickAnalysis"))}><BarChart3 className="mr-2 inline h-4 w-4" />{t("quickAnalysisShort")}</button>
+          <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-5 py-5 text-center sm:py-8">
+            <div className="relative"><ParticleOrb /></div>
+            <h1 className="mt-1 text-3xl font-semibold tracking-tight text-foreground sm:text-4xl">{t("title")}</h1>
+            <p className="mt-3 max-w-lg text-sm leading-6 text-muted-foreground">{t("chatSubtitle")}</p>
+            <div className="mt-7 flex max-w-2xl flex-wrap justify-center gap-2.5">
+              <button className="btn-3d btn-glow rounded-full border border-border/70 bg-gradient-to-br from-secondary/95 to-secondary/70 px-4 py-2 text-sm font-medium text-secondary-foreground shadow-lg backdrop-blur-sm hover:from-secondary/80 hover:to-accent" onClick={() => insertPrompt(t("quickWhoWins"))}><Trophy className="mr-2 inline h-4 w-4" />{t("quickWhoWins")}</button>
+              <button className="btn-3d btn-glow rounded-full border border-border/70 bg-gradient-to-br from-secondary/95 to-secondary/70 px-4 py-2 text-sm font-medium text-secondary-foreground shadow-lg backdrop-blur-sm hover:from-secondary/80 hover:to-accent" onClick={() => insertPrompt(t("quickBestBet"))}><TrendingUp className="mr-2 inline h-4 w-4" />{t("quickBestBetShort")}</button>
+              <button className="btn-3d btn-glow rounded-full border border-border/70 bg-gradient-to-br from-secondary/95 to-secondary/70 px-4 py-2 text-sm font-medium text-secondary-foreground shadow-lg backdrop-blur-sm hover:from-secondary/80 hover:to-accent" onClick={() => insertPrompt(t("quickAnalysis"))}><BarChart3 className="mr-2 inline h-4 w-4" />{t("quickAnalysisShort")}</button>
             </div>
           </div>
         )}
 
-        <div className="shrink-0 bg-gradient-to-t from-[#08090b] via-[#08090b] to-transparent px-3 pb-3 pt-5 sm:px-5 sm:pb-5">
+        <div className="shrink-0 bg-gradient-to-t from-background via-background to-transparent px-3 pb-3 pt-5 sm:px-5 sm:pb-5">
           <div className="mx-auto max-w-3xl">
-            {(tokensError || !canSend) && (
-              <div role="alert" className="mb-2 flex items-center justify-between gap-3 rounded-xl border border-amber-400/20 bg-amber-400/8 px-4 py-2.5 text-sm text-amber-100">
-                <span>{tokens === 0 ? "Токены закончились. Пополните баланс, чтобы продолжить." : `Для ${t(currentMode.labelKey)} не хватает ${shortage} токен${shortage === 1 ? "а" : "ов"}.`}</span>
-                <button className="shrink-0 text-xs font-semibold underline underline-offset-4" onClick={() => setTokensError(false)}>Закрыть</button>
+            {tokensError && (
+              <div role="alert" className="mb-2 flex items-center justify-between gap-3 rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-2.5 text-sm text-foreground">
+                <span>{tokens === 0 ? t("tokensEmpty") : `${t("tokensShortPrefix")} ${shortage}`}</span>
+                <button className="shrink-0 text-xs font-semibold underline underline-offset-4" onClick={() => setTokensError(false)}>{t("close")}</button>
               </div>
             )}
-            <div className="rounded-[24px] border border-white/12 bg-[#14161a]/95 p-2 shadow-2xl shadow-black/40 backdrop-blur-xl focus-within:border-white/25">
-              <textarea ref={inputRef} rows={1} value={inputValue} onChange={(event) => { setInputValue(event.target.value); resizeInput() }} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); submitMessage(inputValue) } }} placeholder={clarificationPlaceholder ?? "Спросите о матче…"} className="no-scrollbar max-h-[180px] min-h-11 w-full resize-none bg-transparent px-3 py-2 text-[15px] leading-6 text-white outline-none placeholder:text-zinc-600" />
+            <div className="input-3d rounded-[24px] border border-border bg-card/95 p-2 shadow-2xl backdrop-blur-xl focus-within:border-ring/40">
+              <textarea ref={inputRef} rows={1} value={inputValue} onChange={(event) => { setInputValue(event.target.value); resizeInput() }} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); submitMessage(inputValue) } }} placeholder={clarificationPlaceholder ?? t("placeholder")} className="no-scrollbar max-h-[180px] min-h-11 w-full resize-none bg-transparent px-3 py-2 text-[15px] leading-6 text-foreground outline-none placeholder:text-muted-foreground" />
               <div className="flex items-center justify-between gap-2 px-1">
                 <div ref={modeMenuRef} className="relative">
-                  <button type="button" aria-label={t("analysisMode")} className="flex h-9 items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-3 text-xs font-medium text-zinc-300 transition hover:bg-white/10" onClick={() => setModeMenuOpen((open) => !open)}><Gauge className="h-3.5 w-3.5" />{t(currentMode.labelKey)} · {selectedCost}<ChevronDown className="h-3 w-3" /></button>
-                  {modeMenuOpen && <div className="absolute bottom-full left-0 mb-2 w-[min(20rem,calc(100vw-2rem))] rounded-2xl border border-white/10 bg-[#17191d] p-1.5 shadow-2xl">
-                    {ANALYSIS_MODES.map((mode) => { const cost = MODE_COST[mode.id]; const affordable = tokens >= cost; return <button key={mode.id} type="button" disabled={!affordable} className={`flex w-full items-start gap-3 rounded-xl px-3 py-2.5 text-left transition ${analysisMode === mode.id ? "bg-white/10" : "hover:bg-white/5"} disabled:cursor-not-allowed disabled:opacity-40`} onClick={() => { setAnalysisMode(mode.id); setModeMenuOpen(false); setTokensError(false) }}><span className="mt-0.5 flex h-4 w-4 items-center justify-center">{analysisMode === mode.id && <Check className="h-3.5 w-3.5" />}</span><span className="min-w-0 flex-1"><span className="block text-sm font-medium text-white">{t(mode.labelKey)}</span><span className="block text-xs leading-5 text-zinc-500">{t(mode.descKey)}</span></span><span className="rounded-full bg-white/8 px-2 py-1 text-[11px] text-zinc-300">{cost}</span></button> })}
+                  <button type="button" aria-label={t("analysisMode")} className="btn-3d flex h-9 items-center gap-1.5 rounded-full border border-border bg-secondary/80 px-3 text-xs font-medium text-secondary-foreground hover:bg-accent" onClick={() => setModeMenuOpen((open) => !open)}><Gauge className="h-3.5 w-3.5" />{t(currentMode.labelKey)} · {selectedCost}<ChevronDown className="h-3 w-3" /></button>
+                  {modeMenuOpen && <div className="absolute bottom-full left-0 mb-2 w-[min(20rem,calc(100vw-2rem))] rounded-2xl border border-border bg-popover p-1.5 text-popover-foreground shadow-2xl">
+                    {ANALYSIS_MODES.map((mode) => { const cost = MODE_COST[mode.id]; const affordable = guest || tokens >= cost; return <button key={mode.id} type="button" disabled={!affordable} className={`flex w-full items-start gap-3 rounded-xl px-3 py-2.5 text-left transition ${analysisMode === mode.id ? "bg-accent" : "hover:bg-secondary"} disabled:cursor-not-allowed disabled:opacity-40`} onClick={() => { setAnalysisMode(mode.id); setModeMenuOpen(false); setTokensError(false) }}><span className="mt-0.5 flex h-4 w-4 items-center justify-center">{analysisMode === mode.id && <Check className="h-3.5 w-3.5" />}</span><span className="min-w-0 flex-1"><span className="block text-sm font-medium text-foreground">{t(mode.labelKey)}</span><span className="block text-xs leading-5 text-muted-foreground">{t(mode.descKey)}</span></span><span className="rounded-full bg-secondary px-2 py-1 text-[11px] text-secondary-foreground">{cost}</span></button> })}
                   </div>}
                 </div>
-                {isBusy ? <Button size="icon" className="h-9 w-9 rounded-full bg-white text-black hover:bg-zinc-200" onClick={stop} aria-label="Остановить"><CircleStop className="h-4 w-4" /></Button> : <Button size="icon" disabled={!inputValue.trim() || !canSend} className="h-9 w-9 rounded-full bg-white text-black hover:bg-zinc-200 disabled:bg-zinc-700 disabled:text-zinc-500" onClick={() => submitMessage(inputValue)} aria-label="Отправить"><ArrowUp className="h-4 w-4" /></Button>}
+                {isBusy ? <Button size="icon" className="btn-3d h-9 w-9 rounded-full" onClick={stop} aria-label={t("stop")}><CircleStop className="h-4 w-4" /></Button> : <Button size="icon" disabled={!inputValue.trim() || !canSend} className="btn-3d btn-glow h-9 w-9 rounded-full" onClick={() => submitMessage(inputValue)} aria-label={t("send")}><ArrowUp className="h-4 w-4" /></Button>}
               </div>
             </div>
-            <p className="mt-2 text-center text-[11px] text-zinc-600">AI может ошибаться. Проверяйте важные решения по источникам.</p>
+            <p className="mt-2 text-center text-[11px] text-muted-foreground">{t("chatDisclaimer")}</p>
           </div>
         </div>
       </div>

@@ -99,7 +99,7 @@ export function ParticleOrb() {
   const isLight = theme === "light"
 
   return (
-    <div className="w-64 h-64 md:w-80 md:h-80 relative">
+    <div className="relative h-80 w-80 md:h-96 md:w-96">
       {/* Outer glow effect */}
       <div
         className={`absolute inset-[-30%] bg-gradient-radial ${
