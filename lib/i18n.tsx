@@ -2,6 +2,7 @@
 
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react"
 import { detectPreferredLang, detectPreferredTheme, LANG_STORAGE_KEY, THEME_STORAGE_KEY, type Lang, type Theme } from "./preferences"
+import { extraTranslations } from "./i18n-extra"
 
 export { detectPreferredLang, detectPreferredTheme, type Lang, type Theme } from "./preferences"
 
@@ -42,6 +43,12 @@ const ru = {
   choosePlan: "Выбрать",
   currentPlan: "Текущий тариф",
   buy: "Купить",
+  paymentPlan: "Тариф",
+  paymentTokenPack: "Пакет токенов",
+  paymentCheckout: "Оплата через Creem",
+  paymentSecure: "Безопасная оплата картой и управление подпиской.",
+  paymentReady: "Интерфейс подготовлен для Creem. Списание включится после добавления product ID и webhook-secret.",
+  paymentComingSoon: "Оплата скоро будет доступна",
   analysisInstant: "Instant",
   analysisMedium: "Medium",
   analysisHigh: "High",
@@ -170,6 +177,12 @@ const en: Record<keyof typeof ru, string> = {
   choosePlan: "Choose",
   currentPlan: "Current plan",
   buy: "Buy",
+  paymentPlan: "Plan",
+  paymentTokenPack: "Token pack",
+  paymentCheckout: "Checkout by Creem",
+  paymentSecure: "Secure card payments and subscription management.",
+  paymentReady: "The UI is ready for Creem. Charges will be enabled after product IDs and the webhook secret are configured.",
+  paymentComingSoon: "Payments coming soon",
   analysisInstant: "Instant",
   analysisMedium: "Medium",
   analysisHigh: "High",
@@ -261,8 +274,8 @@ const en: Record<keyof typeof ru, string> = {
   signupLegal: "By continuing, you accept the Terms of Service and confirm that you have read the Privacy Policy.",
 }
 
-const translations = { ru, en }
 export type TranslationKey = keyof typeof ru
+const translations: Record<Lang, Record<TranslationKey, string>> = { ru, en, ...extraTranslations }
 
 interface I18nContextValue {
   lang: Lang

@@ -1,11 +1,167 @@
 import { tool } from "ai"
 import { z } from "zod"
 import { summarizeH2HMarket } from "./odds"
+import { formatEventTime, isValidIanaTimeZone } from "../localization"
 
 const toolTimeoutMs = Math.min(Math.max(Number(process.env.CARRY_TOOL_TIMEOUT_MS) || 10_000, 2_000), 30_000)
+const dailyOddsPageLimit = Math.min(Math.max(Number(process.env.CARRY_DAILY_ODDS_PAGE_LIMIT) || 12, 1), 30)
+const dailySlateCacheMs = Math.min(
+  Math.max(Number(process.env.CARRY_DAILY_SLATE_CACHE_MS) || 5 * 60_000, 30_000),
+  15 * 60_000,
+)
+const dailySlateCache = new Map<string, { expiresAt: number; value: UnknownRecord }>()
 
 function provenance(source: string) {
   return { source, fetchedAt: new Date().toISOString() }
+}
+
+type UnknownRecord = Record<string, unknown>
+
+function asRecord(value: unknown): UnknownRecord {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as UnknownRecord) : {}
+}
+
+function apiFootballError(data: unknown, context: string): string | null {
+  const payload = asRecord(data)
+  if (typeof payload.error === "string") return `${context}: ${payload.error}`
+
+  const errors = payload.errors
+  if (Array.isArray(errors)) {
+    return errors.length > 0 ? `${context}: ${errors.map(String).join("; ")}` : null
+  }
+  if (errors && typeof errors === "object") {
+    const details = Object.entries(errors as UnknownRecord)
+      .flatMap(([key, value]) => {
+        const messages = Array.isArray(value) ? value.map(String) : [String(value)]
+        return messages.filter(Boolean).map((message) => `${key}: ${message}`)
+      })
+      .join("; ")
+    return details ? `${context}: ${details}` : null
+  }
+  return null
+}
+
+function apiFootballResponse(data: unknown): UnknownRecord[] {
+  const response = asRecord(data).response
+  return Array.isArray(response) ? (response as UnknownRecord[]) : []
+}
+
+function normalizedSearchText(value: unknown): string {
+  return String(value ?? "")
+    .normalize("NFKD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLocaleLowerCase("en")
+    .replace(/[^a-z0-9\p{L}]+/gu, " ")
+    .trim()
+}
+
+export function filterOddsEventsByTeam<T extends UnknownRecord>(events: T[], teamFilter?: string): T[] {
+  if (!teamFilter?.trim()) return events
+  const query = normalizedSearchText(teamFilter)
+  if (!query) return []
+  return events.filter((event) => {
+    const home = normalizedSearchText(event.home_team)
+    const away = normalizedSearchText(event.away_team)
+    return (
+      (Boolean(home) && (home.includes(query) || query.includes(home))) ||
+      (Boolean(away) && (away.includes(query) || query.includes(away)))
+    )
+  })
+}
+
+export interface DailyFixture {
+  id: number | null
+  date: string | null
+  localTime: string | null
+  status: string | null
+  leagueId: number | null
+  tournament: string | null
+  country: string | null
+  round: string | null
+  home: { id: number | null; name: string | null }
+  away: { id: number | null; name: string | null }
+}
+
+export function normalizeDailyFixtures(
+  data: unknown,
+  context: { locale?: string; timeZone: string },
+): { total: number; leagueCount: number; leagues: string[]; fixtures: DailyFixture[] } {
+  const fixtures = apiFootballResponse(data).map((entry): DailyFixture => {
+    const fixture = asRecord(entry.fixture)
+    const league = asRecord(entry.league)
+    const teams = asRecord(entry.teams)
+    const home = asRecord(teams.home)
+    const away = asRecord(teams.away)
+    const status = asRecord(fixture.status)
+    const date = typeof fixture.date === "string" ? fixture.date : null
+    const localTime = date ? formatEventTime(date, context)?.localTime ?? null : null
+
+    return {
+      id: typeof fixture.id === "number" ? fixture.id : null,
+      date,
+      localTime,
+      status: typeof status.short === "string" ? status.short : null,
+      leagueId: typeof league.id === "number" ? league.id : null,
+      tournament: typeof league.name === "string" ? league.name : null,
+      country: typeof league.country === "string" ? league.country : null,
+      round: typeof league.round === "string" ? league.round : null,
+      home: {
+        id: typeof home.id === "number" ? home.id : null,
+        name: typeof home.name === "string" ? home.name : null,
+      },
+      away: {
+        id: typeof away.id === "number" ? away.id : null,
+        name: typeof away.name === "string" ? away.name : null,
+      },
+    }
+  })
+
+  return {
+    total: fixtures.length,
+    leagueCount: new Set(
+      fixtures.map((fixture) =>
+        fixture.leagueId !== null ? `id:${fixture.leagueId}` : `${fixture.country ?? ""}:${fixture.tournament ?? ""}`,
+      ),
+    ).size,
+    leagues: [...new Set(fixtures.map((fixture) => fixture.tournament).filter((name): name is string => Boolean(name)))],
+    fixtures,
+  }
+}
+
+export function normalizeHeadToHead(matches: UnknownRecord[], limit = 10) {
+  return matches
+    .map((entry) => {
+      const fixture = asRecord(entry.fixture)
+      const league = asRecord(entry.league)
+      const teams = asRecord(entry.teams)
+      const home = asRecord(teams.home)
+      const away = asRecord(teams.away)
+      const goals = asRecord(entry.goals)
+      const date = typeof fixture.date === "string" ? fixture.date : null
+      return {
+        id: typeof fixture.id === "number" ? fixture.id : null,
+        date,
+        tournament: typeof league.name === "string" ? league.name : null,
+        home: typeof home.name === "string" ? home.name : null,
+        away: typeof away.name === "string" ? away.name : null,
+        score:
+          Object.keys(goals).length > 0
+            ? `${typeof goals.home === "number" ? goals.home : "-"}:${typeof goals.away === "number" ? goals.away : "-"}`
+            : undefined,
+      }
+    })
+    .sort((left, right) => {
+      const leftTime = left.date ? Date.parse(left.date) : 0
+      const rightTime = right.date ? Date.parse(right.date) : 0
+      return (Number.isFinite(rightTime) ? rightTime : 0) - (Number.isFinite(leftTime) ? leftTime : 0)
+    })
+    .slice(0, Math.max(0, limit))
+}
+
+function isCompletedFootballFixture(entry: UnknownRecord): boolean {
+  const fixture = asRecord(entry.fixture)
+  const status = asRecord(fixture.status)
+  return ["FT", "AET", "PEN", "AWD", "WO"].includes(String(status.short ?? ""))
 }
 
 function collectKeys(prefix: string): string[] {
@@ -53,15 +209,123 @@ const PANDASCORE_GAMES: Record<string, string> = {
   valorant: "valorant",
 }
 
+const isoDateSchema = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD")
+  .refine((value) => {
+    const date = new Date(`${value}T00:00:00Z`)
+    return Number.isFinite(date.getTime()) && date.toISOString().startsWith(value)
+  }, "Invalid calendar date")
+
+const timeZoneSchema = z
+  .string()
+  .min(1)
+  .max(64)
+  .refine(isValidIanaTimeZone, "Invalid IANA timezone")
+
+export function formatKickoffForTimeZone(value: unknown, timeZone: string) {
+  const formatted = formatEventTime(value, { timeZone })
+  if (!formatted) return null
+  return {
+    date: formatted.localDate,
+    time: formatted.localTime,
+    dateTime: `${formatted.localDate} ${formatted.localTime}`,
+    timeZone: formatted.timeZone,
+  }
+}
+
+type FootballOutcome = "home" | "draw" | "away"
+
+function summarizeApiFootballWinner(bookmakersValue: unknown) {
+  if (!Array.isArray(bookmakersValue)) return null
+
+  const samples: Array<Record<FootballOutcome, number>> = []
+  const overrounds: number[] = []
+  const bestOdds: Record<FootballOutcome, number> = { home: 0, draw: 0, away: 0 }
+
+  for (const bookmakerValue of bookmakersValue) {
+    const bookmaker = asRecord(bookmakerValue)
+    const bets = Array.isArray(bookmaker.bets) ? bookmaker.bets : []
+    const matchWinner = bets.map(asRecord).find((bet) => bet.id === 1 || bet.name === "Match Winner")
+    const values = Array.isArray(matchWinner?.values) ? matchWinner.values : []
+    const prices: Partial<Record<FootballOutcome, number>> = {}
+
+    for (const outcomeValue of values) {
+      const outcome = asRecord(outcomeValue)
+      const label = String(outcome.value ?? "").toLocaleLowerCase("en") as FootballOutcome
+      if (!(["home", "draw", "away"] as string[]).includes(label)) continue
+      const price = Number(outcome.odd)
+      if (!Number.isFinite(price) || price <= 1) continue
+      prices[label] = price
+      bestOdds[label] = Math.max(bestOdds[label], price)
+    }
+
+    if (!prices.home || !prices.draw || !prices.away) continue
+    const implied = {
+      home: 1 / prices.home,
+      draw: 1 / prices.draw,
+      away: 1 / prices.away,
+    }
+    const overround = implied.home + implied.draw + implied.away
+    if (overround <= 0) continue
+    samples.push({
+      home: implied.home / overround,
+      draw: implied.draw / overround,
+      away: implied.away / overround,
+    })
+    overrounds.push(overround)
+  }
+
+  if (samples.length === 0) return null
+  const average = (outcome: FootballOutcome) =>
+    Math.round((samples.reduce((sum, sample) => sum + sample[outcome], 0) / samples.length) * 1000) / 10
+
+  return {
+    bookmakerCount: samples.length,
+    probabilities: { home: average("home"), draw: average("draw"), away: average("away") },
+    bestOdds,
+    averageMarginPercent:
+      Math.round(((overrounds.reduce((sum, overround) => sum + overround, 0) / overrounds.length - 1) * 100) * 10) /
+      10,
+  }
+}
+
+function pagingTotal(data: unknown): number {
+  const total = Number(asRecord(asRecord(data).paging).total)
+  return Number.isInteger(total) && total > 0 ? total : 1
+}
+
+function readDailySlateCache(key: string): UnknownRecord | null {
+  const cached = dailySlateCache.get(key)
+  if (!cached) return null
+  if (cached.expiresAt <= Date.now()) {
+    dailySlateCache.delete(key)
+    return null
+  }
+  return cached.value
+}
+
+function writeDailySlateCache(key: string, value: UnknownRecord): UnknownRecord {
+  if (dailySlateCache.size >= 100) {
+    for (const [cacheKey, cached] of dailySlateCache) {
+      if (cached.expiresAt <= Date.now()) dailySlateCache.delete(cacheKey)
+    }
+    if (dailySlateCache.size >= 100) dailySlateCache.delete(dailySlateCache.keys().next().value as string)
+  }
+  dailySlateCache.set(key, { expiresAt: Date.now() + dailySlateCacheMs, value })
+  return value
+}
+
 export const sportsTools = {
   searchEsportsMatches: tool({
     description:
-      "Search upcoming and recent esports matches (CS2, Dota 2, LoL, Valorant) for one or two teams via PandaScore. Use this FIRST for any esports query to find the exact match.",
+      "Search upcoming and recent esports matches (CS2, Dota 2, LoL, Valorant) for one or two teams via PandaScore, with kickoff rendered in the user's timezone. Use this FIRST for any esports query to find the exact match.",
     inputSchema: z.object({
       teamName: z.string().describe("Team name to search for, e.g. 'Natus Vincere'"),
       game: z.enum(["cs2", "csgo", "dota2", "lol", "valorant"]).describe("The esports discipline"),
+      timezone: timeZoneSchema.describe("User's IANA timezone"),
     }),
-    execute: async ({ teamName, game }) => {
+    execute: async ({ teamName, game, timezone }) => {
       const slug = PANDASCORE_GAMES[game] ?? "csgo"
       const data = await fetchWithKeyRotation(
         (key) => ({
@@ -77,7 +341,7 @@ export const sportsTools = {
           ...provenance("PandaScore"),
           name: m.name,
           status: m.status,
-          begin_at: m.begin_at,
+          localStart: formatKickoffForTimeZone(m.begin_at, timezone),
           league: (m.league as Record<string, unknown>)?.name,
           tournament: (m.tournament as Record<string, unknown>)?.name,
           results: m.results,
@@ -96,8 +360,9 @@ export const sportsTools = {
     inputSchema: z.object({
       teamName: z.string().describe("Team name, e.g. 'Astralis'"),
       game: z.enum(["cs2", "csgo", "dota2", "lol", "valorant"]),
+      timezone: timeZoneSchema.describe("User's IANA timezone"),
     }),
-    execute: async ({ teamName, game }) => {
+    execute: async ({ teamName, game, timezone }) => {
       const slug = PANDASCORE_GAMES[game] ?? "csgo"
       const teams = await fetchWithKeyRotation(
         (key) => ({
@@ -118,7 +383,7 @@ export const sportsTools = {
       const recent = Array.isArray(matches)
         ? matches.map((m: Record<string, unknown>) => ({
             name: m.name,
-            begin_at: m.begin_at,
+            localStart: formatKickoffForTimeZone(m.begin_at, timezone),
             winner_id: (m.winner as Record<string, unknown>)?.id ?? m.winner_id,
             results: m.results,
           }))
@@ -133,11 +398,12 @@ export const sportsTools = {
 
   searchFootballMatches: tool({
     description:
-      "Search a football (soccer) team via API-Football: returns the team, its next upcoming fixtures (with tournament and date) and last finished fixtures (recent form). Use FIRST for any football query to identify the exact match.",
+      "Search a football (soccer) team via API-Football: returns the team, its next upcoming fixtures (with tournament and user-local start time) and last finished fixtures (recent form). Use FIRST for any football query to identify the exact match.",
     inputSchema: z.object({
       teamName: z.string().describe("Football team or national team name in English, e.g. 'England' or 'Real Madrid'"),
+      timezone: timeZoneSchema.describe("User's IANA timezone"),
     }),
-    execute: async ({ teamName }) => {
+    execute: async ({ teamName, timezone }) => {
       const teams = await fetchWithKeyRotation(
         (key) => ({
           url: `https://v3.football.api-sports.io/teams?search=${encodeURIComponent(teamName)}`,
@@ -145,9 +411,11 @@ export const sportsTools = {
         }),
         "API_SPORTS_KEY",
       )
+      const teamsError = apiFootballError(teams, "Football team search unavailable")
+      if (teamsError) return { error: teamsError }
       const teamsResp = teams as { response?: Array<{ team?: { id?: number; name?: string; national?: boolean } }> }
       const found = teamsResp.response?.[0]?.team
-      if (!found?.id) return { error: "Team not found", raw: teams }
+      if (!found?.id) return { error: "Team not found" }
 
       const [next, last] = await Promise.all([
         fetchWithKeyRotation(
@@ -167,19 +435,22 @@ export const sportsTools = {
       ])
 
       const simplify = (data: unknown) => {
-        const resp = data as { response?: Array<Record<string, unknown>> }
-        return (resp.response ?? []).map((f) => {
+        return apiFootballResponse(data).map((f) => {
           const fixture = f.fixture as Record<string, unknown> | undefined
           const league = f.league as Record<string, unknown> | undefined
-          const teamsObj = f.teams as Record<string, { name?: string; winner?: boolean | null }> | undefined
+          const teamsObj = f.teams as
+            | Record<string, { id?: number; name?: string; winner?: boolean | null }>
+            | undefined
           const goals = f.goals as Record<string, unknown> | undefined
           return {
             id: fixture?.id,
-            date: fixture?.date,
+            localStart: formatKickoffForTimeZone(fixture?.date, timezone),
             status: (fixture?.status as Record<string, unknown>)?.short,
             tournament: league?.name,
             round: league?.round,
+            homeId: teamsObj?.home?.id,
             home: teamsObj?.home?.name,
+            awayId: teamsObj?.away?.id,
             away: teamsObj?.away?.name,
             score: goals ? `${goals.home ?? "-"}:${goals.away ?? "-"}` : undefined,
             winner: teamsObj?.home?.winner ? teamsObj?.home?.name : teamsObj?.away?.winner ? teamsObj?.away?.name : null,
@@ -192,7 +463,167 @@ export const sportsTools = {
         team: { id: found.id, name: found.name, national: found.national },
         upcomingFixtures: simplify(next),
         recentResults: simplify(last),
+        availability: {
+          upcoming: apiFootballError(next, "Upcoming fixtures") ?? "available",
+          recent: apiFootballError(last, "Recent results") ?? "available",
+        },
       }
+    },
+  }),
+
+  getFootballDailySlate: tool({
+    description:
+      "Get the complete football slate for one LOCAL calendar date across all competitions, with fixture status, an isUpcoming flag, and available paginated Match Winner odds joined onto every fixture. Use this FIRST for broad football questions such as today's best match, what to watch, or where the market looks interesting. Only isUpcoming matches are valid upcoming recommendations. Always inspect oddsPages.complete before making any claim that an odds comparison is exhaustive.",
+    inputSchema: z.object({
+      date: isoDateSchema.describe("Local calendar date in YYYY-MM-DD format"),
+      timezone: timeZoneSchema.describe("User's IANA timezone, e.g. 'Asia/Qyzylorda' or 'Europe/London'"),
+    }),
+    execute: async ({ date, timezone }) => {
+      const cacheKey = `${date}|${timezone}`
+      const cached = readDailySlateCache(cacheKey)
+      if (cached) return cached
+
+      const encodedDate = encodeURIComponent(date)
+      const encodedTimeZone = encodeURIComponent(timezone)
+      const fixturesData = await fetchWithKeyRotation(
+        (key) => ({
+          url: `https://v3.football.api-sports.io/fixtures?date=${encodedDate}&timezone=${encodedTimeZone}`,
+          headers: { "x-apisports-key": key },
+        }),
+        "API_SPORTS_KEY",
+      )
+      const fixturesError = apiFootballError(fixturesData, "Daily football fixtures unavailable")
+      if (fixturesError) return { error: fixturesError, date, timezone }
+
+      const daily = normalizeDailyFixtures(fixturesData, { timeZone: timezone })
+      if (daily.total === 0) {
+        return writeDailySlateCache(cacheKey, {
+          ...provenance("API-Football"),
+          date,
+          timezone,
+          totalFixtures: 0,
+          leagueCount: 0,
+          pricedFixtures: 0,
+          unpricedFixtures: 0,
+          matches: [],
+        })
+      }
+
+      const fetchOddsPage = (page: number) =>
+        fetchWithKeyRotation(
+          (key) => ({
+            url: `https://v3.football.api-sports.io/odds?date=${encodedDate}&timezone=${encodedTimeZone}&bet=1&page=${page}`,
+            headers: { "x-apisports-key": key },
+          }),
+          "API_SPORTS_KEY",
+        )
+
+      const firstOddsPage = await fetchOddsPage(1)
+      const totalPages = pagingTotal(firstOddsPage)
+      const oddsPages: unknown[] = []
+      const oddsErrors: string[] = []
+      let attemptedPages = 0
+      const pagesToLoad = Math.min(totalPages, dailyOddsPageLimit)
+
+      for (let page = 1; page <= pagesToLoad; page++) {
+        const payload = page === 1 ? firstOddsPage : await fetchOddsPage(page)
+        attemptedPages = page
+        const error = apiFootballError(payload, `Daily football odds page ${page}`)
+        if (error) {
+          oddsErrors.push(error)
+          break
+        }
+        oddsPages.push(payload)
+      }
+      if (oddsErrors.length === 0 && pagesToLoad < totalPages) {
+        oddsErrors.push(
+          `Daily football odds pagination capped at ${dailyOddsPageLimit} of ${totalPages} available pages.`,
+        )
+      }
+
+      const oddsRows = oddsPages.flatMap(apiFootballResponse)
+      const fixturesById = new Map(
+        daily.fixtures
+          .filter((fixture): fixture is DailyFixture & { id: number } => typeof fixture.id === "number")
+          .map((fixture) => [fixture.id, fixture]),
+      )
+      const joinedByFixture = new Map<number, UnknownRecord>()
+
+      for (const oddsRow of oddsRows) {
+        const oddsFixture = asRecord(oddsRow.fixture)
+        if (typeof oddsFixture.id !== "number") continue
+        const fixture = fixturesById.get(oddsFixture.id)
+        if (!fixture) continue
+        const market = summarizeApiFootballWinner(oddsRow.bookmakers)
+        if (!market) continue
+        joinedByFixture.set(oddsFixture.id, {
+          fixtureId: oddsFixture.id,
+          startTime: fixture.date,
+          localTime: fixture.localTime,
+          status: fixture.status,
+          isUpcoming: fixture.status === "NS" || fixture.status === "TBD",
+          leagueId: fixture.leagueId,
+          tournament: fixture.tournament,
+          country: fixture.country,
+          round: fixture.round,
+          home: fixture.home,
+          away: fixture.away,
+          market,
+          updatedAt: typeof oddsRow.update === "string" ? oddsRow.update : null,
+        })
+      }
+
+      const matches = daily.fixtures
+        .map((fixture): UnknownRecord => {
+          const priced = typeof fixture.id === "number" ? joinedByFixture.get(fixture.id) : undefined
+          if (priced) return priced
+          return {
+            fixtureId: fixture.id,
+            startTime: fixture.date,
+            localTime: fixture.localTime,
+            status: fixture.status,
+            isUpcoming: fixture.status === "NS" || fixture.status === "TBD",
+            leagueId: fixture.leagueId,
+            tournament: fixture.tournament,
+            country: fixture.country,
+            round: fixture.round,
+            home: fixture.home,
+            away: fixture.away,
+            market: null,
+          }
+        })
+        .sort((left, right) => {
+          const upcomingDifference = Number(Boolean(right.isUpcoming)) - Number(Boolean(left.isUpcoming))
+          if (upcomingDifference !== 0) return upcomingDifference
+          const leftCount = Number(asRecord(left.market).bookmakerCount) || 0
+          const rightCount = Number(asRecord(right.market).bookmakerCount) || 0
+          if (rightCount !== leftCount) return rightCount - leftCount
+          return Date.parse(String(left.startTime ?? "")) - Date.parse(String(right.startTime ?? ""))
+        })
+
+      return writeDailySlateCache(cacheKey, {
+        ...provenance("API-Football"),
+        date,
+        timezone,
+        totalFixtures: daily.total,
+        leagueCount: daily.leagueCount,
+        upcomingFixtures: matches.filter((match) => match.isUpcoming === true).length,
+        pricedFixtures: joinedByFixture.size,
+        unpricedFixtures: daily.total - joinedByFixture.size,
+        oddsPages: {
+          loaded: oddsPages.length,
+          attempted: attemptedPages,
+          available: totalPages,
+          configuredLimit: dailyOddsPageLimit,
+          complete: oddsPages.length === totalPages,
+        },
+        oddsErrors,
+        marketCoverageNote:
+          oddsPages.length === totalPages
+            ? "All available odds pages were loaded."
+            : "Odds coverage is partial; do not describe the loaded market ranking as exhaustive.",
+        matches,
+      })
     },
   }),
 
@@ -201,8 +632,9 @@ export const sportsTools = {
       "Get verified context for an exact football fixture: venue, referee, confirmed lineups, team statistics and reported injuries. Call only after searchFootballMatches returned the fixture id.",
     inputSchema: z.object({
       fixtureId: z.number().int().positive().describe("API-Football fixture id from searchFootballMatches"),
+      timezone: timeZoneSchema.describe("User's IANA timezone"),
     }),
-    execute: async ({ fixtureId }) => {
+    execute: async ({ fixtureId, timezone }) => {
       const [fixtureData, injuryData] = await Promise.all([
         fetchWithKeyRotation(
           (key) => ({
@@ -220,18 +652,22 @@ export const sportsTools = {
         ),
       ])
 
-      const match = (fixtureData as { response?: Array<Record<string, unknown>> }).response?.[0]
-      if (!match) return { error: "Fixture context not found", raw: fixtureData }
+      const fixtureError = apiFootballError(fixtureData, "Fixture context unavailable")
+      if (fixtureError) return { error: fixtureError }
+      const injuryError = apiFootballError(injuryData, "Injury data unavailable")
+      const match = apiFootballResponse(fixtureData)[0]
+      if (!match) return { error: "Fixture context not found" }
 
       const fixture = match.fixture as Record<string, unknown> | undefined
       const venue = fixture?.venue as Record<string, unknown> | undefined
       const lineups = (match.lineups as Array<Record<string, unknown>> | undefined) ?? []
       const statistics = (match.statistics as Array<Record<string, unknown>> | undefined) ?? []
-      const injuries = (injuryData as { response?: Array<Record<string, unknown>> }).response ?? []
+      const injuries = injuryError ? [] : apiFootballResponse(injuryData)
 
       return {
         ...provenance("API-Football"),
         fixtureId,
+        localStart: formatKickoffForTimeZone(fixture?.date, timezone),
         venue: { name: venue?.name, city: venue?.city },
         referee: fixture?.referee,
         lineups: lineups.map((lineup) => ({
@@ -254,6 +690,7 @@ export const sportsTools = {
           type: (entry.player as Record<string, unknown> | undefined)?.type,
           reason: (entry.player as Record<string, unknown> | undefined)?.reason,
         })),
+        availability: { injuries: injuryError ?? "available" },
       }
     },
   }),
@@ -268,29 +705,16 @@ export const sportsTools = {
     execute: async ({ teamId1, teamId2 }) => {
       const data = await fetchWithKeyRotation(
         (key) => ({
-          url: `https://v3.football.api-sports.io/fixtures/headtohead?h2h=${teamId1}-${teamId2}&last=10`,
+          url: `https://v3.football.api-sports.io/fixtures/headtohead?h2h=${teamId1}-${teamId2}`,
           headers: { "x-apisports-key": key },
         }),
         "API_SPORTS_KEY",
       )
-      const resp = data as { response?: Array<Record<string, unknown>> }
-      if (!resp.response) return data
+      const error = apiFootballError(data, "Head-to-head history unavailable")
+      if (error) return { error }
       return {
         ...provenance("API-Football"),
-        matches: resp.response.map((f) => {
-          const fixture = f.fixture as Record<string, unknown> | undefined
-          const league = f.league as Record<string, unknown> | undefined
-          const teamsObj = f.teams as Record<string, { name?: string; winner?: boolean | null }> | undefined
-          const goals = f.goals as Record<string, unknown> | undefined
-          return {
-            id: fixture?.id,
-            date: fixture?.date,
-            tournament: league?.name,
-            home: teamsObj?.home?.name,
-            away: teamsObj?.away?.name,
-            score: goals ? `${goals.home ?? "-"}:${goals.away ?? "-"}` : undefined,
-          }
-        }),
+        matches: normalizeHeadToHead(apiFootballResponse(data).filter(isCompletedFootballFixture), 10),
       }
     },
   }),
@@ -345,12 +769,13 @@ export const sportsTools = {
 
   getMatchOdds: tool({
     description:
-      "Get bookmaker odds for upcoming matches in a sport via The Odds API, optionally filtered by team name. Common keys: 'soccer_uefa_european_championship', 'soccer_fifa_world_cup', 'soccer_epl', 'soccer_uefa_champs_league', 'mma_mixed_martial_arts'. If the key returns an error or no match, call listOddsSports to find the right key and retry.",
+      "Get bookmaker odds and user-local kickoff times for upcoming matches in one sport via The Odds API, optionally filtered by team name. Common keys: 'soccer_uefa_european_championship', 'soccer_fifa_world_cup', 'soccer_epl', 'soccer_uefa_champs_league', 'mma_mixed_martial_arts'. If the key returns an error or no match, call listOddsSports to find the right key and retry.",
     inputSchema: z.object({
       sportKey: z.string().describe("Odds API sport key"),
       teamFilter: z.string().optional().describe("Optional team name to filter events, e.g. 'England'"),
+      timezone: timeZoneSchema.describe("User's IANA timezone used to render every kickoff locally"),
     }),
-    execute: async ({ sportKey, teamFilter }) => {
+    execute: async ({ sportKey, teamFilter, timezone }) => {
       const data = await fetchWithKeyRotation(
         (key) => ({
           url: `https://api.the-odds-api.com/v4/sports/${sportKey}/odds/?apiKey=${key}&regions=eu&markets=h2h&oddsFormat=decimal`,
@@ -358,16 +783,7 @@ export const sportsTools = {
         "ODDS_API_KEY",
       )
       if (Array.isArray(data)) {
-        let events = data as Array<Record<string, unknown>>
-        if (teamFilter) {
-          const q = teamFilter.toLowerCase()
-          const filtered = events.filter(
-            (ev) =>
-              String(ev.home_team ?? "").toLowerCase().includes(q) ||
-              String(ev.away_team ?? "").toLowerCase().includes(q),
-          )
-          if (filtered.length > 0) events = filtered
-        }
+        const events = filterOddsEventsByTeam(data as Array<Record<string, unknown>>, teamFilter)
         return events.slice(0, 10).map((ev) => {
           const bookmakers = (ev.bookmakers as Array<Record<string, unknown>>) ?? []
           return {
@@ -375,6 +791,7 @@ export const sportsTools = {
             home_team: ev.home_team,
             away_team: ev.away_team,
             commence_time: ev.commence_time,
+            localStart: formatKickoffForTimeZone(ev.commence_time, timezone),
             marketConsensus: summarizeH2HMarket(bookmakers),
             sampleBookmakers: bookmakers.slice(0, 2),
           }

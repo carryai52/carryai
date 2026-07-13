@@ -17,4 +17,9 @@ describe("chat theme integration", () => {
     expect(source).toContain('t("title")')
     expect(source).toContain('t("chatDisclaimer")')
   })
+
+  it("renders sources in the same tactile card style", () => {
+    const messagesSource = readFileSync(join(process.cwd(), "components/chat-messages.tsx"), "utf8")
+    expect(messagesSource).toContain('className="card-3d group')
+  })
 })

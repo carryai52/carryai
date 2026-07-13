@@ -6,7 +6,7 @@ export type ClarificationAction =
 
 export function resolveClarificationAction(option: ClarificationOption): ClarificationAction {
   if (option.kind === "send") {
-    return { kind: "send", text: option.value.trim() }
+    return { kind: "send", text: option.label.trim() }
   }
   return { kind: "input", placeholder: option.placeholder }
 }

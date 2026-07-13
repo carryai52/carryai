@@ -9,6 +9,13 @@ describe("clarification actions", () => {
     })
   })
 
+  it("sends the localized label instead of an English internal value", () => {
+    expect(resolveClarificationAction({ kind: "send", label: "Футбол", value: "football" })).toEqual({
+      kind: "send",
+      text: "Футбол",
+    })
+  })
+
   it("opens the composer for manual actions instead of sending their label", () => {
     expect(
       resolveClarificationAction({

@@ -9,10 +9,12 @@ import { GuestMenu, ProfileMenu } from "@/components/profile-menu"
 import { WelcomeModal } from "@/components/welcome-modal"
 
 export default async function Home() {
-  const session = await auth.api.getSession({ headers: await headers() })
+  const requestHeaders = await headers()
+  const countryCode = requestHeaders.get("x-vercel-ip-country")
+  const session = await auth.api.getSession({ headers: requestHeaders })
 
   if (!session?.user) {
-    return <div className="flex h-dvh w-full overflow-hidden bg-background"><ChatArea initialTokens={0} guest /><GuestMenu /><WelcomeModal authenticated={false} /></div>
+    return <div className="flex h-dvh w-full overflow-hidden bg-background"><ChatArea initialTokens={0} guest /><GuestMenu /><WelcomeModal authenticated={false} countryCode={countryCode} /></div>
   }
 
   await reclaimStaleAnalysisReservations(session.user.id)
@@ -20,5 +22,5 @@ export default async function Home() {
   const recentChats = await db.select({ id: chat.id, title: chat.title }).from(chat).where(eq(chat.userId, session.user.id)).orderBy(desc(chat.updatedAt)).limit(10)
   const displayName = [account?.firstName, account?.lastName].filter(Boolean).join(" ") || account?.name || session.user.name || "AiCarry"
 
-  return <div className="flex h-dvh w-full overflow-hidden bg-background"><ChatArea initialTokens={account?.tokens ?? 0} /><ProfileMenu profile={{ displayName, username: account?.username ?? null, phone: account?.phone ?? null, plan: account?.plan ?? "free", tokens: account?.tokens ?? 0, isAdmin: account?.isAdmin ?? false, chats: recentChats }} /><WelcomeModal authenticated /></div>
+  return <div className="flex h-dvh w-full overflow-hidden bg-background"><ChatArea initialTokens={account?.tokens ?? 0} /><ProfileMenu countryCode={countryCode} profile={{ displayName, username: account?.username ?? null, phone: account?.phone ?? null, plan: account?.plan ?? "free", tokens: account?.tokens ?? 0, isAdmin: account?.isAdmin ?? false, chats: recentChats }} /><WelcomeModal authenticated countryCode={countryCode} /></div>
 }

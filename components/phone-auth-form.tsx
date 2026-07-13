@@ -2,6 +2,7 @@
 
 import { useMemo, useRef, useState } from "react"
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import { authClient } from "@/lib/auth-client"
 import { countries, type Country } from "@/lib/countries"
 import { ChevronDown, Loader2, Phone, Search, Send, ShieldCheck } from "lucide-react"
@@ -183,7 +184,7 @@ export function PhoneAuthForm({ mode = "login" }: { mode?: "login" | "signup" })
             )}
           </div>
 
-          <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-border bg-secondary/60 p-3 text-xs leading-5 text-muted-foreground"><span className="relative mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border border-border bg-background"><input type="checkbox" checked={legalAccepted} onChange={(event) => setLegalAccepted(event.target.checked)} className="peer absolute inset-0 cursor-pointer opacity-0" />{legalAccepted && <ShieldCheck className="h-3.5 w-3.5 text-foreground" />}</span><span>{t("welcomeLegalPrefix")} <a className="underline underline-offset-2 hover:text-foreground" href="/terms" target="_blank">{t("termsOfService")}</a> {t("welcomeLegalAnd")} <a className="underline underline-offset-2 hover:text-foreground" href="/privacy" target="_blank">{t("privacyPolicy")}</a>.</span></label>
+          <div className="flex items-start gap-3 rounded-lg border border-border bg-secondary/60 p-3 text-xs leading-5 text-muted-foreground"><Checkbox id="auth-consent" checked={legalAccepted} onCheckedChange={(value) => setLegalAccepted(value === true)} className="mt-0.5 size-5 border-2 border-foreground/60 bg-background shadow-sm data-[state=checked]:border-primary data-[state=checked]:bg-primary" /><label htmlFor="auth-consent" className="cursor-pointer"><span>{t("welcomeLegalPrefix")} <a className="underline underline-offset-2 hover:text-foreground" href="/terms" target="_blank">{t("termsOfService")}</a> {t("welcomeLegalAnd")} <a className="underline underline-offset-2 hover:text-foreground" href="/privacy" target="_blank">{t("privacyPolicy")}</a>.</span></label></div>
 
           {error && <p className="text-sm text-destructive">{error}</p>}
 

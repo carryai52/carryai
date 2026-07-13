@@ -87,7 +87,7 @@ export function ChatArea({ initialTokens, guest = false }: { initialTokens: numb
       return
     }
     setTokensError(false)
-    sendMessage({ text: trimmed }, { body: { mode: analysisMode, chatId: chatIdRef.current ?? undefined } })
+    sendMessage({ text: trimmed }, { body: { mode: analysisMode, chatId: chatIdRef.current ?? undefined, locale: lang, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone } })
     setInputValue("")
     setClarificationPlaceholder(null)
     requestAnimationFrame(resizeInput)
@@ -98,7 +98,7 @@ export function ChatArea({ initialTokens, guest = false }: { initialTokens: numb
       setTokensError(!canSend)
       return
     }
-    regenerate({ body: { mode: analysisMode, chatId: chatIdRef.current ?? undefined, regenerate: true } })
+    regenerate({ body: { mode: analysisMode, chatId: chatIdRef.current ?? undefined, regenerate: true, locale: lang, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone } })
   }
 
   const startNewChat = () => {
@@ -126,7 +126,7 @@ export function ChatArea({ initialTokens, guest = false }: { initialTokens: numb
 
   const shortage = Math.max(selectedCost - tokens, 0)
   const balanceLabel = useMemo(() => {
-    if (lang === "en") return `${tokens} ${tokens === 1 ? t("tokenOne") : t("tokens")}`
+    if (lang !== "ru") return `${tokens} ${tokens === 1 ? t("tokenOne") : t("tokens")}`
     const mod10 = tokens % 10
     const mod100 = tokens % 100
     const label = mod10 === 1 && mod100 !== 11 ? t("tokenOne") : mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14) ? t("tokenFew") : t("tokens")

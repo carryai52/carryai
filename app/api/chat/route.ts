@@ -15,6 +15,7 @@ import { getModelCandidates, withModelFallback } from "@/lib/ai/providers"
 import { trackApiUsage } from "@/lib/ai/usage"
 import { getModeCost, normalizeAnalysisMode } from "@/lib/ai/chat-policy"
 import { sportsTools } from "@/lib/ai/sports-tools"
+import { createRequestContext, languageRule, preferRussianForCyrillicMessage, type RequestContext } from "@/lib/ai/request-context"
 import type { AnalysisMode, CarryUIMessage } from "@/lib/ai/types"
 import { auth } from "@/lib/auth"
 import { db } from "@/lib/db"
@@ -97,17 +98,23 @@ Rules:
 - NEVER send action labels such as "Указать команды", "Указать дату", "Другой матч" or "Custom teams" as answers. These must use kind="input" and include a specific placeholder such as "Напишите: NAVI vs Team Spirit, 15 июля".
 - Prefer one manual-input action plus genuinely concrete choices. Do not offer vague choices like "Обе игры" when the user asked about one match.`
 
-function analystPrompt(mode: AnalysisMode, lang: "ru" | "en"): string {
-  const langRule =
-    lang === "ru"
-      ? `ЯЗЫК — ЖЕЛЕЗНОЕ ПРАВИЛО: пиши ТОЛЬКО на русском. Ни одного слова, слога или иероглифа из других языков и алфавитов (никаких китайских иероглифов, португальских/английских слов внутри русских фраз). Перед выдачей мысленно перечитай текст: каждое слово должно быть русским. Исключение — оригинальные названия команд и турниров (NAVI, Champions League).`
-      : `LANGUAGE RULE: write ONLY in English. No characters or words from other scripts/languages may appear.`
+function analystPrompt(mode: AnalysisMode, context: RequestContext, isMatchQuery: boolean | undefined): string {
+  const langRule = languageRule(context.locale)
+  const userContext = `USER CONTEXT: local date ${context.localDate}, local time ${context.localTime}, IANA timezone ${context.timeZone}. Interpret “today”, “tomorrow” and all dates in this timezone. Pass ${context.timeZone} to every tool that requests a timezone. Show event times in this timezone and never show a raw UTC time unless the user explicitly asks for UTC.`
 
-  const base = `You are Carry — the analyst behind aicarry. Today's date: ${new Date().toISOString().slice(0, 10)}.
+  if (isMatchQuery === false) {
+    return `You are Carry, the helpful assistant inside AiCarry. Answer the user's actual question naturally and directly; do not force a match prediction, probabilities or sports tools onto a general conversation. You may answer general questions, explain how the service works, or help the user formulate a sports request. Follow normal safety rules and never pretend to have current facts that were not fetched.
+
+${langRule}
+${userContext}`
+  }
+
+  const base = `You are Carry — the analyst behind aicarry. Today's local date: ${context.localDate}.
 
 PERSONALITY: You are a passionate sports nerd, not a report generator. You talk like a sharp friend at the bar who genuinely loves the game: confident, a bit conversational, with opinions. You can say things like "и вот тут начинается самое интересное", "честно говоря, Норвегия меня приятно удивляет в этом цикле", "но футбол — штука коварная". Light, natural, human. Never bureaucratic phrases like "учитывая вышеизложенное", "следует отметить", "важно следить за коэффициентами".
 
 ${langRule}
+${userContext}
 
 CORE RULES:
 1. ALWAYS produce a prediction with win probabilities summing to 100%. NEVER refuse, never say "not enough information". The ONLY exception: when you cannot identify WHICH match the user means (rule 2) — then ask one clarifying question instead.
@@ -119,12 +126,15 @@ CORE RULES:
 7. Injuries, confirmed lineups, roster changes and breaking news may be used ONLY when they are explicitly present in fetched current data. Never reconstruct them from model memory. If they are unavailable, say briefly that they are not verified and do not use them to move the probabilities.
 8. NEVER mention tools, functions, APIs, errors or internal mechanics. If current data is incomplete, be transparent about lower confidence and base the estimate only on the verified facts returned. Never invent a tournament, fixture, statistic, injury, lineup or bookmaker number.
 9. CALIBRATION: when marketConsensus is present, treat its vig-free probabilities as the neutral baseline. Move away from it only when recent verified evidence supports the adjustment, and explain that evidence. Market probability is a reference point, not proof.
-10. Be objective — this is analytics, not betting advice. If the user asks about bets/handicaps, you may discuss which outcomes look over- or under-priced, but frame it as analysis, add that odds move and nothing is guaranteed.`
+10. Be objective — this is analytics, not betting advice. If the user asks about bets/handicaps, you may discuss which outcomes look over- or under-priced, but frame it as analysis, add that odds move and nothing is guaranteed.
+  11. DAILY FOOTBALL SLATE: for “today”, “tomorrow”, “best match” or “best bet” without named teams, call getFootballDailySlate FIRST with the requested local date and timezone ${context.timeZone}. It searches the whole API-Football date, not one league. Never present one getMatchOdds sportKey as the complete football schedule. State how many fixtures and leagues the daily tool actually returned. For a bet or upcoming recommendation, choose only a match where isUpcoming is true; never recommend a finished, live, cancelled or postponed fixture.
+12. Do not repeatedly announce missing data. If verified form, lineups or head-to-head are unavailable, mention the limitation once at most, lower confidence, and continue from verified fixture and market evidence. Never translate a provider limitation into “there is only one match”.
+13. In HIGH or FULL mode, when API-Football cannot provide recent team form, use searchAnyTeam once per named team as the verified fallback. In shorter modes, do not waste the whole answer apologizing for unavailable form; use the strongest verified market and fixture evidence instead.`
 
   const modes: Record<AnalysisMode, string> = {
     instant: `${base}
 
-MODE: INSTANT (1 token). Very short: identify the match if trivially known, give probabilities, likely score and 2-3 sentences of reasoning. Minimize tool calls — at most one.`,
+MODE: INSTANT (1 token). Very short: identify the match, give probabilities, likely score and 2-3 sentences of reasoning. For a date-wide request, one getFootballDailySlate call is mandatory and already includes fixture and market coverage; otherwise minimize tool calls.`,
     medium: `${base}
 
 MODE: MEDIUM (3 tokens). Use 1-2 tool calls to find the match and recent form. A compact but lively answer: probabilities, likely score, the main reasons in 1-2 paragraphs.`,
@@ -136,16 +146,6 @@ MODE: HIGH (5 tokens). Use tools thoroughly: the exact fixture, both teams' rece
 MODE: FULL (10 tokens). Maximum depth: exact fixture, form of both teams, head-to-head, verified match context for football, AND bookmaker odds — call getMatchOdds (use listOddsSports first if unsure of the key) and compare your probabilities against marketConsensus. Also cover risks and upset scenarios. Still one coherent narrative, not sections.`,
   }
   return modes[mode] ?? modes.medium
-}
-
-/** Detect the user's language from the last user message. */
-function detectLang(messages: CarryUIMessage[]): "ru" | "en" {
-  const lastUser = [...messages].reverse().find((m) => m.role === "user")
-  const text =
-    lastUser?.parts
-      ?.map((p) => (p.type === "text" ? p.text : ""))
-      .join(" ") ?? ""
-  return /[а-яё]/i.test(text) ? "ru" : "en"
 }
 
 /** Extract plain text of the last user message for persistence. */
@@ -172,10 +172,14 @@ export async function POST(req: Request) {
   const userId = session.user.id
   await reclaimStaleAnalysisReservations(userId)
 
-  const body: { messages?: CarryUIMessage[]; mode?: unknown; chatId?: number; regenerate?: boolean } = await req.json()
+  const body: { messages?: CarryUIMessage[]; mode?: unknown; chatId?: number; regenerate?: boolean; locale?: unknown; timeZone?: unknown } = await req.json()
   const messages = body.messages ?? []
   const mode = normalizeAnalysisMode(body.mode)
   const chatId = body.chatId
+  const requestContext = createRequestContext({
+    locale: preferRussianForCyrillicMessage(lastUserText(messages), body.locale),
+    timeZone: body.timeZone,
+  })
 
   if (messages.length === 0) {
     return Response.json({ error: "messages_required" }, { status: 400 })
@@ -234,7 +238,7 @@ export async function POST(req: Request) {
       const { output } = await generateText({
         model,
         output: Output.object({ schema: classificationSchema }),
-        system: CLASSIFIER_PROMPT,
+        system: `${CLASSIFIER_PROMPT}\n\n${languageRule(requestContext.locale)}\nThe user's local date is ${requestContext.localDate}; their IANA timezone is ${requestContext.timeZone}.`,
         messages: modelMessages,
         abortSignal: req.signal,
       })
@@ -311,7 +315,7 @@ export async function POST(req: Request) {
           try {
             const result = streamText({
               model: candidate.model,
-              system: analystPrompt(mode, detectLang(messages)),
+              system: analystPrompt(mode, requestContext, classification?.isMatchQuery),
               messages: modelMessages,
               tools: sportsTools,
               stopWhen: isStepCount(maxToolSteps),

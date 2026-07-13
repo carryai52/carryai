@@ -11,7 +11,21 @@ describe("detectPreferredLang", () => {
   })
 
   it("uses English for other browser locales", () => {
-    expect(detectPreferredLang(["de-DE", "en-US"])).toBe("en")
+    expect(detectPreferredLang(["ja-JP", "en-US"])).toBe("en")
+  })
+
+  it.each([
+    ["es-MX", "es"],
+    ["de-DE", "de"],
+    ["fr-CA", "fr"],
+    ["pt-BR", "pt"],
+    ["tr-TR", "tr"],
+  ] as const)("detects %s as %s", (browserLocale, expected) => {
+    expect(detectPreferredLang([browserLocale])).toBe(expected)
+  })
+
+  it("keeps every supported saved language", () => {
+    expect(detectPreferredLang(["en-US"], "fr")).toBe("fr")
   })
 })
 

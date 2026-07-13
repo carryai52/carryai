@@ -5,6 +5,7 @@ import { Check, ChevronDown, ChevronRight, Copy, Loader2, RefreshCcw, RotateCcw,
 import { AicarryLogo } from "@/components/aicarry-logo"
 import { useI18n } from "@/lib/i18n"
 import type { CarryUIMessage, ClarificationData, ClarificationOption, SourceData } from "@/lib/ai/types"
+import type { Lang } from "@/lib/preferences"
 
 function renderInline(text: string) {
   const parts = text.split(/(\*\*[^*]+\*\*|https?:\/\/[^\s)]+)/g)
@@ -47,34 +48,92 @@ function CopyButton({ text }: { text: string }) {
 
 const TOOL_LABELS = {
   ru: {
-    findEsportsMatches: "Ищу событие",
-    getEsportsTeamForm: "Проверяю форму",
-    findFootballTeamAndFixtures: "Ищу матч",
+    searchEsportsMatches: "Ищу событие",
+    getEsportsTeamStats: "Проверяю форму",
+    searchFootballMatches: "Ищу матч",
     getFootballMatchContext: "Проверяю составы и контекст",
     getFootballHeadToHead: "Сравниваю личные встречи",
-    getFootballTeamForm: "Сравниваю форму команд",
+    getFootballDailySlate: "Собираю все матчи дня",
+    searchAnyTeam: "Проверяю дополнительные данные",
     listOddsSports: "Проверяю доступные рынки",
     getMatchOdds: "Сверяю коэффициенты",
   },
   en: {
-    findEsportsMatches: "Finding the event",
-    getEsportsTeamForm: "Checking current form",
-    findFootballTeamAndFixtures: "Finding the match",
+    searchEsportsMatches: "Finding the event",
+    getEsportsTeamStats: "Checking current form",
+    searchFootballMatches: "Finding the match",
     getFootballMatchContext: "Checking lineups and context",
     getFootballHeadToHead: "Comparing head-to-head results",
-    getFootballTeamForm: "Comparing team form",
+    getFootballDailySlate: "Collecting the full daily slate",
+    searchAnyTeam: "Checking additional data",
     listOddsSports: "Checking available markets",
     getMatchOdds: "Comparing odds",
   },
-} as const
+  es: {
+    searchEsportsMatches: "Buscando el evento",
+    getEsportsTeamStats: "Comprobando el estado de forma",
+    searchFootballMatches: "Buscando el partido",
+    getFootballMatchContext: "Revisando alineaciones y contexto",
+    getFootballHeadToHead: "Comparando enfrentamientos directos",
+    getFootballDailySlate: "Recopilando todos los partidos del día",
+    searchAnyTeam: "Consultando datos adicionales",
+    listOddsSports: "Revisando mercados disponibles",
+    getMatchOdds: "Comparando cuotas",
+  },
+  de: {
+    searchEsportsMatches: "Event wird gesucht",
+    getEsportsTeamStats: "Aktuelle Form wird geprüft",
+    searchFootballMatches: "Spiel wird gesucht",
+    getFootballMatchContext: "Aufstellungen und Kontext werden geprüft",
+    getFootballHeadToHead: "Direkte Duelle werden verglichen",
+    getFootballDailySlate: "Alle Spiele des Tages werden gesammelt",
+    searchAnyTeam: "Zusätzliche Daten werden geprüft",
+    listOddsSports: "Verfügbare Märkte werden geprüft",
+    getMatchOdds: "Quoten werden verglichen",
+  },
+  fr: {
+    searchEsportsMatches: "Recherche de l’événement",
+    getEsportsTeamStats: "Vérification de la forme actuelle",
+    searchFootballMatches: "Recherche du match",
+    getFootballMatchContext: "Vérification des compositions et du contexte",
+    getFootballHeadToHead: "Comparaison des confrontations directes",
+    getFootballDailySlate: "Collecte de tous les matchs du jour",
+    searchAnyTeam: "Vérification de données supplémentaires",
+    listOddsSports: "Vérification des marchés disponibles",
+    getMatchOdds: "Comparaison des cotes",
+  },
+  pt: {
+    searchEsportsMatches: "Procurando o evento",
+    getEsportsTeamStats: "Verificando o momento atual",
+    searchFootballMatches: "Procurando a partida",
+    getFootballMatchContext: "Verificando escalações e contexto",
+    getFootballHeadToHead: "Comparando confrontos diretos",
+    getFootballDailySlate: "Reunindo todos os jogos do dia",
+    searchAnyTeam: "Verificando dados adicionais",
+    listOddsSports: "Verificando mercados disponíveis",
+    getMatchOdds: "Comparando odds",
+  },
+  tr: {
+    searchEsportsMatches: "Etkinlik aranıyor",
+    getEsportsTeamStats: "Güncel form kontrol ediliyor",
+    searchFootballMatches: "Maç aranıyor",
+    getFootballMatchContext: "Kadrolar ve bağlam kontrol ediliyor",
+    getFootballHeadToHead: "İkili rekabet karşılaştırılıyor",
+    getFootballDailySlate: "Günün tüm maçları toplanıyor",
+    searchAnyTeam: "Ek veriler kontrol ediliyor",
+    listOddsSports: "Kullanılabilir piyasalar kontrol ediliyor",
+    getMatchOdds: "Oranlar karşılaştırılıyor",
+  },
+} as const satisfies Record<Lang, Record<string, string>>
 
 function ReasoningBlock({ reasoning, tools, busy }: { reasoning: string; tools: Array<{ name: string; state?: string }>; busy: boolean }) {
   const { lang, t } = useI18n()
+  const toolLabels = TOOL_LABELS[lang]
   if (!reasoning && tools.length === 0) return null
   return <details className="group rounded-xl border border-border bg-secondary/35 px-3 py-2" open={busy}>
     <summary className="flex cursor-pointer list-none items-center gap-2 text-xs font-medium text-muted-foreground"><ChevronRight className="h-3.5 w-3.5 transition group-open:rotate-90" />{busy ? t("reasoningBusy") : t("reasoningDone")}</summary>
     <div className="mt-3 space-y-2 border-t border-border pt-3 text-xs leading-5 text-muted-foreground">
-      {tools.map((tool, index) => <div key={`${tool.name}-${index}`} className="flex items-center gap-2">{tool.state === "output-available" || tool.state === "result" ? <Check className="h-3.5 w-3.5 text-foreground/70" /> : <Loader2 className="h-3.5 w-3.5 animate-spin" />}<span>{TOOL_LABELS[lang][tool.name as keyof typeof TOOL_LABELS.ru] ?? t("processingData")}</span></div>)}
+      {tools.map((tool, index) => <div key={`${tool.name}-${index}`} className="flex items-center gap-2">{tool.state === "output-available" || tool.state === "result" ? <Check className="h-3.5 w-3.5 text-foreground/70" /> : <Loader2 className="h-3.5 w-3.5 animate-spin" />}<span>{toolLabels[tool.name as keyof typeof TOOL_LABELS.ru] ?? t("processingData")}</span></div>)}
       {reasoning && <p className="whitespace-pre-wrap">{reasoning}</p>}
     </div>
   </details>
@@ -83,7 +142,7 @@ function ReasoningBlock({ reasoning, tools, busy }: { reasoning: string; tools: 
 function SourcesBlock({ sources }: { sources: Array<{ title: string; url: string }> }) {
   const { t } = useI18n()
   if (sources.length === 0) return null
-  return <details className="group"><summary className="flex cursor-pointer list-none items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground">{t("sources")} · {sources.length}<ChevronDown className="h-3.5 w-3.5 transition group-open:rotate-180" /></summary><div className="mt-2 flex flex-wrap gap-2">{sources.map((source) => <a key={`${source.url}-${source.title}`} href={source.url} target="_blank" rel="noreferrer" className="max-w-full truncate rounded-full border border-border bg-secondary/70 px-3 py-1.5 text-xs text-muted-foreground transition hover:bg-accent hover:text-foreground">{source.title}</a>)}</div></details>
+  return <details className="card-3d group overflow-hidden rounded-xl border border-border bg-secondary/40 px-3 py-2"><summary className="flex cursor-pointer list-none items-center gap-1.5 rounded-lg text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40">{t("sources")} · {sources.length}<ChevronDown className="h-3.5 w-3.5 transition group-open:rotate-180" /></summary><div className="mt-2 flex flex-wrap gap-2 border-t border-border pt-2">{sources.map((source) => <a key={`${source.url}-${source.title}`} href={source.url} target="_blank" rel="noreferrer" className="btn-3d max-w-full truncate rounded-full border border-border bg-secondary/70 px-3 py-1.5 text-xs text-muted-foreground transition hover:bg-accent hover:text-foreground">{source.title}</a>)}</div></details>
 }
 
 export function ChatMessages({ messages, status, onClarify, onRegenerate }: { messages: CarryUIMessage[]; status: string; onClarify: (option: ClarificationOption) => void; onRegenerate: () => void }) {

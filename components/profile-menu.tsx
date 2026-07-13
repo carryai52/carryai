@@ -5,6 +5,9 @@ import Link from "next/link"
 import { ArrowLeft, User, Settings, CreditCard, X, MessageSquare, Check, Loader2, Phone, Shield, LifeBuoy, ChevronRight, FileText, Mail, LogIn, UserPlus } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useI18n, type Lang, type Theme } from "@/lib/i18n"
+import { LANGUAGE_OPTIONS } from "@/lib/preferences"
+import { formatCatalogPrice } from "@/lib/billing/pricing"
+import { useRegionalCurrency } from "@/lib/billing/use-regional-currency"
 import { PaymentDialog, type PurchaseItem } from "@/components/payment-dialog"
 import { canPurchasePlan, PLAN_CATALOG, TOKEN_PACKS } from "@/lib/billing/catalog"
 
@@ -22,7 +25,7 @@ export interface ProfileData {
   chats: Array<{ id: number; title: string }>
 }
 
-export function ProfileMenu({ profile }: { profile: ProfileData }) {
+export function ProfileMenu({ profile, countryCode }: { profile: ProfileData; countryCode?: string | null }) {
   const { t, lang, setLang, theme, setTheme } = useI18n()
   const [menuOpen, setMenuOpen] = useState(false)
   const [helpOpen, setHelpOpen] = useState(false)
@@ -114,7 +117,7 @@ export function ProfileMenu({ profile }: { profile: ProfileData }) {
             </div>
 
             {modal === "settings" && <SettingsContent lang={lang} setLang={setLang} theme={theme} setTheme={setTheme} />}
-            {modal === "pricing" && <PricingContent currentPlan={profile.plan} onPurchase={setPurchase} />}
+            {modal === "pricing" && <PricingContent currentPlan={profile.plan} onPurchase={setPurchase} countryCode={countryCode} />}
             {modal === "profile" && <ProfileContent profile={profile} />}
           </div>
         </div>
@@ -174,9 +177,8 @@ function SettingsContent({
     <div className="space-y-6">
       <div>
         <h3 className="text-sm font-medium text-muted-foreground mb-3">{t("language")}</h3>
-        <div className="flex gap-2">
-          <OptionButton active={lang === "ru"} onClick={() => setLang("ru")} label="Русский" />
-          <OptionButton active={lang === "en"} onClick={() => setLang("en")} label="English" />
+        <div className="flex flex-wrap gap-2">
+          {LANGUAGE_OPTIONS.map((option) => <OptionButton key={option.id} active={lang === option.id} onClick={() => setLang(option.id)} label={option.label} />)}
         </div>
       </div>
       <div>
@@ -209,19 +211,23 @@ function OptionButton({ active, onClick, label }: { active: boolean; onClick: ()
 function PricingContent({
   currentPlan,
   onPurchase,
+  countryCode,
 }: {
   currentPlan: string
   onPurchase: (item: PurchaseItem) => void
+  countryCode?: string | null
 }) {
-  const { t } = useI18n()
+  const { t, lang } = useI18n()
+  const currency = useRegionalCurrency(countryCode)
 
   const plans = PLAN_CATALOG.map((plan) => ({
     ...plan,
     name: t(plan.nameKey),
     desc: t(plan.pricingDescriptionKey),
+    displayPrice: formatCatalogPrice(`plan-${plan.id}`, currency, lang),
   }))
 
-  const packs = TOKEN_PACKS.map((pack) => ({ ...pack, amount: t(pack.amountKey) }))
+  const packs = TOKEN_PACKS.map((pack) => ({ ...pack, amount: t(pack.amountKey), displayPrice: formatCatalogPrice(pack.id, currency, lang) }))
 
   return (
     <div className="space-y-8">
@@ -233,7 +239,7 @@ function PricingContent({
                 {plan.name}
               </h3>
               <p className="text-2xl font-bold text-secondary-foreground mt-1">
-                {plan.price}
+                {plan.displayPrice}
                 <span className="text-sm font-normal text-muted-foreground">{t("perMonth")}</span>
               </p>
             </div>
@@ -241,7 +247,7 @@ function PricingContent({
             <Button
               className="btn-3d w-full bg-primary text-primary-foreground hover:bg-primary/90"
               disabled={!canPurchasePlan(plan, currentPlan)}
-              onClick={() => onPurchase({ id: plan.id, name: plan.name, price: plan.price, kind: "plan" })}
+              onClick={() => onPurchase({ id: plan.id, name: plan.name, price: plan.displayPrice, kind: "plan" })}
             >
               {plan.id === currentPlan ? t("currentPlan") : plan.purchasable ? t("choosePlan") : plan.name}
             </Button>
@@ -259,11 +265,11 @@ function PricingContent({
             >
               <span className="text-sm font-medium text-secondary-foreground">{pack.amount}</span>
               <div className="flex items-center gap-3">
-                <span className="text-sm font-semibold text-secondary-foreground">{pack.price}</span>
+                <span className="text-sm font-semibold text-secondary-foreground">{pack.displayPrice}</span>
                 <Button
                   size="sm"
                   className="btn-3d bg-primary text-primary-foreground hover:bg-primary/90"
-                  onClick={() => onPurchase({ id: pack.id, name: pack.amount, price: pack.price, kind: "tokens" })}
+                  onClick={() => onPurchase({ id: pack.id, name: pack.amount, price: pack.displayPrice, kind: "tokens" })}
                 >
                   {t("buy")}
                 </Button>
