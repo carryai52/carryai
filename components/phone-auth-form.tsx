@@ -2,7 +2,6 @@
 
 import { useMemo, useRef, useState } from "react"
 import { Button } from "@/components/ui/button"
-import { Checkbox } from "@/components/ui/checkbox"
 import { authClient } from "@/lib/auth-client"
 import { countries, type Country } from "@/lib/countries"
 import { ChevronDown, Loader2, Phone, Search, Send, ShieldCheck } from "lucide-react"
@@ -26,7 +25,6 @@ export function PhoneAuthForm({ mode = "login" }: { mode?: "login" | "signup" })
   const [code, setCode] = useState("")
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [legalAccepted, setLegalAccepted] = useState(false)
   const [telegramBotUrl, setTelegramBotUrl] = useState(DEFAULT_TELEGRAM_BOT_URL)
   const codeInputRef = useRef<HTMLInputElement>(null)
 
@@ -42,7 +40,6 @@ export function PhoneAuthForm({ mode = "login" }: { mode?: "login" | "signup" })
 
   const requestCode = async () => {
     setError(null)
-    if (!legalAccepted) return
     if (!/^\+[1-9]\d{6,14}$/.test(fullPhone)) {
       setError(t("phoneRequired"))
       return
@@ -184,11 +181,9 @@ export function PhoneAuthForm({ mode = "login" }: { mode?: "login" | "signup" })
             )}
           </div>
 
-          <div className="flex items-start gap-3 rounded-lg border border-border bg-secondary/60 p-3 text-xs leading-5 text-muted-foreground"><Checkbox id="auth-consent" checked={legalAccepted} onCheckedChange={(value) => setLegalAccepted(value === true)} className="mt-0.5 size-5 border-2 border-foreground/60 bg-background shadow-sm data-[state=checked]:border-primary data-[state=checked]:bg-primary" /><label htmlFor="auth-consent" className="cursor-pointer"><span>{t("welcomeLegalPrefix")} <a className="underline underline-offset-2 hover:text-foreground" href="/terms" target="_blank">{t("termsOfService")}</a> {t("welcomeLegalAnd")} <a className="underline underline-offset-2 hover:text-foreground" href="/privacy" target="_blank">{t("privacyPolicy")}</a>.</span></label></div>
-
           {error && <p className="text-sm text-destructive">{error}</p>}
 
-          <Button onClick={requestCode} disabled={loading || !legalAccepted} className="btn-3d btn-glow h-11 w-full">
+          <Button onClick={requestCode} disabled={loading} className="btn-3d btn-glow h-11 w-full">
             {loading ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> : t("getCode")}
           </Button>
 

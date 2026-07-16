@@ -10,6 +10,7 @@ const checkoutRequest = z
     productId: z.enum(PAID_PRODUCT_IDS),
     requestId: z.string().min(8).max(128).regex(/^[A-Za-z0-9_-]+$/),
     checkoutMode: z.enum(CHECKOUT_MODES).optional().default("local"),
+    autoRenew: z.boolean().optional().default(false),
   })
   .strict()
 
@@ -29,6 +30,7 @@ export async function POST(request: Request) {
       appBaseUrl: getAppBaseUrl(request.url),
       countryCode: request.headers.get("x-vercel-ip-country"),
       acceptLanguage: request.headers.get("accept-language"),
+      autoRenew: input.autoRenew,
       checkoutMode: input.checkoutMode,
       productId: input.productId,
       requestId: input.requestId,

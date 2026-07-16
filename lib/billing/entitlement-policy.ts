@@ -6,11 +6,10 @@ export function isActivePaidPlan(plan: string, planExpiresAt: Date | null, now =
   return plan !== "free" && (planExpiresAt === null || planExpiresAt.getTime() > now.getTime())
 }
 
-export function shouldBlockPlanDowngrade(
+export function shouldBlockPlanReplacement(
   currentPlan: string,
   planExpiresAt: Date | null,
-  requestedPlan: "pro" | "high",
   now = new Date(),
 ): boolean {
-  return requestedPlan === "pro" && currentPlan === "high" && isActivePaidPlan(currentPlan, planExpiresAt, now)
+  return isActivePaidPlan(currentPlan, planExpiresAt, now)
 }

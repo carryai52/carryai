@@ -65,6 +65,5 @@ export const CATALOG_PRICES: Record<Currency, Record<CatalogProductId, number>> 
 }
 
 export function canPurchasePlan(plan: PlanDefinition, currentPlan: string): boolean {
-  if (!plan.purchasable || plan.id === currentPlan) return false
-  return !(currentPlan === "high" && plan.id === "pro")
+  return plan.purchasable && currentPlan === "free"
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { shouldBlockPlanDowngrade, shouldExpirePaidPlan } from "./entitlement-policy"
+import { shouldBlockPlanReplacement, shouldExpirePaidPlan } from "./entitlement-policy"
 
 describe("paid-plan expiration", () => {
   const now = new Date("2026-07-14T10:00:00.000Z")
@@ -15,10 +15,11 @@ describe("paid-plan expiration", () => {
     expect(shouldExpirePaidPlan("pro", new Date("2026-07-14T10:00:01.000Z"), now)).toBe(false)
   })
 
-  it("blocks a Pro downgrade while High is active", () => {
-    expect(shouldBlockPlanDowngrade("high", new Date("2026-07-15T10:00:00.000Z"), "pro", now)).toBe(true)
-    expect(shouldBlockPlanDowngrade("high", null, "pro", now)).toBe(true)
-    expect(shouldBlockPlanDowngrade("high", new Date("2026-07-14T09:00:00.000Z"), "pro", now)).toBe(false)
-    expect(shouldBlockPlanDowngrade("pro", new Date("2026-07-15T10:00:00.000Z"), "high", now)).toBe(false)
+  it("blocks a second paid plan while the current entitlement is active", () => {
+    expect(shouldBlockPlanReplacement("high", new Date("2026-07-15T10:00:00.000Z"), now)).toBe(true)
+    expect(shouldBlockPlanReplacement("high", null, now)).toBe(true)
+    expect(shouldBlockPlanReplacement("pro", new Date("2026-07-15T10:00:00.000Z"), now)).toBe(true)
+    expect(shouldBlockPlanReplacement("high", new Date("2026-07-14T09:00:00.000Z"), now)).toBe(false)
+    expect(shouldBlockPlanReplacement("free", null, now)).toBe(false)
   })
 })

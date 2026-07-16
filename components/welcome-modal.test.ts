@@ -16,4 +16,17 @@ describe("welcome modal presentation", () => {
   it("keeps the unchecked consent control clearly visible", () => {
     expect(source).toContain("border-foreground/60")
   })
+
+  it("does not repeat the about-service marketing block", () => {
+    expect(source).not.toContain('t("welcomeAboutTitle")')
+    expect(source).not.toContain('t("welcomeAboutText")')
+    expect(source).not.toContain("Info")
+  })
+
+  it("persists authenticated consent before closing", () => {
+    expect(source).toContain('fetch("/api/profile/consent"')
+    expect(source).toContain('method: "POST"')
+    expect(source).toContain("CURRENT_LEGAL_VERSION")
+    expect(source).toContain("accepted: true")
+  })
 })

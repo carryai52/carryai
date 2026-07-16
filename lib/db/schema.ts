@@ -26,6 +26,9 @@ export const user = pgTable(
     telegramFirstName: text("telegramFirstName"),
     telegramLastName: text("telegramLastName"),
     lastSeenAt: timestamp("lastSeenAt"),
+    termsAcceptedAt: timestamp("termsAcceptedAt"),
+    termsAcceptedVersion: text("termsAcceptedVersion"),
+    profileCustomizedAt: timestamp("profileCustomizedAt"),
   },
   (t) => [index("user_plan_expires_idx").on(t.planExpiresAt)],
 )
@@ -154,6 +157,7 @@ export const billingOrder = pgTable(
     requestId: text("requestId").notNull(),
     productId: text("productId").notNull(),
     checkoutMode: text("checkoutMode").notNull().default("local"),
+    autoRenew: boolean("autoRenew").notNull().default(false),
     currency: text("currency").notNull(),
     amount: integer("amount").notNull(),
     status: text("status").notNull().default("creating"),
@@ -165,6 +169,7 @@ export const billingOrder = pgTable(
     createdAt: timestamp("createdAt").notNull().defaultNow(),
     updatedAt: timestamp("updatedAt").notNull().defaultNow(),
     paidAt: timestamp("paidAt"),
+    lastPaymentAt: timestamp("lastPaymentAt"),
   },
   (t) => [
     uniqueIndex("billing_order_user_request_uidx").on(t.userId, t.requestId),
@@ -214,7 +219,7 @@ export const tokenLedger = pgTable(
     createdAt: timestamp("createdAt").notNull().defaultNow(),
   },
   (t) => [
-    uniqueIndex("token_ledger_billing_order_uidx").on(t.billingOrderId),
+    index("token_ledger_billing_order_idx").on(t.billingOrderId),
     uniqueIndex("token_ledger_external_reference_uidx").on(t.externalReference),
     index("token_ledger_user_created_idx").on(t.userId, t.createdAt),
   ],

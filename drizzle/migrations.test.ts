@@ -43,4 +43,19 @@ describe("database migrations", () => {
     expect(billing).toContain('token_ledger_external_reference_uidx')
     expect(modes).toContain('ADD COLUMN "checkoutMode" text DEFAULT \'local\' NOT NULL')
   })
+
+  it("stores legal consent on the authenticated user", () => {
+    const migration = readFileSync(join(process.cwd(), "drizzle", "0006_user_profile_consent.sql"), "utf8")
+    expect(migration).toContain('ADD COLUMN "termsAcceptedAt" timestamp')
+    expect(migration).toContain('ADD COLUMN "termsAcceptedVersion" text')
+    expect(migration).toContain('ADD COLUMN "profileCustomizedAt" timestamp')
+  })
+
+  it("supports recurring plan payments with one ledger grant per payment", () => {
+    const migration = readFileSync(join(process.cwd(), "drizzle", "0007_whop_autorenew.sql"), "utf8")
+    expect(migration).toContain('ADD COLUMN "autoRenew" boolean DEFAULT false NOT NULL')
+    expect(migration).toContain('ADD COLUMN "lastPaymentAt" timestamp')
+    expect(migration).toContain('DROP INDEX "token_ledger_billing_order_uidx"')
+    expect(migration).toContain('CREATE INDEX "token_ledger_billing_order_idx"')
+  })
 })

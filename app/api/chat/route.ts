@@ -14,6 +14,13 @@ import { headers } from "next/headers"
 import { getModelCandidates, withModelFallback } from "@/lib/ai/providers"
 import { trackApiUsage } from "@/lib/ai/usage"
 import { getModeCost, normalizeAnalysisMode } from "@/lib/ai/chat-policy"
+import {
+  compactSportsEvidence,
+  createSportsAnalysisContract,
+  detectSportsAnalysisIntent,
+  inspectSportsAnalysisAnswer,
+  sportsAnalysisRepairInstructions,
+} from "@/lib/ai/sports-response"
 import { sportsTools } from "@/lib/ai/sports-tools"
 import { createRequestContext, languageRule, preferRussianForCyrillicMessage, type RequestContext } from "@/lib/ai/request-context"
 import type { AnalysisMode, CarryUIMessage } from "@/lib/ai/types"
@@ -98,15 +105,31 @@ Rules:
 - NEVER send action labels such as "Указать команды", "Указать дату", "Другой матч" or "Custom teams" as answers. These must use kind="input" and include a specific placeholder such as "Напишите: NAVI vs Team Spirit, 15 июля".
 - Prefer one manual-input action plus genuinely concrete choices. Do not offer vague choices like "Обе игры" when the user asked about one match.`
 
-function analystPrompt(mode: AnalysisMode, context: RequestContext, isMatchQuery: boolean | undefined): string {
+type AnalystQueryKind = "general" | "factual-sports" | "analysis"
+
+function analystPrompt(mode: AnalysisMode, context: RequestContext, queryKind: AnalystQueryKind): string {
   const langRule = languageRule(context.locale)
   const userContext = `USER CONTEXT: local date ${context.localDate}, local time ${context.localTime}, IANA timezone ${context.timeZone}. Interpret “today”, “tomorrow” and all dates in this timezone. Pass ${context.timeZone} to every tool that requests a timezone. Show event times in this timezone and never show a raw UTC time unless the user explicitly asks for UTC.`
 
-  if (isMatchQuery === false) {
+  if (queryKind === "general") {
     return `You are Carry, the helpful assistant inside AiCarry. Answer the user's actual question naturally and directly; do not force a match prediction, probabilities or sports tools onto a general conversation. You may answer general questions, explain how the service works, or help the user formulate a sports request. Follow normal safety rules and never pretend to have current facts that were not fetched.
 
 ${langRule}
 ${userContext}`
+  }
+
+  if (queryKind === "factual-sports") {
+    return `You are Carry, the factual sports assistant inside AiCarry. The user is asking for a current schedule, kickoff, score, result, team or competition fact — not a prediction.
+
+${langRule}
+${userContext}
+
+RULES:
+1. Before stating any current or date-specific sports fact, use the relevant live-data tool. Do not answer a current schedule or score from model memory.
+2. Answer only the factual question asked. Do not add win probabilities, a likely score or betting advice unless the user explicitly requests a forecast.
+3. Identify the exact fixture, competition, status and user-local start time from fetched data. Never guess a tournament or convert a raw UTC time yourself.
+4. If the named team or discipline is ambiguous, ask one concise clarification. If a provider is unavailable or an empty result is not independently confirmed, say coverage could not be verified; never turn an internal failure into “there are no matches”.
+5. Never mention tools, functions, APIs or internal mechanics. Do not invent statistics, lineups, injuries, scores or dates.`
   }
 
   const base = `You are Carry — the analyst behind aicarry. Today's local date: ${context.localDate}.
@@ -127,9 +150,11 @@ CORE RULES:
 8. NEVER mention tools, functions, APIs, errors or internal mechanics. If current data is incomplete, be transparent about lower confidence and base the estimate only on the verified facts returned. Never invent a tournament, fixture, statistic, injury, lineup or bookmaker number.
 9. CALIBRATION: when marketConsensus is present, treat its vig-free probabilities as the neutral baseline. Move away from it only when recent verified evidence supports the adjustment, and explain that evidence. Market probability is a reference point, not proof.
 10. Be objective — this is analytics, not betting advice. If the user asks about bets/handicaps, you may discuss which outcomes look over- or under-priced, but frame it as analysis, add that odds move and nothing is guaranteed.
-  11. DAILY FOOTBALL SLATE: for “today”, “tomorrow”, “best match” or “best bet” without named teams, call getFootballDailySlate FIRST with the requested local date and timezone ${context.timeZone}. It searches the whole API-Football date, not one league. Never present one getMatchOdds sportKey as the complete football schedule. State how many fixtures and leagues the daily tool actually returned. For a bet or upcoming recommendation, choose only a match where isUpcoming is true; never recommend a finished, live, cancelled or postponed fixture.
+11. DAILY FOOTBALL SLATE: for “today”, “tomorrow”, “best match” or “best bet” without named teams, call getFootballDailySlate FIRST with the requested local date and timezone ${context.timeZone}. It searches the whole API-Football date, not one league. Never present one getMatchOdds sportKey as the complete football schedule. State how many fixtures and leagues the daily tool actually returned. For a bet or upcoming recommendation, choose only a match where isUpcoming is true; never recommend a finished, live, cancelled or postponed fixture.
 12. Do not repeatedly announce missing data. If verified form, lineups or head-to-head are unavailable, mention the limitation once at most, lower confidence, and continue from verified fixture and market evidence. Never translate a provider limitation into “there is only one match”.
-13. In HIGH or FULL mode, when API-Football cannot provide recent team form, use searchAnyTeam once per named team as the verified fallback. In shorter modes, do not waste the whole answer apologizing for unavailable form; use the strongest verified market and fixture evidence instead.`
+13. In HIGH or FULL mode, when API-Football cannot provide recent team form, use searchAnyTeam once per named team as the verified fallback. In shorter modes, do not waste the whole answer apologizing for unavailable form; use the strongest verified market and fixture evidence instead.
+14. A list of bookmaker prices is source material, NOT a finished answer. For every analyzed match, convert the market into vig-free probabilities for all mutually exclusive outcomes (home/draw/away in football; both sides in a two-way market), make them sum to 100%, explain the evidence that supports or changes that baseline, and name the main uncertainty. Never output an odds dump as the recommendation.
+15. An unavailable provider or an unconfirmed empty result is NOT evidence that no games exist. If getFootballDailySlate reports totalFixtures or upcomingFixtures above zero, you must not say that there are no matches. If fallback.absenceConfirmed is false, say only that current schedule coverage could not be confirmed and try another relevant source. If fallback matches have market=null, fetch current H2H odds for the selected match before evaluating value.`
 
   const modes: Record<AnalysisMode, string> = {
     instant: `${base}
@@ -174,10 +199,12 @@ export async function POST(req: Request) {
 
   const body: { messages?: CarryUIMessage[]; mode?: unknown; chatId?: number; regenerate?: boolean; locale?: unknown; timeZone?: unknown } = await req.json()
   const messages = body.messages ?? []
+  const userText = lastUserText(messages)
+  const sportsIntent = detectSportsAnalysisIntent(userText)
   const mode = normalizeAnalysisMode(body.mode)
   const chatId = body.chatId
   const requestContext = createRequestContext({
-    locale: preferRussianForCyrillicMessage(lastUserText(messages), body.locale),
+    locale: preferRussianForCyrillicMessage(userText, body.locale),
     timeZone: body.timeZone,
   })
 
@@ -212,7 +239,6 @@ export async function POST(req: Request) {
     .catch(() => {})
 
   // Resolve or create the chat for persistence
-  const userText = lastUserText(messages)
   let activeChatId = chatId ?? null
   if (activeChatId) {
     const [owned] = await db
@@ -253,6 +279,7 @@ export async function POST(req: Request) {
   // Clarifications are FREE - no token charge.
   if (
     classification?.isMatchQuery &&
+    !sportsIntent.forceDailyFootballSlate &&
     classification.clarificationNeeded &&
     classification.clarificationOptions.length > 0
   ) {
@@ -303,10 +330,25 @@ export async function POST(req: Request) {
         let lastError: unknown
         const sourceNames = new Set<string>()
         let completed = false
+        const queryKind: AnalystQueryKind = sportsIntent.isSportsAnalysis
+          ? "analysis"
+          : sportsIntent.isSportsQuery
+            ? "factual-sports"
+            : classification?.isMatchQuery
+              ? "analysis"
+              : "general"
+        const shouldValidateSportsAnswer = queryKind === "analysis"
+        const shouldGuardSportsEvidence = sportsIntent.isSportsQuery
+        const shouldQualityGate = shouldValidateSportsAnswer || shouldGuardSportsEvidence
+        const responseContract = shouldValidateSportsAnswer
+          ? createSportsAnalysisContract(true)
+          : sportsIntent.contract
 
         for (const candidate of candidates) {
           const provider = candidate.label.split("-key")[0]
           const buffered: Array<ReturnType<typeof toUIMessageChunk<typeof sportsTools, CarryUIMessage>>> = []
+          const validationBuffer: Array<ReturnType<typeof toUIMessageChunk<typeof sportsTools, CarryUIMessage>>> = []
+          const toolEvidence: unknown[] = []
           let visibleStarted = false
           const responseMessageId = crypto.randomUUID()
           answer = ""
@@ -315,10 +357,19 @@ export async function POST(req: Request) {
           try {
             const result = streamText({
               model: candidate.model,
-              system: analystPrompt(mode, requestContext, classification?.isMatchQuery),
+              system: analystPrompt(mode, requestContext, queryKind),
               messages: modelMessages,
               tools: sportsTools,
               stopWhen: isStepCount(maxToolSteps),
+              prepareStep: ({ stepNumber }) =>
+                sportsIntent.forceDailyFootballSlate && stepNumber === 0
+                  ? {
+                      activeTools: ["getFootballDailySlate"],
+                      toolChoice: { type: "tool", toolName: "getFootballDailySlate" },
+                    }
+                  : queryKind !== "general" && stepNumber === 0
+                    ? { toolChoice: "required" }
+                    : { toolChoice: "auto" },
               abortSignal: req.signal,
             })
 
@@ -326,7 +377,10 @@ export async function POST(req: Request) {
               if (part.type === "error") throw part.error
               if (part.type === "abort") throw new Error(part.reason ?? "analysis_aborted")
               if (part.type === "text-delta") answer += part.text
-              if (part.type === "tool-result") collectSourceNames(part.output, sourceNames)
+              if (part.type === "tool-result") {
+                collectSourceNames(part.output, sourceNames)
+                toolEvidence.push(part.output)
+              }
 
               const uiPart = toUIMessageChunk<typeof sportsTools, CarryUIMessage>(part, {
                 tools: sportsTools,
@@ -338,16 +392,47 @@ export async function POST(req: Request) {
               })
               if (!uiPart) continue
 
-              if (!visibleStarted) buffered.push(uiPart)
+              if (shouldQualityGate) validationBuffer.push(uiPart)
+              else if (!visibleStarted) buffered.push(uiPart)
               else writer.write(uiPart)
 
-              if (part.type === "text-delta" && !visibleStarted) {
+              if (!shouldQualityGate && part.type === "text-delta" && !visibleStarted) {
                 visibleStarted = true
                 buffered.forEach((item) => item && writer.write(item))
               }
             }
 
             if (!answer.trim()) throw new Error("empty_analysis")
+
+            if (shouldQualityGate) {
+              let issues = inspectSportsAnalysisAnswer(answer, responseContract, toolEvidence)
+              let repaired = false
+
+              if (issues.length > 0) {
+                const repairResult = await generateText({
+                  model: candidate.model,
+                  system: `You are the final quality gate for AiCarry sports answers. Rewrite the draft in the user's language using ONLY the supplied verified evidence. Never invent a fixture, tournament, statistic, lineup, injury or bookmaker price. For a prediction or betting analysis, select only a match marked isUpcoming=true; for a factual schedule, score or result question, use the status the user actually asked for. Return only the corrected user-facing answer.\n\n${languageRule(requestContext.locale)}`,
+                  prompt: `USER REQUEST:\n${userText}\n\nUSER DATE/TIME CONTEXT:\n${requestContext.localDate} ${requestContext.localTime}, ${requestContext.timeZone}\n\nDRAFT THAT FAILED QUALITY CHECK:\n${answer}\n\nVERIFIED TOOL EVIDENCE (arrays may be truncated, metadata totals remain authoritative):\n${JSON.stringify(toolEvidence.map((value) => compactSportsEvidence(value)))}\n\nMANDATORY CORRECTIONS:\n${sportsAnalysisRepairInstructions(issues)}`,
+                  abortSignal: req.signal,
+                })
+                answer = repairResult.text.trim()
+                issues = inspectSportsAnalysisAnswer(answer, responseContract, toolEvidence)
+                if (!answer || issues.length > 0) {
+                  throw new Error(`sports_analysis_contract_failed:${issues.join(",") || "empty"}`)
+                }
+                repaired = true
+              }
+
+              if (repaired) {
+                writer.write({ type: "text-start", id: responseMessageId })
+                writer.write({ type: "text-delta", id: responseMessageId, delta: answer })
+                writer.write({ type: "text-end", id: responseMessageId })
+              } else {
+                validationBuffer.forEach((item) => item && writer.write(item))
+              }
+              visibleStarted = true
+            }
+
             trackApiUsage({ provider, keyLabel: candidate.label })
             completed = true
             break

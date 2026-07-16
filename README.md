@@ -68,27 +68,34 @@ API keys can be rotated by adding suffixes `_2` through `_10`, for example `GEMI
 
 Payments use Whop hosted checkout. The server owns the SKU, regional currency,
 price and fulfillment; clients send only a canonical `productId`, an
-idempotency `requestId`, and the optional `checkoutMode` (`local` by default or
-`crypto`).
+idempotency `requestId`, the plan-only `autoRenew` choice, and the optional
+`checkoutMode` (`local` by default or `crypto`).
 
-- Paid plans are one-time 30-day purchases: Pro grants 50 tokens and High
-  grants 100 tokens. Token packs grant 10, 50 or 100 tokens.
+- Paid plans default to a recurring 30-day subscription when `autoRenew=true`:
+  Pro grants 50 tokens and High grants 100 tokens after every successful
+  payment. A buyer can clear the checkout checkbox to make the plan a one-time
+  30-day purchase. Token packs are always one-time and grant 10, 50 or 100
+  tokens.
 - Currency is selected from `x-vercel-ip-country`, then `Accept-Language`,
   across the 12-currency catalog. The major-unit catalog amount is floored with
-  `Math.floor`; that exact value is sent as Whop's `initial_price` and displayed
-  by the app.
-- Local checkout includes Whop's platform-default payment methods and adds
-  crypto only when the selected currency is USD. The explicit crypto checkout
-  mode always uses the floored USD catalog price and enables only crypto (Whop
-  does not offer crypto checkout in non-USD currencies). Actual method
-  availability still depends on Whop and the merchant account.
+  `Math.floor` and displayed by the app. One-time checkout sends that exact
+  value as Whop's `initial_price`; recurring checkout sends it as
+  `renewal_price` with no additional one-time initial fee. Whop charges the
+  renewal price at checkout and again every 30 days.
+- Local checkout includes every compatible Whop platform-default payment
+  method for the selected currency. Crypto is USD-only and one-time-only at
+  Whop, so it is explicitly disabled for recurring plans. The backend retains
+  an explicit one-time USD crypto mode, but the current single-button UI does
+  not expose a second crypto-only path. Actual method availability still
+  depends on Whop and the merchant account.
 - Before exposing crypto in a live merchant account, connect Coinbase from
   Whop Dashboard → Balance → Additional payment methods → Coinbase. The code
   cannot complete that account-owner authorization step on the merchant's
   behalf.
 - `payment.succeeded` is fulfilled transactionally through durable orders,
-  webhook events and a token ledger. Duplicate requests, events and payments do
-  not grant tokens twice.
+  webhook events and a token ledger. Each distinct successful subscription
+  payment extends access and grants the plan tokens once; duplicate requests,
+  events and payment IDs do not grant tokens twice.
 - Every checkout creates a unique Whop plan with `stock: 1`, making its hosted
   URL single-use. Unpaid matching URLs are reused, and each user is limited to
   10 simultaneous creating/ready orders to cap provider resource creation.

@@ -1,6 +1,8 @@
 import type { TranslationKey } from "./i18n"
 
 const es: Record<TranslationKey, string> = {
+  paymentAutoRenew: "Renovar automáticamente cada 30 días",
+  paymentPay: "Pagar",
   title: "¿Listo para ganar hoy?",
   chatSubtitle: "Una plataforma inteligente para analizar partidos deportivos",
   quickWhoWins: "¿Quién ganará?",
@@ -10,6 +12,13 @@ const es: Record<TranslationKey, string> = {
   quickAnalysisShort: "Análisis del partido",
   placeholder: "Pregunta por un partido…",
   profile: "Perfil",
+  profileNickname: "Apodo",
+  profileChangeAvatar: "Cambiar avatar",
+  profileRemoveAvatar: "Eliminar avatar",
+  profileSave: "Guardar",
+  profileSaved: "Perfil guardado",
+  profileAvatarHint: "JPG, PNG o WebP de hasta 5 MB. La imagen se reducirá a 256 × 256.",
+  profileUpdateError: "No se pudo guardar el perfil. Revisa el apodo y la imagen.",
   settings: "Ajustes",
   pricing: "Tarifas",
   language: "Idioma",
@@ -144,6 +153,8 @@ const es: Record<TranslationKey, string> = {
 }
 
 const de: Record<TranslationKey, string> = {
+  paymentAutoRenew: "Alle 30 Tage automatisch verlängern",
+  paymentPay: "Bezahlen",
   title: "Bereit, heute zu gewinnen?",
   chatSubtitle: "Eine intelligente Plattform zur Analyse von Sportspielen",
   quickWhoWins: "Wer gewinnt?",
@@ -153,6 +164,13 @@ const de: Record<TranslationKey, string> = {
   quickAnalysisShort: "Spielanalyse",
   placeholder: "Frage nach einem Spiel…",
   profile: "Profil",
+  profileNickname: "Spitzname",
+  profileChangeAvatar: "Avatar ändern",
+  profileRemoveAvatar: "Avatar entfernen",
+  profileSave: "Speichern",
+  profileSaved: "Profil gespeichert",
+  profileAvatarHint: "JPG, PNG oder WebP bis 5 MB. Das Bild wird auf 256 × 256 verkleinert.",
+  profileUpdateError: "Profil konnte nicht gespeichert werden. Prüfe Spitzname und Bild.",
   settings: "Einstellungen",
   pricing: "Tarife",
   language: "Sprache",
@@ -287,6 +305,8 @@ const de: Record<TranslationKey, string> = {
 }
 
 const fr: Record<TranslationKey, string> = {
+  paymentAutoRenew: "Renouveler automatiquement tous les 30 jours",
+  paymentPay: "Payer",
   title: "Prêt à gagner aujourd’hui ?",
   chatSubtitle: "Une plateforme intelligente d’analyse des rencontres sportives",
   quickWhoWins: "Qui va gagner ?",
@@ -296,6 +316,13 @@ const fr: Record<TranslationKey, string> = {
   quickAnalysisShort: "Analyse du match",
   placeholder: "Posez une question sur un match…",
   profile: "Profil",
+  profileNickname: "Pseudo",
+  profileChangeAvatar: "Modifier l’avatar",
+  profileRemoveAvatar: "Supprimer l’avatar",
+  profileSave: "Enregistrer",
+  profileSaved: "Profil enregistré",
+  profileAvatarHint: "JPG, PNG ou WebP jusqu’à 5 Mo. L’image sera redimensionnée en 256 × 256.",
+  profileUpdateError: "Impossible d’enregistrer le profil. Vérifiez le pseudo et l’image.",
   settings: "Paramètres",
   pricing: "Tarifs",
   language: "Langue",
@@ -430,6 +457,8 @@ const fr: Record<TranslationKey, string> = {
 }
 
 const pt: Record<TranslationKey, string> = {
+  paymentAutoRenew: "Renovar automaticamente a cada 30 dias",
+  paymentPay: "Pagar",
   title: "Pronto para vencer hoje?",
   chatSubtitle: "Uma plataforma inteligente para análise de partidas esportivas",
   quickWhoWins: "Quem vai ganhar?",
@@ -439,6 +468,13 @@ const pt: Record<TranslationKey, string> = {
   quickAnalysisShort: "Análise do jogo",
   placeholder: "Pergunte sobre uma partida…",
   profile: "Perfil",
+  profileNickname: "Apelido",
+  profileChangeAvatar: "Alterar avatar",
+  profileRemoveAvatar: "Remover avatar",
+  profileSave: "Guardar",
+  profileSaved: "Perfil guardado",
+  profileAvatarHint: "JPG, PNG ou WebP até 5 MB. A imagem será redimensionada para 256 × 256.",
+  profileUpdateError: "Não foi possível guardar o perfil. Verifique o apelido e a imagem.",
   settings: "Configurações",
   pricing: "Planos",
   language: "Idioma",
@@ -573,6 +609,8 @@ const pt: Record<TranslationKey, string> = {
 }
 
 const tr: Record<TranslationKey, string> = {
+  paymentAutoRenew: "Her 30 günde otomatik yenile",
+  paymentPay: "Öde",
   title: "Bugün kazanmaya hazır mısın?",
   chatSubtitle: "Spor karşılaşmalarını analiz eden akıllı platform",
   quickWhoWins: "Kim kazanır?",
@@ -582,6 +620,13 @@ const tr: Record<TranslationKey, string> = {
   quickAnalysisShort: "Maç analizi",
   placeholder: "Bir maç hakkında sor…",
   profile: "Profil",
+  profileNickname: "Takma ad",
+  profileChangeAvatar: "Avatarı değiştir",
+  profileRemoveAvatar: "Avatarı kaldır",
+  profileSave: "Kaydet",
+  profileSaved: "Profil kaydedildi",
+  profileAvatarHint: "En fazla 5 MB JPG, PNG veya WebP. Görsel 256 × 256 boyutuna küçültülür.",
+  profileUpdateError: "Profil kaydedilemedi. Takma adı ve görseli kontrol edin.",
   settings: "Ayarlar",
   pricing: "Fiyatlandırma",
   language: "Dil",

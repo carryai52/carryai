@@ -38,14 +38,26 @@ export function isExactLedgerDuplicate(input: {
   ledgerBillingOrderId: string | null
   ledgerExternalReference: string | null
   orderId: string
-  orderStatus: string | null
-  orderWhopPaymentId: string | null
   paymentId: string
 }): boolean {
   return (
     input.ledgerBillingOrderId === input.orderId &&
-    input.ledgerExternalReference === input.paymentId &&
-    input.orderStatus === "paid" &&
-    input.orderWhopPaymentId === input.paymentId
+    input.ledgerExternalReference === input.paymentId
   )
+}
+
+export function classifyOrderPayment(input: {
+  autoRenew: boolean
+  existingPaymentOrderId: string | null
+  orderId: string
+  orderStatus: string
+  paymentAutoRenew: boolean
+  productKind: "plan" | "tokens"
+}): "duplicate" | "fulfill" | "reject" {
+  if (input.existingPaymentOrderId !== null) {
+    return input.existingPaymentOrderId === input.orderId ? "duplicate" : "reject"
+  }
+  if (input.paymentAutoRenew !== input.autoRenew) return "reject"
+  if (input.orderStatus === "ready") return "fulfill"
+  return input.orderStatus === "paid" && input.autoRenew && input.productKind === "plan" ? "fulfill" : "reject"
 }

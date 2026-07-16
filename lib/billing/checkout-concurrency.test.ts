@@ -25,4 +25,12 @@ describe("checkout admission concurrency", () => {
     expect(transactionResultHandling).toBeGreaterThan(transaction)
     expect(providerCall).toBeGreaterThan(transactionResultHandling)
   })
+
+  it("reconciles an existing provider resource before recreating a failed checkout", () => {
+    const reconciliation = source.indexOf("checkoutConfigurations.list")
+    const providerCreate = source.indexOf("checkoutConfigurations.create")
+
+    expect(reconciliation).toBeGreaterThanOrEqual(0)
+    expect(providerCreate).toBeGreaterThan(reconciliation)
+  })
 })

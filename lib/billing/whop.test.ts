@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { normalizedPurchaseUrl } from "./checkout-url"
-import { buildWhopCheckoutParams, buildWhopRequestOptions } from "./whop"
+import { buildWhopCheckoutParams, buildWhopRequestOptions, isExpectedWhopCheckout, selectExistingWhopCheckout } from "./whop"
 
 describe("Whop checkout configuration", () => {
   it("sends an explicit provider idempotency header", () => {
@@ -49,6 +49,89 @@ describe("Whop checkout configuration", () => {
         },
       },
     })
+  })
+
+  it("accepts Whop's payment-mode response where top-level currency is null", () => {
+    expect(isExpectedWhopCheckout({
+      company_id: "biz_aicarry",
+      currency: null,
+      mode: "payment",
+      plan: {
+        billing_period: null,
+        currency: "kzt",
+        expiration_days: 30,
+        id: "plan-real-response",
+        initial_price: 9_990,
+        plan_type: "one_time",
+        renewal_price: 0,
+      },
+    }, {
+      amount: 9_990,
+      autoRenew: false,
+      companyId: "biz_aicarry",
+      currency: "KZT",
+      productId: "plan-pro",
+    })).toBe(true)
+  })
+
+  it("creates a 30-day renewal plan without double-charging the first cycle", () => {
+    const params = buildWhopCheckoutParams({
+      amount: 9_990,
+      appBaseUrl: "https://aicarry.online",
+      autoRenew: true,
+      companyId: "biz_aicarry",
+      cryptoEnabled: true,
+      currency: "KZT",
+      orderId: "order-renewal",
+      productId: "plan-pro",
+      userId: "user-renewal",
+    })
+
+    expect(params.metadata).toMatchObject({ aicarry_auto_renew: "true" })
+    expect(params.plan).toMatchObject({
+      billing_period: 30,
+      initial_price: 0,
+      plan_type: "renewal",
+      renewal_price: 9_990,
+    })
+    expect(params.plan.expiration_days).toBeUndefined()
+    expect(params.plan.payment_method_configuration).toEqual({
+      include_platform_defaults: true,
+      enabled: [],
+      disabled: ["crypto"],
+    })
+  })
+
+  it("recovers the provider checkout created by an ambiguous earlier attempt", () => {
+    const wrongOrder = {
+      company_id: "biz_aicarry",
+      metadata: { billing_order_id: "other-order" },
+      mode: "payment",
+      plan: { billing_period: null, currency: "kzt", expiration_days: 30, id: "plan-wrong", initial_price: 9_990, plan_type: "one_time", renewal_price: 0 },
+    }
+    const existing = {
+      company_id: "biz_aicarry",
+      mode: "payment",
+      metadata: {
+        billing_order_id: "order-retry",
+        aicarry_user_id: "user-retry",
+        aicarry_product_id: "plan-pro",
+        aicarry_checkout_mode: "local",
+        aicarry_auto_renew: "false",
+      },
+      plan: { billing_period: null, currency: "kzt", expiration_days: 30, id: "plan-existing", initial_price: 9_990, plan_type: "one_time", renewal_price: 0 },
+    }
+
+    expect(selectExistingWhopCheckout([wrongOrder, existing], {
+      amount: 9_990,
+      autoRenew: false,
+      checkoutMode: "local",
+      companyId: "biz_aicarry",
+      currency: "KZT",
+      orderId: "order-retry",
+      productId: "plan-pro",
+      userId: "user-retry",
+    })).toBe(existing)
   })
 
   it("does not expire token-pack purchases", () => {

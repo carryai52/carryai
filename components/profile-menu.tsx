@@ -1,8 +1,9 @@
 "use client"
 
-import { useState } from "react"
+import { useRef, useState } from "react"
 import Link from "next/link"
-import { ArrowLeft, User, Settings, CreditCard, X, MessageSquare, Check, Loader2, Phone, Shield, LifeBuoy, ChevronRight, FileText, Mail, LogIn, UserPlus } from "lucide-react"
+import Image from "next/image"
+import { ArrowLeft, User, Settings, CreditCard, X, MessageSquare, Check, Loader2, Phone, Shield, LifeBuoy, ChevronRight, FileText, Mail, LogIn, UserPlus, Camera, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useI18n, type Lang, type Theme } from "@/lib/i18n"
 import { LANGUAGE_OPTIONS } from "@/lib/preferences"
@@ -14,9 +15,46 @@ import { canPurchasePlan, PLAN_CATALOG, TOKEN_PACKS, type CatalogProductId } fro
 type ModalType = "settings" | "pricing" | "profile" | null
 
 const SUPPORT_MAILTO = "mailto:support@aicarry.online?subject=AiCarry%20support&body=Hello%20AiCarry%20support%2C%0A%0A"
+const MAX_AVATAR_SOURCE_BYTES = 5 * 1024 * 1024
+const AVATAR_SIZE = 256
+
+async function resizeAvatar(file: File) {
+  if (!["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > MAX_AVATAR_SOURCE_BYTES) {
+    throw new Error("invalid_avatar")
+  }
+
+  const objectUrl = URL.createObjectURL(file)
+  try {
+    const source = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const image = new window.Image()
+      image.onload = () => resolve(image)
+      image.onerror = () => reject(new Error("invalid_avatar"))
+      image.src = objectUrl
+    })
+    if (!source.naturalWidth || !source.naturalHeight || source.naturalWidth > 8192 || source.naturalHeight > 8192) {
+      throw new Error("invalid_avatar")
+    }
+
+    const canvas = document.createElement("canvas")
+    canvas.width = AVATAR_SIZE
+    canvas.height = AVATAR_SIZE
+    const context = canvas.getContext("2d")
+    if (!context) throw new Error("avatar_processing_failed")
+    const sourceSize = Math.min(source.naturalWidth, source.naturalHeight)
+    const sourceX = (source.naturalWidth - sourceSize) / 2
+    const sourceY = (source.naturalHeight - sourceSize) / 2
+    context.fillStyle = "#ffffff"
+    context.fillRect(0, 0, AVATAR_SIZE, AVATAR_SIZE)
+    context.drawImage(source, sourceX, sourceY, sourceSize, sourceSize, 0, 0, AVATAR_SIZE, AVATAR_SIZE)
+    return canvas.toDataURL("image/jpeg", 0.86)
+  } finally {
+    URL.revokeObjectURL(objectUrl)
+  }
+}
 
 export interface ProfileData {
   displayName: string
+  image: string | null
   username: string | null
   phone: string | null
   plan: string
@@ -25,12 +63,14 @@ export interface ProfileData {
   chats: Array<{ id: number; title: string }>
 }
 
-export function ProfileMenu({ profile, countryCode, cryptoEnabled }: { profile: ProfileData; countryCode?: string | null; cryptoEnabled: boolean }) {
+export function ProfileMenu({ profile, countryCode }: { profile: ProfileData; countryCode?: string | null }) {
   const { t, lang, setLang, theme, setTheme } = useI18n()
   const [menuOpen, setMenuOpen] = useState(false)
   const [helpOpen, setHelpOpen] = useState(false)
   const [modal, setModal] = useState<ModalType>(null)
   const [purchase, setPurchase] = useState<PurchaseItem | null>(null)
+  const [profileOverride, setProfileOverride] = useState<Pick<ProfileData, "displayName" | "image"> | null>(null)
+  const currentProfile = { ...profile, ...profileOverride }
 
   const openModal = (type: ModalType) => {
     setModal(type)
@@ -63,7 +103,7 @@ export function ProfileMenu({ profile, countryCode, cryptoEnabled }: { profile: 
               <CreditCard className="w-4 h-4" />
               {t("pricing")}
             </button>
-            {profile.isAdmin && (
+            {currentProfile.isAdmin && (
               <Link href="/admin" className="dropdown-item flex items-center gap-3">
                 <Shield className="w-4 h-4" />
                 {t("adminPanel")}
@@ -83,7 +123,7 @@ export function ProfileMenu({ profile, countryCode, cryptoEnabled }: { profile: 
           className="btn-3d btn-glow h-11 w-11 rounded-full bg-secondary text-secondary-foreground hover:bg-secondary/80 border border-border/50 shadow-xl"
           onClick={() => { setMenuOpen(!menuOpen); if (menuOpen) setHelpOpen(false) }}
         >
-          <User className="w-5 h-5" />
+          <ProfileAvatar image={currentProfile.image} className="h-9 w-9" iconClassName="h-5 w-5" />
         </Button>
       </div>
 
@@ -117,12 +157,12 @@ export function ProfileMenu({ profile, countryCode, cryptoEnabled }: { profile: 
             </div>
 
             {modal === "settings" && <SettingsContent lang={lang} setLang={setLang} theme={theme} setTheme={setTheme} />}
-            {modal === "pricing" && <PricingContent currentPlan={profile.plan} onPurchase={setPurchase} countryCode={countryCode} />}
-            {modal === "profile" && <ProfileContent profile={profile} />}
+            {modal === "pricing" && <PricingContent currentPlan={currentProfile.plan} onPurchase={setPurchase} countryCode={countryCode} />}
+            {modal === "profile" && <ProfileContent profile={currentProfile} onSaved={setProfileOverride} />}
           </div>
         </div>
       )}
-      {purchase && <PaymentDialog cryptoEnabled={cryptoEnabled} item={purchase} onClose={() => setPurchase(null)} />}
+      {purchase && <PaymentDialog item={purchase} onClose={() => setPurchase(null)} />}
     </>
   )
 }
@@ -130,11 +170,11 @@ export function ProfileMenu({ profile, countryCode, cryptoEnabled }: { profile: 
 function HelpPanel() {
   const { t } = useI18n()
   return (
-    <div className="absolute bottom-[calc(100%+8px)] left-0 w-[250px] rounded-xl border border-border bg-popover p-2 text-popover-foreground shadow-2xl animate-in fade-in slide-in-from-left-1 sm:bottom-0 sm:left-[calc(100%+8px)]">
+    <div className="pointer-events-auto absolute bottom-[calc(100%+8px)] left-0 z-50 w-[250px] rounded-xl border border-border bg-popover p-2 text-popover-foreground shadow-2xl animate-in fade-in slide-in-from-left-1 sm:bottom-0 sm:left-[calc(100%+8px)]">
       <Link href="/privacy" target="_blank" className="dropdown-item flex items-center gap-3"><FileText className="h-4 w-4" />{t("privacyPolicy")}</Link>
       <Link href="/terms" target="_blank" className="dropdown-item flex items-center gap-3"><FileText className="h-4 w-4" />{t("termsOfService")}</Link>
       <Link href="/refund" target="_blank" className="dropdown-item flex items-center gap-3"><FileText className="h-4 w-4" />{t("refundPolicy")}</Link>
-      <a href={SUPPORT_MAILTO} className="dropdown-item flex items-center gap-3"><Mail className="h-4 w-4" /><span className="min-w-0"><span className="block">{t("support")}</span><span className="block truncate text-[11px] text-muted-foreground">support@aicarry.online</span></span></a>
+      <a href={SUPPORT_MAILTO} target="_self" aria-label={t("support")} className="dropdown-item flex items-center gap-3"><Mail className="h-4 w-4" /><span className="min-w-0"><span className="block">{t("support")}</span><span className="block truncate text-[11px] text-muted-foreground">support@aicarry.online</span></span></a>
     </div>
   )
 }
@@ -226,10 +266,9 @@ function PricingContent({
     name: t(plan.nameKey),
     desc: t(plan.pricingDescriptionKey),
     displayPrice: formatCatalogPrice(`plan-${plan.id}`, currency, lang),
-    usdPrice: formatCatalogPrice(`plan-${plan.id}`, "USD", lang),
   }))
 
-  const packs = TOKEN_PACKS.map((pack) => ({ ...pack, amount: t(pack.amountKey), displayPrice: formatCatalogPrice(pack.id, currency, lang), usdPrice: formatCatalogPrice(pack.id, "USD", lang) }))
+  const packs = TOKEN_PACKS.map((pack) => ({ ...pack, amount: t(pack.amountKey), displayPrice: formatCatalogPrice(pack.id, currency, lang) }))
 
   return (
     <div className="space-y-8">
@@ -249,7 +288,7 @@ function PricingContent({
             <Button
               className="btn-3d w-full bg-primary text-primary-foreground hover:bg-primary/90"
               disabled={!canPurchasePlan(plan, currentPlan)}
-              onClick={() => onPurchase({ id: plan.productId, name: plan.name, price: plan.displayPrice, currency, usdPrice: plan.usdPrice, kind: "plan" })}
+              onClick={() => onPurchase({ id: plan.productId, name: plan.name, price: plan.displayPrice, kind: "plan" })}
             >
               {plan.id === currentPlan ? t("currentPlan") : plan.purchasable ? t("choosePlan") : plan.name}
             </Button>
@@ -271,7 +310,7 @@ function PricingContent({
                 <Button
                   size="sm"
                   className="btn-3d bg-primary text-primary-foreground hover:bg-primary/90"
-                  onClick={() => onPurchase({ id: pack.id, name: pack.amount, price: pack.displayPrice, currency, usdPrice: pack.usdPrice, kind: "tokens" })}
+                  onClick={() => onPurchase({ id: pack.id, name: pack.amount, price: pack.displayPrice, kind: "tokens" })}
                 >
                   {t("buy")}
                 </Button>
@@ -284,11 +323,68 @@ function PricingContent({
   )
 }
 
-function ProfileContent({ profile }: { profile: ProfileData }) {
+function ProfileAvatar({ image, className, iconClassName }: { image: string | null; className: string; iconClassName: string }) {
+  return (
+    <span className={`relative flex shrink-0 items-center justify-center overflow-hidden rounded-full border border-border bg-gradient-to-br from-secondary to-accent ${className}`}>
+      {image ? <Image src={image} alt="" fill sizes="56px" unoptimized className="object-cover" /> : <User className={`text-secondary-foreground ${iconClassName}`} />}
+    </span>
+  )
+}
+
+function ProfileContent({ profile, onSaved }: { profile: ProfileData; onSaved: (profile: Pick<ProfileData, "displayName" | "image">) => void }) {
   const { t } = useI18n()
+  const fileInputRef = useRef<HTMLInputElement>(null)
   const [openedChat, setOpenedChat] = useState<{ id: number; title: string } | null>(null)
   const [chatMessages, setChatMessages] = useState<Array<{ id: number; role: string; content: string }>>([])
   const [chatLoading, setChatLoading] = useState(false)
+  const [displayName, setDisplayName] = useState(profile.displayName)
+  const [image, setImage] = useState(profile.image)
+  const [profileSaving, setProfileSaving] = useState(false)
+  const [profileStatus, setProfileStatus] = useState<"saved" | "error" | null>(null)
+
+  const selectAvatar = async (file: File | undefined) => {
+    if (!file) return
+    setProfileStatus(null)
+    try {
+      setImage(await resizeAvatar(file))
+    } catch {
+      setProfileStatus("error")
+    } finally {
+      if (fileInputRef.current) fileInputRef.current.value = ""
+    }
+  }
+
+  const saveProfile = async () => {
+    if (profileSaving) return
+    const normalizedName = displayName.trim().replace(/\s+/gu, " ")
+    const update: { displayName?: string; image?: string | null } = {}
+    if (normalizedName !== profile.displayName) update.displayName = normalizedName
+    if (image !== profile.image) update.image = image
+    if (Object.keys(update).length === 0) {
+      setProfileStatus("saved")
+      return
+    }
+
+    setProfileSaving(true)
+    setProfileStatus(null)
+    try {
+      const response = await fetch("/api/profile", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(update),
+      })
+      if (!response.ok) throw new Error("profile_update_failed")
+      const payload = (await response.json()) as { profile: Pick<ProfileData, "displayName" | "image"> }
+      setDisplayName(payload.profile.displayName)
+      setImage(payload.profile.image)
+      onSaved(payload.profile)
+      setProfileStatus("saved")
+    } catch {
+      setProfileStatus("error")
+    } finally {
+      setProfileSaving(false)
+    }
+  }
 
   const openChat = async (selected: { id: number; title: string }) => {
     setOpenedChat(selected)
@@ -343,13 +439,25 @@ function ProfileContent({ profile }: { profile: ProfileData }) {
 
   return (
     <div className="space-y-6">
-      {/* User info */}
-      <div className="flex items-center gap-4">
-        <div className="h-14 w-14 rounded-full bg-gradient-to-br from-secondary to-accent border border-border flex items-center justify-center shrink-0">
-          <User className="w-7 h-7 text-secondary-foreground" />
+      {/* User info and profile editing */}
+      <div className="rounded-xl border border-border bg-secondary/45 p-4">
+        <div className="flex items-center gap-4">
+          <ProfileAvatar image={image} className="h-14 w-14" iconClassName="h-7 w-7" />
+          <div className="min-w-0 flex-1">
+            <label htmlFor="profile-nickname" className="mb-1 block text-xs font-medium text-muted-foreground">{t("profileNickname")}</label>
+            <input id="profile-nickname" value={displayName} maxLength={40} onChange={(event) => { setDisplayName(event.target.value); setProfileStatus(null) }} className="h-10 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground outline-none transition focus:ring-2 focus:ring-ring" />
+          </div>
         </div>
-        <div className="min-w-0">
-          <p className="text-base font-semibold text-card-foreground truncate">{profile.displayName}</p>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <input ref={fileInputRef} type="file" accept="image/jpeg,image/png,image/webp" className="sr-only" onChange={(event) => void selectAvatar(event.target.files?.[0])} />
+          <Button type="button" size="sm" variant="outline" onClick={() => fileInputRef.current?.click()}><Camera className="h-4 w-4" />{t("profileChangeAvatar")}</Button>
+          {image && <Button type="button" size="sm" variant="ghost" onClick={() => { setImage(null); setProfileStatus(null) }}><Trash2 className="h-4 w-4" />{t("profileRemoveAvatar")}</Button>}
+        </div>
+        <p className="mt-2 text-[11px] leading-4 text-muted-foreground">{t("profileAvatarHint")}</p>
+        <Button type="button" className="mt-3 w-full" disabled={profileSaving || Array.from(displayName.trim()).length < 2} onClick={saveProfile}>{profileSaving && <Loader2 className="h-4 w-4 animate-spin" />}{t("profileSave")}</Button>
+        {profileStatus === "saved" && <p role="status" className="mt-2 text-xs text-foreground">{t("profileSaved")}</p>}
+        {profileStatus === "error" && <p role="alert" className="mt-2 text-xs text-destructive">{t("profileUpdateError")}</p>}
+        <div className="mt-4 min-w-0 border-t border-border pt-3">
           <p className="text-sm text-primary">{profile.username ? `@${profile.username}` : profile.phone}</p>
           {profile.username && profile.phone && (
             <p className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">

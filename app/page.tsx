@@ -8,11 +8,11 @@ import { ChatArea } from "@/components/chat-area"
 import { GuestMenu, ProfileMenu } from "@/components/profile-menu"
 import { WelcomeModal } from "@/components/welcome-modal"
 import { reconcileExpiredPlan } from "@/lib/billing/entitlements"
+import { hasCurrentLegalConsent } from "@/lib/legal-consent"
 
 export default async function Home() {
   const requestHeaders = await headers()
   const countryCode = requestHeaders.get("x-vercel-ip-country")
-  const cryptoEnabled = process.env.WHOP_CRYPTO_ENABLED === "true"
   const session = await auth.api.getSession({ headers: requestHeaders })
 
   if (!session?.user) {
@@ -21,9 +21,10 @@ export default async function Home() {
 
   await reconcileExpiredPlan(session.user.id)
   await reclaimStaleAnalysisReservations(session.user.id)
-  const [account] = await db.select({ name: user.name, phone: user.phoneNumber, username: user.telegramUsername, firstName: user.telegramFirstName, lastName: user.telegramLastName, plan: user.plan, tokens: user.tokens, isAdmin: user.isAdmin }).from(user).where(eq(user.id, session.user.id))
+  const [account] = await db.select({ name: user.name, image: user.image, phone: user.phoneNumber, username: user.telegramUsername, firstName: user.telegramFirstName, lastName: user.telegramLastName, plan: user.plan, tokens: user.tokens, isAdmin: user.isAdmin, termsAcceptedAt: user.termsAcceptedAt, termsAcceptedVersion: user.termsAcceptedVersion }).from(user).where(eq(user.id, session.user.id))
   const recentChats = await db.select({ id: chat.id, title: chat.title }).from(chat).where(eq(chat.userId, session.user.id)).orderBy(desc(chat.updatedAt)).limit(10)
-  const displayName = [account?.firstName, account?.lastName].filter(Boolean).join(" ") || account?.name || session.user.name || "AiCarry"
+  const displayName = account?.name || [account?.firstName, account?.lastName].filter(Boolean).join(" ") || session.user.name || "AiCarry"
+  const requiresConsent = !hasCurrentLegalConsent(account?.termsAcceptedAt, account?.termsAcceptedVersion)
 
-  return <div className="flex h-dvh w-full overflow-hidden bg-background"><ChatArea initialTokens={account?.tokens ?? 0} /><ProfileMenu countryCode={countryCode} cryptoEnabled={cryptoEnabled} profile={{ displayName, username: account?.username ?? null, phone: account?.phone ?? null, plan: account?.plan ?? "free", tokens: account?.tokens ?? 0, isAdmin: account?.isAdmin ?? false, chats: recentChats }} /><WelcomeModal authenticated countryCode={countryCode} /></div>
+  return <div className="flex h-dvh w-full overflow-hidden bg-background"><ChatArea initialTokens={account?.tokens ?? 0} /><ProfileMenu countryCode={countryCode} profile={{ displayName, image: account?.image ?? null, username: account?.username ?? null, phone: account?.phone ?? null, plan: account?.plan ?? "free", tokens: account?.tokens ?? 0, isAdmin: account?.isAdmin ?? false, chats: recentChats }} />{requiresConsent && <WelcomeModal authenticated countryCode={countryCode} />}</div>
 }

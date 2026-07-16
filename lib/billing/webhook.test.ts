@@ -40,6 +40,7 @@ describe("payment.succeeded contract", () => {
             aicarry_user_id: "user-456",
             aicarry_product_id: "plan-pro",
             aicarry_checkout_mode: "local",
+            aicarry_auto_renew: false,
           },
           plan: { id: "plan_whop_1" },
           product: { id: "prod_Vwg4bhar7Mwjl" },
@@ -47,6 +48,7 @@ describe("payment.succeeded contract", () => {
       }),
     ).toEqual({
       amount: 19,
+      autoRenew: false,
       checkoutConfigurationId: "ch_1",
       checkoutMode: "local",
       currency: "EUR",
@@ -59,6 +61,32 @@ describe("payment.succeeded contract", () => {
       whopPlanId: "plan_whop_1",
       whopProductId: "prod_Vwg4bhar7Mwjl",
     })
+  })
+
+  it("marks renewal payments using immutable checkout metadata", () => {
+    expect(
+      parsePaymentSucceeded({
+        id: "evt_renewal",
+        type: "payment.succeeded",
+        data: {
+          id: "pay_renewal",
+          status: "paid",
+          total: 9_990,
+          currency: "kzt",
+          payment_method_type: "card",
+          checkout_configuration_id: "ch_renewal",
+          metadata: {
+            billing_order_id: "order-renewal",
+            aicarry_user_id: "user-renewal",
+            aicarry_product_id: "plan-pro",
+            aicarry_checkout_mode: "local",
+            aicarry_auto_renew: "true",
+          },
+          plan: { id: "plan_renewal" },
+          product: { id: "prod_Vwg4bhar7Mwjl" },
+        },
+      }).autoRenew,
+    ).toBe(true)
   })
 
   it("rejects malformed or non-paid events before fulfillment", () => {

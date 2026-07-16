@@ -11,6 +11,7 @@ export function verifyWhopWebhook(body: string, headers: Record<string, string>,
 
 export interface PaymentSucceededCoordinates {
   amount: number
+  autoRenew: boolean
   checkoutConfigurationId: string
   checkoutMode: CheckoutMode
   currency: Currency
@@ -64,6 +65,8 @@ export function parsePaymentSucceeded(event: unknown): PaymentSucceededCoordinat
   const userId = paymentMetadata[WHOP_METADATA_KEYS.userId]
   const productId = paymentMetadata[WHOP_METADATA_KEYS.productId]
   const checkoutMode = paymentMetadata[WHOP_METADATA_KEYS.checkoutMode]
+  const autoRenewMetadata = paymentMetadata[WHOP_METADATA_KEYS.autoRenew]
+  const autoRenew = autoRenewMetadata === true || autoRenewMetadata === "true"
   const currency = typeof payment.currency === "string" ? payment.currency.toUpperCase() : null
   // `subtotal` excludes taxes. We create tax-inclusive plans, so Whop's
   // creator-facing `total` is the field that must match our configured price.
@@ -88,6 +91,7 @@ export function parsePaymentSucceeded(event: unknown): PaymentSucceededCoordinat
 
   return {
     amount,
+    autoRenew,
     checkoutConfigurationId: payment.checkout_configuration_id,
     checkoutMode,
     currency: currency as Currency,

@@ -5,6 +5,7 @@ import { db } from "@/lib/db"
 import { phoneVerification, user } from "@/lib/db/schema"
 import { normalizePhone } from "@/lib/telegram"
 import { telegramProfileName } from "@/lib/telegram-profile"
+import { shouldSyncTelegramName } from "@/lib/profile-settings"
 
 /** Promote a Telegram chat binding only after Better Auth verified the OTP. */
 export async function POST() {
@@ -46,6 +47,11 @@ export async function POST() {
   const profileName = telegramProfileName(telegramProfile)
 
   await db.transaction(async (tx) => {
+    const [currentProfile] = await tx
+      .select({ profileCustomizedAt: user.profileCustomizedAt })
+      .from(user)
+      .where(eq(user.id, session.user.id))
+      .limit(1)
     await tx
       .update(phoneVerification)
       .set({ verified: true })
@@ -55,7 +61,7 @@ export async function POST() {
       .set({
         telegramChatId: verification.telegramChatId,
         ...telegramProfile,
-        ...(profileName ? { name: profileName } : {}),
+        ...(profileName && shouldSyncTelegramName(currentProfile?.profileCustomizedAt) ? { name: profileName } : {}),
       })
       .where(eq(user.id, session.user.id))
   })

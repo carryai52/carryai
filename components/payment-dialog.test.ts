@@ -22,11 +22,12 @@ function loadHelper<T>(name: string): T {
 }
 
 type CheckoutMode = "local" | "crypto"
-type CheckoutRequest = Readonly<{ productId: string; requestId: string; checkoutMode: CheckoutMode }>
+type CheckoutRequest = Readonly<{ productId: string; requestId: string; checkoutMode: CheckoutMode; autoRenew: boolean }>
 const getOrCreateCheckoutRequest = loadHelper<(
   current: CheckoutRequest | null,
   productId: string,
   checkoutMode: CheckoutMode,
+  autoRenew: boolean,
   createRequestId: () => string,
 ) => CheckoutRequest>("getOrCreateCheckoutRequest")
 const isTrustedWhopPurchaseUrl = loadHelper<(value: unknown) => boolean>("isTrustedWhopPurchaseUrl")
@@ -38,25 +39,32 @@ describe("Whop checkout handoff", () => {
       .mockReturnValueOnce("request-plan-pro-crypto")
       .mockReturnValueOnce("request-tokens-10-local")
 
-    const local = getOrCreateCheckoutRequest(null, "plan-pro", "local", createRequestId)
-    const localRetry = getOrCreateCheckoutRequest(local, "plan-pro", "local", createRequestId)
-    const crypto = getOrCreateCheckoutRequest(localRetry, "plan-pro", "crypto", createRequestId)
-    const cryptoRetry = getOrCreateCheckoutRequest(crypto, "plan-pro", "crypto", createRequestId)
-    const nextProduct = getOrCreateCheckoutRequest(localRetry, "tokens-10", "local", createRequestId)
+    const local = getOrCreateCheckoutRequest(null, "plan-pro", "local", true, createRequestId)
+    const localRetry = getOrCreateCheckoutRequest(local, "plan-pro", "local", true, createRequestId)
+    const oneTime = getOrCreateCheckoutRequest(localRetry, "plan-pro", "local", false, createRequestId)
+    const oneTimeRetry = getOrCreateCheckoutRequest(oneTime, "plan-pro", "local", false, createRequestId)
+    const nextProduct = getOrCreateCheckoutRequest(localRetry, "tokens-10", "local", false, createRequestId)
 
     expect(localRetry).toBe(local)
-    expect(cryptoRetry).toBe(crypto)
-    expect(crypto).toEqual({ productId: "plan-pro", requestId: "request-plan-pro-crypto", checkoutMode: "crypto" })
-    expect(nextProduct).toEqual({ productId: "tokens-10", requestId: "request-tokens-10-local", checkoutMode: "local" })
+    expect(oneTimeRetry).toBe(oneTime)
+    expect(oneTime).toEqual({ productId: "plan-pro", requestId: "request-plan-pro-crypto", checkoutMode: "local", autoRenew: false })
+    expect(nextProduct).toEqual({ productId: "tokens-10", requestId: "request-tokens-10-local", checkoutMode: "local", autoRenew: false })
     expect(createRequestId).toHaveBeenCalledTimes(3)
   })
 
-  it("renders local and crypto checkout paths with currency-specific pricing", () => {
-    expect(source).toContain('const usesUsd = item.currency === "USD"')
+  it("renders one checkout button and an opt-in renewal control only for plans", () => {
     expect(source).toContain('startCheckout("local")')
-    expect(source).toContain('startCheckout("crypto")')
+    expect(source).not.toContain('startCheckout("crypto")')
+    expect(source).toContain('item.kind === "plan"')
+    expect(source).toContain('checked={autoRenew}')
     expect(source).toContain("item.price")
-    expect(source).toContain("item.usdPrice")
+  })
+
+  it("does not render the removed Whop, currency, or payment-method copy", () => {
+    expect(source).not.toContain('t("paymentCheckout")')
+    expect(source).not.toContain('t("paymentSecure")')
+    expect(source).not.toContain('t("paymentReadyLocal")')
+    expect(source).not.toContain('t("paymentContinueCrypto")')
   })
 
   it.each([

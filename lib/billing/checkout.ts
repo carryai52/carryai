@@ -1,10 +1,10 @@
 import { and, count, desc, eq, inArray, lt } from "drizzle-orm"
 import { db } from "@/lib/db"
 import { billingOrder, user } from "@/lib/db/schema"
-import { shouldBlockPlanDowngrade } from "./entitlement-policy"
+import { shouldBlockPlanReplacement } from "./entitlement-policy"
 import { getChargeAmount, parseAcceptLanguage, resolveCurrency } from "./pricing"
 import { BILLING_PRODUCTS, type CheckoutMode, type PaidProductId } from "./products"
-import { buildWhopCheckoutParams, buildWhopRequestOptions, getWhopClient } from "./whop"
+import { buildWhopCheckoutParams, buildWhopRequestOptions, getWhopClient, selectExistingWhopCheckout } from "./whop"
 import { normalizedPurchaseUrl } from "./checkout-url"
 
 const CHECKOUT_STALE_AFTER_MS = 5 * 60 * 1000
@@ -22,6 +22,7 @@ export class BillingCheckoutError extends Error {
 
 export interface CheckoutResult {
   amount: number
+  autoRenew: boolean
   checkoutMode: CheckoutMode
   currency: string
   orderId: string
@@ -34,6 +35,7 @@ interface CreateCheckoutInput {
   appBaseUrl: string
   countryCode: string | null
   acceptLanguage: string | null
+  autoRenew: boolean
   checkoutMode: CheckoutMode
   productId: PaidProductId
   requestId: string
@@ -44,6 +46,7 @@ function storedCheckoutResult(order: typeof billingOrder.$inferSelect): Checkout
   if (!order.purchaseUrl) throw new BillingCheckoutError("checkout_unavailable", 503)
   return {
     amount: order.amount,
+    autoRenew: order.autoRenew,
     checkoutMode: order.checkoutMode as CheckoutMode,
     currency: order.currency,
     orderId: order.id,
@@ -75,6 +78,13 @@ async function claimExistingOrder(order: typeof billingOrder.$inferSelect): Prom
 
 export async function createCheckout(input: CreateCheckoutInput): Promise<CheckoutResult> {
   const cryptoEnabled = process.env.WHOP_CRYPTO_ENABLED === "true"
+  const requestedProduct = BILLING_PRODUCTS[input.productId]
+  if (input.autoRenew && requestedProduct.kind !== "plan") {
+    throw new BillingCheckoutError("auto_renew_not_available", 400)
+  }
+  if (input.autoRenew && input.checkoutMode === "crypto") {
+    throw new BillingCheckoutError("auto_renew_crypto_not_available", 400)
+  }
   if (input.checkoutMode === "crypto" && !cryptoEnabled) {
     throw new BillingCheckoutError("crypto_checkout_unavailable", 503)
   }
@@ -90,14 +100,20 @@ export async function createCheckout(input: CreateCheckoutInput): Promise<Checko
     .limit(1)
 
   let order: typeof billingOrder.$inferSelect
+  let reconcileProviderCheckout = false
   if (existingRequest) {
-    if (existingRequest.productId !== input.productId || existingRequest.checkoutMode !== input.checkoutMode) {
+    if (
+      existingRequest.productId !== input.productId ||
+      existingRequest.checkoutMode !== input.checkoutMode ||
+      existingRequest.autoRenew !== input.autoRenew
+    ) {
       throw new BillingCheckoutError("request_id_reused", 409)
     }
     if (existingRequest.status === "ready" || existingRequest.status === "paid") {
       return storedCheckoutResult(existingRequest)
     }
     order = await claimExistingOrder(existingRequest)
+    reconcileProviderCheckout = true
   } else {
     // Serialize checkout reservations per buyer. The user-row lock makes the
     // active-count check and insert one atomic admission decision even when
@@ -123,8 +139,8 @@ export async function createCheckout(input: CreateCheckoutInput): Promise<Checko
 
       const reservationNow = new Date()
       const product = BILLING_PRODUCTS[input.productId]
-      if (product.kind === "plan" && shouldBlockPlanDowngrade(buyer.plan, buyer.planExpiresAt, product.plan, reservationNow)) {
-        throw new BillingCheckoutError("plan_downgrade_not_allowed", 409)
+      if (product.kind === "plan" && shouldBlockPlanReplacement(buyer.plan, buyer.planExpiresAt, reservationNow)) {
+        throw new BillingCheckoutError("active_plan_replacement_not_supported", 409)
       }
 
       // Reuse an unpaid single-use URL for the same purchase instead of
@@ -137,6 +153,7 @@ export async function createCheckout(input: CreateCheckoutInput): Promise<Checko
             eq(billingOrder.userId, input.userId),
             eq(billingOrder.productId, input.productId),
             eq(billingOrder.checkoutMode, input.checkoutMode),
+            eq(billingOrder.autoRenew, input.autoRenew),
             eq(billingOrder.currency, currency),
             eq(billingOrder.amount, amount),
             eq(billingOrder.status, "ready"),
@@ -145,6 +162,23 @@ export async function createCheckout(input: CreateCheckoutInput): Promise<Checko
         .orderBy(desc(billingOrder.createdAt))
         .limit(1)
       if (reusable) return { kind: "reusable" as const, order: reusable }
+
+      if (product.kind === "plan") {
+        const [activePlanCheckout] = await tx
+          .select({ id: billingOrder.id })
+          .from(billingOrder)
+          .where(
+            and(
+              eq(billingOrder.userId, input.userId),
+              inArray(billingOrder.productId, ["plan-pro", "plan-high"]),
+              inArray(billingOrder.status, ["creating", "ready"]),
+            ),
+          )
+          .limit(1)
+        if (activePlanCheckout) {
+          throw new BillingCheckoutError("plan_checkout_already_active", 409)
+        }
+      }
 
       const [{ activeCount }] = await tx
         .select({ activeCount: count() })
@@ -167,6 +201,7 @@ export async function createCheckout(input: CreateCheckoutInput): Promise<Checko
           requestId: input.requestId,
           productId: input.productId,
           checkoutMode: input.checkoutMode,
+          autoRenew: input.autoRenew,
           currency,
           amount,
           status: "creating",
@@ -191,13 +226,18 @@ export async function createCheckout(input: CreateCheckoutInput): Promise<Checko
 
     if (reservation.kind === "existing") {
       const concurrent = reservation.order
-      if (concurrent.productId !== input.productId || concurrent.checkoutMode !== input.checkoutMode) {
+      if (
+        concurrent.productId !== input.productId ||
+        concurrent.checkoutMode !== input.checkoutMode ||
+        concurrent.autoRenew !== input.autoRenew
+      ) {
         throw new BillingCheckoutError("request_id_reused", 409)
       }
       if (concurrent.status === "ready" || concurrent.status === "paid") {
         return storedCheckoutResult(concurrent)
       }
       order = await claimExistingOrder(concurrent)
+      reconcileProviderCheckout = true
     } else {
       order = reservation.order
     }
@@ -214,10 +254,32 @@ export async function createCheckout(input: CreateCheckoutInput): Promise<Checko
 
   try {
     const whop = getWhopClient()
-    const checkout = await whop.checkoutConfigurations.create(
+    const expectedCheckout = {
+      amount: order.amount,
+      autoRenew: order.autoRenew,
+      checkoutMode: order.checkoutMode as CheckoutMode,
+      companyId,
+      currency: order.currency as typeof currency,
+      orderId: order.id,
+      productId: order.productId as PaidProductId,
+      userId: order.userId,
+    }
+    const recoveredCheckout = reconcileProviderCheckout
+      ? selectExistingWhopCheckout(
+          (await whop.checkoutConfigurations.list({
+            company_id: companyId,
+            created_after: new Date(order.createdAt.getTime() - 60_000).toISOString(),
+            direction: "desc",
+            first: 50,
+          })).data,
+          expectedCheckout,
+        )
+      : null
+    const checkout = recoveredCheckout ?? await whop.checkoutConfigurations.create(
       buildWhopCheckoutParams({
         amount: order.amount,
         appBaseUrl: input.appBaseUrl,
+        autoRenew: order.autoRenew,
         companyId,
         checkoutMode: order.checkoutMode as CheckoutMode,
         cryptoEnabled,
@@ -229,15 +291,8 @@ export async function createCheckout(input: CreateCheckoutInput): Promise<Checko
       buildWhopRequestOptions(order.id),
     )
 
-    if (
-      !checkout.plan ||
-      checkout.company_id !== companyId ||
-      checkout.currency !== order.currency.toLowerCase() ||
-      checkout.plan.currency !== order.currency.toLowerCase() ||
-      checkout.plan.plan_type !== "one_time" ||
-      checkout.plan.initial_price !== order.amount ||
-      checkout.plan.expiration_days !== (order.productId.startsWith("plan-") ? 30 : null)
-    ) {
+    const checkoutPlan = checkout.plan
+    if (!checkoutPlan || !selectExistingWhopCheckout([checkout], expectedCheckout)) {
       throw new Error("Whop returned a checkout that does not match the local order")
     }
 
@@ -247,7 +302,7 @@ export async function createCheckout(input: CreateCheckoutInput): Promise<Checko
       .set({
         status: "ready",
         whopCheckoutConfigurationId: checkout.id,
-        whopPlanId: checkout.plan.id,
+        whopPlanId: checkoutPlan.id,
         purchaseUrl,
         lastError: null,
         updatedAt: new Date(),

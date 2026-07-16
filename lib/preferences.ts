@@ -23,9 +23,9 @@ export function detectPreferredLang(languages: readonly string[], saved?: string
   return SUPPORTED_LANGS.includes(primary as Lang) ? (primary as Lang) : "en"
 }
 
-export function detectPreferredTheme(saved: string | null | undefined, prefersDark: boolean): Theme {
+export function detectPreferredTheme(saved: string | null | undefined): Theme {
   if (saved === "dark" || saved === "light") return saved
-  return prefersDark ? "dark" : "light"
+  return "light"
 }
 
-export const preferenceBootstrapScript = `(function(){try{var s=${JSON.stringify(SUPPORTED_LANGS)},r=${JSON.stringify(RUSSIAN_UI_LOCALES)},l=localStorage.getItem(${JSON.stringify(LANG_STORAGE_KEY)});if(!s.includes(l)){var p=(navigator.languages&&navigator.languages[0]||navigator.language||'en').toLowerCase().split('-')[0];l=r.includes(p)?'ru':s.includes(p)?p:'en'}var t=localStorage.getItem(${JSON.stringify(THEME_STORAGE_KEY)});if(t!=='dark'&&t!=='light')t=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';document.documentElement.lang=l;document.documentElement.classList.add(t);document.documentElement.style.colorScheme=t}catch(e){document.documentElement.classList.add('dark')}})()`
+export const preferenceBootstrapScript = `(function(){try{var s=${JSON.stringify(SUPPORTED_LANGS)},r=${JSON.stringify(RUSSIAN_UI_LOCALES)},l=localStorage.getItem(${JSON.stringify(LANG_STORAGE_KEY)});if(!s.includes(l)){var p=(navigator.languages&&navigator.languages[0]||navigator.language||'en').toLowerCase().split('-')[0];l=r.includes(p)?'ru':s.includes(p)?p:'en'}var t=localStorage.getItem(${JSON.stringify(THEME_STORAGE_KEY)});if(t!=='dark'&&t!=='light')t='light';document.documentElement.lang=l;document.documentElement.classList.add(t);document.documentElement.style.colorScheme=t}catch(e){document.documentElement.classList.add('light');document.documentElement.style.colorScheme='light'}})()`

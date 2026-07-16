@@ -7,6 +7,7 @@ export const WHOP_METADATA_KEYS = {
   userId: "aicarry_user_id",
   productId: "aicarry_product_id",
   checkoutMode: "aicarry_checkout_mode",
+  autoRenew: "aicarry_auto_renew",
 } as const
 
 export function buildWhopRequestOptions(orderId: string): Whop.RequestOptions {
@@ -21,6 +22,7 @@ export function buildWhopRequestOptions(orderId: string): Whop.RequestOptions {
 interface BuildWhopCheckoutParamsInput {
   amount: number
   appBaseUrl: string
+  autoRenew?: boolean
   companyId: string
   checkoutMode?: CheckoutMode
   cryptoEnabled?: boolean
@@ -33,6 +35,7 @@ interface BuildWhopCheckoutParamsInput {
 export function buildWhopCheckoutParams({
   amount,
   appBaseUrl,
+  autoRenew = false,
   companyId,
   checkoutMode = "local",
   cryptoEnabled = false,
@@ -45,8 +48,11 @@ export function buildWhopCheckoutParams({
 } {
   if (checkoutMode === "crypto" && !cryptoEnabled) throw new Error("Whop crypto checkout is not enabled")
   const product = BILLING_PRODUCTS[productId]
+  if (autoRenew && product.kind !== "plan") throw new Error("Only plan purchases can renew")
+  if (autoRenew && checkoutMode === "crypto") throw new Error("Whop crypto checkout does not support renewals")
   const whopCurrency = currency.toLowerCase() as Whop.Currency
   const baseUrl = appBaseUrl.replace(/\/$/, "")
+  const cryptoAllowed = !autoRenew && cryptoEnabled && (checkoutMode === "crypto" || whopCurrency === "usd")
 
   return {
     mode: "payment",
@@ -59,13 +65,14 @@ export function buildWhopCheckoutParams({
       [WHOP_METADATA_KEYS.userId]: userId,
       [WHOP_METADATA_KEYS.productId]: productId,
       [WHOP_METADATA_KEYS.checkoutMode]: checkoutMode,
+      [WHOP_METADATA_KEYS.autoRenew]: autoRenew ? "true" : "false",
     },
     plan: {
       company_id: companyId,
       currency: whopCurrency,
       adaptive_pricing_enabled: false,
-      initial_price: amount,
-      plan_type: "one_time",
+      initial_price: autoRenew ? 0 : amount,
+      plan_type: autoRenew ? "renewal" : "one_time",
       release_method: "buy_now",
       override_tax_type: "inclusive",
       title: product.title,
@@ -75,15 +82,107 @@ export function buildWhopCheckoutParams({
       // each generated purchase URL single-use at Whop's own payment boundary.
       force_create_new_plan: true,
       stock: 1,
-      ...(product.accessDays ? { expiration_days: product.accessDays } : {}),
+      ...(autoRenew
+        ? { billing_period: product.accessDays, renewal_price: amount }
+        : product.accessDays
+          ? { expiration_days: product.accessDays }
+          : {}),
       payment_method_configuration: {
         include_platform_defaults: checkoutMode === "local",
-        enabled: cryptoEnabled && (checkoutMode === "crypto" || whopCurrency === "usd") ? ["crypto"] : [],
-        disabled: [],
+        enabled: cryptoAllowed ? ["crypto"] : [],
+        // Whop documents crypto as one-time only. Explicitly suppress it on
+        // renewal plans even when the company enables it globally.
+        disabled: autoRenew ? ["crypto"] : [],
       },
       product_id: product.whopProductId,
     },
   }
+}
+
+interface ExpectedWhopCheckoutInput {
+  amount: number
+  autoRenew: boolean
+  companyId: string
+  currency: Currency
+  productId: PaidProductId
+}
+
+interface ExistingWhopCheckoutInput extends ExpectedWhopCheckoutInput {
+  checkoutMode: CheckoutMode
+  orderId: string
+  userId: string
+}
+
+/**
+ * Verify the provider-created pricing terms before exposing its purchase URL.
+ * In payment mode Whop documents and returns the checkout-level `currency` as
+ * null; the nested plan currency is the authoritative charge currency.
+ */
+export function isExpectedWhopCheckout(checkout: unknown, expected: ExpectedWhopCheckoutInput): boolean {
+  if (!checkout || typeof checkout !== "object") return false
+  const record = checkout as Record<string, unknown>
+  const plan = record.plan
+  if (!plan || typeof plan !== "object") return false
+  const providerPlan = plan as Record<string, unknown>
+  const product = BILLING_PRODUCTS[expected.productId]
+  const currency = expected.currency.toLowerCase()
+
+  if (
+    record.company_id !== expected.companyId ||
+    record.mode !== "payment" ||
+    typeof providerPlan.id !== "string" ||
+    providerPlan.id.length === 0 ||
+    providerPlan.currency !== currency
+  ) {
+    return false
+  }
+
+  if (expected.autoRenew) {
+    return (
+      product.kind === "plan" &&
+      providerPlan.plan_type === "renewal" &&
+      providerPlan.initial_price === 0 &&
+      providerPlan.renewal_price === expected.amount &&
+      providerPlan.billing_period === product.accessDays &&
+      providerPlan.expiration_days === null
+    )
+  }
+
+  return (
+    providerPlan.plan_type === "one_time" &&
+    providerPlan.initial_price === expected.amount &&
+    providerPlan.renewal_price === 0 &&
+    providerPlan.billing_period === null &&
+    providerPlan.expiration_days === product.accessDays
+  )
+}
+
+export function selectExistingWhopCheckout<T>(
+  checkouts: readonly T[],
+  expected: ExistingWhopCheckoutInput,
+): T | null {
+  for (const checkout of checkouts) {
+    if (!checkout || typeof checkout !== "object") continue
+    const metadata = (checkout as Record<string, unknown>).metadata
+    if (!metadata || typeof metadata !== "object") continue
+    const values = metadata as Record<string, unknown>
+    const metadataAutoRenew = values[WHOP_METADATA_KEYS.autoRenew]
+    const autoRenewMatches = expected.autoRenew
+      ? metadataAutoRenew === true || metadataAutoRenew === "true"
+      : metadataAutoRenew === false || metadataAutoRenew === "false" || metadataAutoRenew === undefined
+
+    if (
+      values[WHOP_METADATA_KEYS.orderId] === expected.orderId &&
+      values[WHOP_METADATA_KEYS.userId] === expected.userId &&
+      values[WHOP_METADATA_KEYS.productId] === expected.productId &&
+      values[WHOP_METADATA_KEYS.checkoutMode] === expected.checkoutMode &&
+      autoRenewMatches &&
+      isExpectedWhopCheckout(checkout, expected)
+    ) {
+      return checkout
+    }
+  }
+  return null
 }
 
 let client: Whop | null = null

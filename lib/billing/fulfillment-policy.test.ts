@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { isExactLedgerDuplicate, resolvePlanEntitlementAfterPurchase } from "./fulfillment-policy"
+import { classifyOrderPayment, isExactLedgerDuplicate, resolvePlanEntitlementAfterPurchase } from "./fulfillment-policy"
 
 describe("fulfillment entitlement policy", () => {
   const fulfilledAt = new Date("2026-07-14T10:00:00.000Z")
@@ -82,8 +82,6 @@ describe("token-ledger conflict policy", () => {
     ledgerBillingOrderId: "order-1",
     ledgerExternalReference: "payment-1",
     orderId: "order-1",
-    orderStatus: "paid",
-    orderWhopPaymentId: "payment-1",
     paymentId: "payment-1",
   }
 
@@ -94,6 +92,28 @@ describe("token-ledger conflict policy", () => {
   it("treats a different payment or order as an incident", () => {
     expect(isExactLedgerDuplicate({ ...exactDuplicate, paymentId: "payment-2" })).toBe(false)
     expect(isExactLedgerDuplicate({ ...exactDuplicate, ledgerBillingOrderId: "order-2" })).toBe(false)
-    expect(isExactLedgerDuplicate({ ...exactDuplicate, orderStatus: "ready" })).toBe(false)
+  })
+})
+
+describe("recurring payment policy", () => {
+  it("allows the first matching payment for every product", () => {
+    expect(classifyOrderPayment({ autoRenew: false, existingPaymentOrderId: null, orderId: "order-1", orderStatus: "ready", paymentAutoRenew: false, productKind: "tokens" })).toBe("fulfill")
+    expect(classifyOrderPayment({ autoRenew: true, existingPaymentOrderId: null, orderId: "order-1", orderStatus: "ready", paymentAutoRenew: true, productKind: "plan" })).toBe("fulfill")
+  })
+
+  it("allows later payments only for an opted-in plan subscription", () => {
+    expect(classifyOrderPayment({ autoRenew: true, existingPaymentOrderId: null, orderId: "order-1", orderStatus: "paid", paymentAutoRenew: true, productKind: "plan" })).toBe("fulfill")
+    expect(classifyOrderPayment({ autoRenew: false, existingPaymentOrderId: null, orderId: "order-1", orderStatus: "paid", paymentAutoRenew: false, productKind: "plan" })).toBe("reject")
+    expect(classifyOrderPayment({ autoRenew: true, existingPaymentOrderId: null, orderId: "order-1", orderStatus: "paid", paymentAutoRenew: true, productKind: "tokens" })).toBe("reject")
+  })
+
+  it("rejects an auto-renew metadata mismatch", () => {
+    expect(classifyOrderPayment({ autoRenew: true, existingPaymentOrderId: null, orderId: "order-1", orderStatus: "ready", paymentAutoRenew: false, productKind: "plan" })).toBe("reject")
+    expect(classifyOrderPayment({ autoRenew: false, existingPaymentOrderId: null, orderId: "order-1", orderStatus: "ready", paymentAutoRenew: true, productKind: "plan" })).toBe("reject")
+  })
+
+  it("deduplicates the same payment ID even when Whop uses a different event ID", () => {
+    expect(classifyOrderPayment({ autoRenew: false, existingPaymentOrderId: "order-1", orderId: "order-1", orderStatus: "paid", paymentAutoRenew: false, productKind: "plan" })).toBe("duplicate")
+    expect(classifyOrderPayment({ autoRenew: false, existingPaymentOrderId: "order-other", orderId: "order-1", orderStatus: "paid", paymentAutoRenew: false, productKind: "plan" })).toBe("reject")
   })
 })

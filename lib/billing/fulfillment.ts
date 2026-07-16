@@ -1,7 +1,7 @@
-import { and, eq, or } from "drizzle-orm"
+import { eq } from "drizzle-orm"
 import { db } from "@/lib/db"
 import { billingOrder, billingWebhookEvent, tokenLedger, user } from "@/lib/db/schema"
-import { isExactLedgerDuplicate, resolvePlanEntitlementAfterPurchase } from "./fulfillment-policy"
+import { classifyOrderPayment, isExactLedgerDuplicate, resolvePlanEntitlementAfterPurchase } from "./fulfillment-policy"
 import { BILLING_PRODUCTS } from "./products"
 import { isCryptoPaymentMethodType, parsePaymentSucceeded } from "./webhook"
 
@@ -75,7 +75,10 @@ export async function processVerifiedWebhook(event: unknown): Promise<WebhookPro
 
     if (!eventRow) return { status: "completed", duplicate: true }
 
-    const [order] = await tx.select().from(billingOrder).where(eq(billingOrder.id, payment.orderId)).limit(1)
+    // Serialize every payment for an order. Whop does not guarantee webhook
+    // ordering, and a one-time checkout must never fulfill two different
+    // payments that arrived concurrently.
+    const [order] = await tx.select().from(billingOrder).where(eq(billingOrder.id, payment.orderId)).for("update")
     if (!order) {
       await tx
         .update(billingWebhookEvent)
@@ -90,28 +93,41 @@ export async function processVerifiedWebhook(event: unknown): Promise<WebhookPro
       .set({ billingOrderId: order.id })
       .where(eq(billingWebhookEvent.id, payment.eventId))
 
-    if (order.status === "paid") {
-      const samePayment = order.whopPaymentId === payment.paymentId
+    const product = BILLING_PRODUCTS[payment.productId]
+    const [existingPaymentGrant] = await tx
+      .select({ billingOrderId: tokenLedger.billingOrderId })
+      .from(tokenLedger)
+      .where(eq(tokenLedger.externalReference, payment.paymentId))
+      .limit(1)
+    const disposition = classifyOrderPayment({
+      autoRenew: order.autoRenew,
+      existingPaymentOrderId: existingPaymentGrant?.billingOrderId ?? null,
+      orderId: order.id,
+      orderStatus: order.status,
+      paymentAutoRenew: payment.autoRenew,
+      productKind: product.kind,
+    })
+    if (disposition !== "fulfill") {
+      const duplicate = disposition === "duplicate"
       await tx
         .update(billingWebhookEvent)
         .set({
-          status: samePayment ? "completed" : "rejected",
-          error: samePayment ? null : "order_already_paid_with_different_payment",
+          status: duplicate ? "completed" : "rejected",
+          error: duplicate ? null : existingPaymentGrant ? "payment_already_fulfilled_for_different_order" : "payment_order_mismatch",
           processedAt: new Date(),
         })
         .where(eq(billingWebhookEvent.id, payment.eventId))
-      return { status: samePayment ? "completed" : "rejected", duplicate: samePayment }
+      return { status: duplicate ? "completed" : "rejected", duplicate: duplicate || undefined }
     }
 
-    const product = BILLING_PRODUCTS[payment.productId]
     const mismatch =
-      order.status !== "ready" ||
       order.userId !== payment.userId ||
       order.productId !== payment.productId ||
       order.checkoutMode !== payment.checkoutMode ||
       order.currency !== payment.currency ||
       order.amount !== payment.amount ||
       (order.checkoutMode === "crypto" && !isCryptoPaymentMethodType(payment.paymentMethodType)) ||
+      (order.autoRenew && isCryptoPaymentMethodType(payment.paymentMethodType)) ||
       order.whopCheckoutConfigurationId !== payment.checkoutConfigurationId ||
       order.whopPlanId !== payment.whopPlanId ||
       product.whopProductId !== payment.whopProductId
@@ -155,28 +171,15 @@ export async function processVerifiedWebhook(event: unknown): Promise<WebhookPro
       // different payment/order tried to claim an existing grant. Re-read both
       // records after PostgreSQL has resolved any concurrent insert; never
       // classify a conflict as duplicate from the constraint alone.
-      const conflictingLedgers = await tx
+      const [conflictingLedger] = await tx
         .select({ billingOrderId: tokenLedger.billingOrderId, externalReference: tokenLedger.externalReference })
         .from(tokenLedger)
-        .where(
-          or(
-            eq(tokenLedger.billingOrderId, order.id),
-            eq(tokenLedger.externalReference, payment.paymentId),
-          ),
-        )
-        .limit(2)
-      const ledgerForOrder = conflictingLedgers.find((ledger) => ledger.billingOrderId === order.id) ?? null
-      const [refreshedOrder] = await tx
-        .select({ id: billingOrder.id, status: billingOrder.status, whopPaymentId: billingOrder.whopPaymentId })
-        .from(billingOrder)
-        .where(eq(billingOrder.id, order.id))
+        .where(eq(tokenLedger.externalReference, payment.paymentId))
         .limit(1)
       const duplicate = isExactLedgerDuplicate({
-        ledgerBillingOrderId: ledgerForOrder?.billingOrderId ?? null,
-        ledgerExternalReference: ledgerForOrder?.externalReference ?? null,
+        ledgerBillingOrderId: conflictingLedger?.billingOrderId ?? null,
+        ledgerExternalReference: conflictingLedger?.externalReference ?? null,
         orderId: order.id,
-        orderStatus: refreshedOrder?.status ?? null,
-        orderWhopPaymentId: refreshedOrder?.whopPaymentId ?? null,
         paymentId: payment.paymentId,
       })
 
@@ -222,8 +225,15 @@ export async function processVerifiedWebhook(event: unknown): Promise<WebhookPro
     await tx.update(tokenLedger).set({ balanceAfter: updatedUser.tokens }).where(eq(tokenLedger.id, ledgerId))
     await tx
       .update(billingOrder)
-      .set({ status: "paid", whopPaymentId: payment.paymentId, paidAt: fulfilledAt, updatedAt: fulfilledAt, lastError: null })
-      .where(and(eq(billingOrder.id, order.id), eq(billingOrder.status, "ready")))
+      .set({
+        status: "paid",
+        whopPaymentId: payment.paymentId,
+        paidAt: order.paidAt ?? fulfilledAt,
+        lastPaymentAt: fulfilledAt,
+        updatedAt: fulfilledAt,
+        lastError: null,
+      })
+      .where(eq(billingOrder.id, order.id))
     await tx
       .update(billingWebhookEvent)
       .set({ status: "completed", processedAt: fulfilledAt })

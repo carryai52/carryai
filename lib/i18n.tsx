@@ -7,6 +7,8 @@ import { extraTranslations } from "./i18n-extra"
 export { detectPreferredLang, detectPreferredTheme, type Lang, type Theme } from "./preferences"
 
 const ru = {
+  paymentAutoRenew: "Автопродление каждые 30 дней",
+  paymentPay: "Оплатить",
   title: "Готов сегодня побеждать?",
   chatSubtitle: "Интеллектуальная платформа анализа спортивных матчей",
   quickWhoWins: "Кто выиграет?",
@@ -16,6 +18,13 @@ const ru = {
   quickAnalysisShort: "Анализ игры",
   placeholder: "Спросите о матче…",
   profile: "Профиль",
+  profileNickname: "Никнейм",
+  profileChangeAvatar: "Изменить аватар",
+  profileRemoveAvatar: "Удалить аватар",
+  profileSave: "Сохранить",
+  profileSaved: "Профиль сохранён",
+  profileAvatarHint: "JPG, PNG или WebP до 5 МБ. Изображение будет уменьшено до 256 × 256.",
+  profileUpdateError: "Не удалось сохранить профиль. Проверьте никнейм и изображение.",
   settings: "Настройки",
   pricing: "Тарифы",
   language: "Язык",
@@ -150,6 +159,8 @@ const ru = {
 } as const
 
 const en: Record<keyof typeof ru, string> = {
+  paymentAutoRenew: "Renew automatically every 30 days",
+  paymentPay: "Pay",
   title: "Ready to win today?",
   chatSubtitle: "An intelligent platform for sports match analysis",
   quickWhoWins: "Who will win?",
@@ -159,6 +170,13 @@ const en: Record<keyof typeof ru, string> = {
   quickAnalysisShort: "Game analysis",
   placeholder: "Ask about a match…",
   profile: "Profile",
+  profileNickname: "Nickname",
+  profileChangeAvatar: "Change avatar",
+  profileRemoveAvatar: "Remove avatar",
+  profileSave: "Save",
+  profileSaved: "Profile saved",
+  profileAvatarHint: "JPG, PNG or WebP up to 5 MB. The image will be resized to 256 × 256.",
+  profileUpdateError: "Could not save the profile. Check the nickname and image.",
   settings: "Settings",
   pricing: "Pricing",
   language: "Language",
@@ -307,12 +325,14 @@ const I18nContext = createContext<I18nContextValue | null>(null)
 
 export function I18nProvider({ children }: { children: ReactNode }) {
   const [lang, setLangState] = useState<Lang>("ru")
-  const [theme, setThemeState] = useState<Theme>("dark")
+  const [theme, setThemeState] = useState<Theme>(() => (
+    typeof document !== "undefined" && document.documentElement.classList.contains("dark") ? "dark" : "light"
+  ))
 
   useEffect(() => {
     const browserLanguages = navigator.languages?.length ? navigator.languages : [navigator.language]
     const nextLang = detectPreferredLang(browserLanguages, localStorage.getItem(LANG_STORAGE_KEY))
-    const nextTheme = detectPreferredTheme(localStorage.getItem(THEME_STORAGE_KEY), matchMedia("(prefers-color-scheme: dark)").matches)
+    const nextTheme = detectPreferredTheme(localStorage.getItem(THEME_STORAGE_KEY))
     setLangState(nextLang)
     setThemeState(nextTheme)
   }, [])

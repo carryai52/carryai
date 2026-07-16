@@ -5,6 +5,7 @@ import { BILLING_PRODUCTS, isPaidProductId, type CheckoutMode, type PaidProductI
 
 export interface BillingOrderStatus {
   amount: number
+  autoRenew: boolean
   checkoutMode: CheckoutMode
   currency: string
   orderId: string
@@ -17,6 +18,7 @@ export async function getBillingOrderStatus(userId: string, orderId: string): Pr
   const [order] = await db
     .select({
       amount: billingOrder.amount,
+      autoRenew: billingOrder.autoRenew,
       currency: billingOrder.currency,
       checkoutMode: billingOrder.checkoutMode,
       id: billingOrder.id,
@@ -31,6 +33,7 @@ export async function getBillingOrderStatus(userId: string, orderId: string): Pr
   const productId = order.productId
   return {
     amount: order.amount,
+    autoRenew: order.autoRenew,
     checkoutMode: order.checkoutMode as CheckoutMode,
     currency: order.currency,
     orderId: order.id,

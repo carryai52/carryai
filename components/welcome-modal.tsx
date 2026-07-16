@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react"
 import Link from "next/link"
-import { Coins, CreditCard, Gauge, Info, Layers, Search, Zap } from "lucide-react"
+import { Coins, CreditCard, Gauge, Layers, Loader2, Search, Zap } from "lucide-react"
 import { AicarryLogo } from "@/components/aicarry-logo"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -10,19 +10,22 @@ import { useI18n } from "@/lib/i18n"
 import { PLAN_CATALOG } from "@/lib/billing/catalog"
 import { formatCatalogPrice } from "@/lib/billing/pricing"
 import { useRegionalCurrency } from "@/lib/billing/use-regional-currency"
+import { CURRENT_LEGAL_VERSION } from "@/lib/legal-consent"
 
 export function WelcomeModal({ authenticated, countryCode }: { authenticated: boolean; countryCode?: string | null }) {
   const { t, lang } = useI18n()
   const currency = useRegionalCurrency(countryCode)
   const [open, setOpen] = useState(true)
   const [accepted, setAccepted] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState(false)
   const checkboxRef = useRef<HTMLButtonElement>(null)
 
   useEffect(() => {
     document.body.style.overflow = open ? "hidden" : ""
-    if (open) window.setTimeout(() => checkboxRef.current?.focus(), 100)
+    if (open && authenticated) window.setTimeout(() => checkboxRef.current?.focus(), 100)
     return () => { document.body.style.overflow = "" }
-  }, [open])
+  }, [authenticated, open])
 
   if (!open) return null
 
@@ -41,6 +44,25 @@ export function WelcomeModal({ authenticated, countryCode }: { authenticated: bo
   ]
   const tokenLabel = (count: number) => count === 1 ? t("welcomeToken") : count < 5 ? t("welcomeTokens2") : t("welcomeTokens5")
 
+  const saveConsent = async () => {
+    if (!authenticated || !accepted || saving) return
+    setSaving(true)
+    setError(false)
+    try {
+      const response = await fetch("/api/profile/consent", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ accepted: true, version: CURRENT_LEGAL_VERSION }),
+      })
+      if (!response.ok) throw new Error("consent_failed")
+      setOpen(false)
+    } catch {
+      setError(true)
+    } finally {
+      setSaving(false)
+    }
+  }
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/65 p-3 backdrop-blur-xl sm:p-5" role="dialog" aria-modal="true" aria-labelledby="welcome-title">
       <div className="relative max-h-[calc(100dvh-1.5rem)] w-full max-w-4xl overflow-y-auto rounded-[26px] border border-border/80 bg-card/92 shadow-2xl backdrop-blur-2xl">
@@ -49,11 +71,6 @@ export function WelcomeModal({ authenticated, countryCode }: { authenticated: bo
             <AicarryLogo mark className="h-9" />
             <div><h2 id="welcome-title" className="text-balance text-xl font-semibold tracking-tight text-foreground sm:text-2xl">{t("welcomeTitle")}</h2><p className="text-pretty text-xs text-muted-foreground sm:text-sm">{t("welcomeSubtitle")}</p></div>
           </header>
-
-          <section className="flex flex-col gap-1.5 sm:grid sm:grid-cols-[auto_1fr] sm:items-start sm:gap-4">
-            <h3 className="flex items-center gap-2 text-sm font-semibold uppercase tracking-wider text-muted-foreground"><Info className="h-4 w-4 text-foreground" />{t("welcomeAboutTitle")}</h3>
-            <p className="text-pretty text-xs leading-5 text-foreground sm:text-sm">{t("welcomeAboutText")}</p>
-          </section>
 
           <section className="flex flex-col gap-2">
             <h3 className="flex items-center gap-2 text-sm font-semibold uppercase tracking-wider text-muted-foreground"><CreditCard className="h-4 w-4 text-foreground" />{t("welcomePlansTitle")}</h3>
@@ -70,15 +87,21 @@ export function WelcomeModal({ authenticated, countryCode }: { authenticated: bo
             </ul>
           </section>
 
-          <div className="rounded-2xl border border-border bg-secondary/45 p-3">
-            <div className="flex items-start gap-3 text-xs leading-5 text-foreground sm:text-sm">
-              <Checkbox id="welcome-consent" ref={checkboxRef} checked={accepted} onCheckedChange={(value) => setAccepted(value === true)} className="mt-0.5 size-5 border-2 border-foreground/60 bg-background shadow-sm data-[state=checked]:border-primary data-[state=checked]:bg-primary" />
-              <label htmlFor="welcome-consent" className="cursor-pointer"><span>{t("welcomeLegalPrefix")} <Link className="font-medium underline underline-offset-4" href="/terms" target="_blank">{t("termsOfService")}</Link> {t("welcomeLegalAnd")} <Link className="font-medium underline underline-offset-4" href="/privacy" target="_blank">{t("privacyPolicy")}</Link>.</span></label>
+          {authenticated ? (
+            <div className="rounded-2xl border border-border bg-secondary/45 p-3">
+              <div className="flex items-start gap-3 text-xs leading-5 text-foreground sm:text-sm">
+                <Checkbox id="welcome-consent" ref={checkboxRef} checked={accepted} onCheckedChange={(value) => setAccepted(value === true)} className="mt-0.5 size-5 border-2 border-foreground/60 bg-background shadow-sm data-[state=checked]:border-primary data-[state=checked]:bg-primary" />
+                <label htmlFor="welcome-consent" className="cursor-pointer"><span>{t("welcomeLegalPrefix")} <Link className="font-medium underline underline-offset-4" href="/terms" target="_blank">{t("termsOfService")}</Link> {t("welcomeLegalAnd")} <Link className="font-medium underline underline-offset-4" href="/privacy" target="_blank">{t("privacyPolicy")}</Link>.</span></label>
+              </div>
+              {error && <p role="alert" className="mt-2 text-xs text-destructive">{t("chatError")}</p>}
+              <Button className="btn-3d btn-glow mt-3 h-10 w-full rounded-xl text-sm font-medium" disabled={!accepted || saving} onClick={saveConsent}>{saving && <Loader2 className="h-4 w-4 animate-spin" />}{t("welcomeContinue")}</Button>
             </div>
-            <Button className="btn-3d btn-glow mt-3 h-10 w-full rounded-xl text-sm font-medium" disabled={!accepted} onClick={() => setOpen(false)}>{t("welcomeContinue")}</Button>
-          </div>
-
-          {!authenticated && <div className="grid grid-cols-2 gap-2">{accepted ? <Button asChild variant="outline" className="btn-3d h-10 rounded-xl"><Link href="/sign-in?mode=login">{t("welcomeLogin")}</Link></Button> : <Button variant="outline" className="btn-3d h-10 rounded-xl" disabled>{t("welcomeLogin")}</Button>}{accepted ? <Button asChild className="btn-3d btn-glow h-10 rounded-xl"><Link href="/sign-in?mode=signup">{t("welcomeSignup")}</Link></Button> : <Button className="btn-3d btn-glow h-10 rounded-xl" disabled>{t("welcomeSignup")}</Button>}</div>}
+          ) : (
+            <div className="space-y-2">
+              <div className="grid grid-cols-2 gap-2"><Button asChild variant="outline" className="btn-3d h-10 rounded-xl"><Link href="/sign-in?mode=login">{t("welcomeLogin")}</Link></Button><Button asChild className="btn-3d btn-glow h-10 rounded-xl"><Link href="/sign-in?mode=signup">{t("welcomeSignup")}</Link></Button></div>
+              <div className="flex justify-center gap-3 text-[11px] text-muted-foreground"><Link className="underline underline-offset-4" href="/terms" target="_blank">{t("termsOfService")}</Link><Link className="underline underline-offset-4" href="/privacy" target="_blank">{t("privacyPolicy")}</Link></div>
+            </div>
+          )}
           <p className="text-center text-[10px] leading-4 text-muted-foreground sm:text-xs">{t("footerCopy")}</p>
         </div>
       </div>

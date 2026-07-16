@@ -7,16 +7,13 @@ describe("billing catalog", () => {
     expect(canPurchasePlan(free, "pro")).toBe(false)
   })
 
-  it("does not sell the user's current paid plan again", () => {
-    const pro = PLAN_CATALOG.find((plan) => plan.id === "pro")!
-    expect(canPurchasePlan(pro, "pro")).toBe(false)
-    expect(canPurchasePlan(pro, "free")).toBe(true)
-  })
-
-  it("does not offer an active High user a Pro downgrade", () => {
+  it("only offers a paid plan when the user has no active paid plan", () => {
     const pro = PLAN_CATALOG.find((plan) => plan.id === "pro")!
     const high = PLAN_CATALOG.find((plan) => plan.id === "high")!
+    expect(canPurchasePlan(pro, "pro")).toBe(false)
+    expect(canPurchasePlan(pro, "free")).toBe(true)
     expect(canPurchasePlan(pro, "high")).toBe(false)
-    expect(canPurchasePlan(high, "pro")).toBe(true)
+    expect(canPurchasePlan(high, "pro")).toBe(false)
+    expect(canPurchasePlan(high, "free")).toBe(true)
   })
 })
