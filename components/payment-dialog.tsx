@@ -4,12 +4,12 @@ import { useRef, useState } from "react"
 import Link from "next/link"
 import { Loader2, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { SupportLink } from "@/components/support-link"
 import { useI18n } from "@/lib/i18n"
+import type { Lang } from "@/lib/preferences"
 import type { CatalogProductId } from "@/lib/billing/catalog"
 
-export type CheckoutMode = "local" | "crypto"
-
-const SUPPORT_MAILTO = "mailto:support@aicarry.online?subject=AiCarry%20support&body=Hello%20AiCarry%20support%2C%0A%0A"
+export type CheckoutMode = "local"
 
 export interface PurchaseItem {
   id: CatalogProductId
@@ -22,6 +22,7 @@ type CheckoutRequest = Readonly<{
   productId: CatalogProductId
   requestId: string
   checkoutMode: CheckoutMode
+  language: Lang
   autoRenew: boolean
 }>
 
@@ -29,12 +30,13 @@ export function getOrCreateCheckoutRequest(
   current: CheckoutRequest | null,
   productId: CatalogProductId,
   checkoutMode: CheckoutMode,
+  language: Lang,
   autoRenew: boolean,
   createRequestId: () => string,
 ) {
-  return current?.productId === productId && current.checkoutMode === checkoutMode && current.autoRenew === autoRenew
+  return current?.productId === productId && current.checkoutMode === checkoutMode && current.language === language && current.autoRenew === autoRenew
     ? current
-    : { productId, requestId: createRequestId(), checkoutMode, autoRenew }
+    : { productId, requestId: createRequestId(), checkoutMode, language, autoRenew }
 }
 
 export function isTrustedWhopPurchaseUrl(value: unknown): value is string {
@@ -53,7 +55,7 @@ export function isTrustedWhopPurchaseUrl(value: unknown): value is string {
 }
 
 export function PaymentDialog({ item, onClose }: { item: PurchaseItem; onClose: () => void }) {
-  const { t } = useI18n()
+  const { t, lang } = useI18n()
   const [loadingMode, setLoadingMode] = useState<CheckoutMode | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [autoRenew, setAutoRenew] = useState(item.kind === "plan")
@@ -74,6 +76,7 @@ export function PaymentDialog({ item, onClose }: { item: PurchaseItem; onClose: 
         checkoutRequestRef.current,
         item.id,
         checkoutMode,
+        lang,
         renewalRequested,
         () => window.crypto.randomUUID(),
       )
@@ -92,6 +95,9 @@ export function PaymentDialog({ item, onClose }: { item: PurchaseItem; onClose: 
       window.location.assign(payload.purchaseUrl)
     } catch (checkoutError) {
       setError(checkoutError instanceof Error && checkoutError.message ? checkoutError.message : t("paymentError"))
+      // A provider/configuration failure can leave the server-side idempotency
+      // reservation tied to an obsolete checkout. Retrying must use a new key.
+      checkoutRequestRef.current = null
       checkoutInFlight.current = false
       setLoadingMode(null)
     }
@@ -123,7 +129,7 @@ export function PaymentDialog({ item, onClose }: { item: PurchaseItem; onClose: 
           {loadingMode === "local" && <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />}
           {t("paymentPay")}
         </Button>
-        <div className="mt-4 flex flex-wrap justify-center gap-4 text-xs text-muted-foreground"><Link className="hover:text-foreground" href="/terms">{t("termsOfService")}</Link><Link className="hover:text-foreground" href="/refund">{t("refundPolicy")}</Link><a className="hover:text-foreground" href={SUPPORT_MAILTO}>{t("support")}</a></div>
+        <div className="mt-4 flex flex-wrap justify-center gap-x-4 gap-y-2 text-xs text-muted-foreground"><Link className="hover:text-foreground" href="/terms">{t("termsOfService")}</Link><Link className="hover:text-foreground" href="/refund">{t("refundPolicy")}</Link><SupportLink context={{ kind: "payment", productId: item.id, productName: item.name, price: item.price, autoRenew }} className="hover:text-foreground" feedbackClassName="basis-full text-center text-[11px] text-muted-foreground">{t("support")}</SupportLink></div>
       </div>
     </div>
   )

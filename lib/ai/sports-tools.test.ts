@@ -9,6 +9,12 @@ import {
   sportsTools,
   theSportsDbQueryDates,
 } from "./sports-tools"
+import {
+  collectEligibleUpcomingEventIds,
+  createSportsToolEvidence,
+  evidenceAuthorizesUpcomingEvent,
+} from "./sports-tool-policy"
+import { FIXTURE_IDENTITY_EVIDENCE_SOURCE } from "./forecast-engine"
 
 afterEach(() => {
   vi.unstubAllEnvs()
@@ -169,5 +175,184 @@ describe("sports provider normalization", () => {
     expect(result.totalFixtures).toBeGreaterThan(0)
     expect(result.fallback).toMatchObject({ used: true, coverage: "partial" })
     expect(result.matches[0]).toMatchObject({ home: { name: "Alpha FC" }, away: { name: "Beta FC" } })
+  })
+
+  it("returns an authorizable upcoming event shape from the 30-day cross-sport resolver", async () => {
+    vi.stubEnv("ODDS_API_KEY", "test-key")
+    const startTime = new Date(Date.now() + 86_400_000).toISOString()
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input)
+      if (url.includes("/v4/sports/?")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [{
+            key: "basketball_test",
+            title: "Test League",
+            group: "Basketball",
+            active: true,
+            has_outrights: false,
+          }],
+        }
+      }
+      if (url.includes("/basketball_test/events?")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [{
+            id: "cross-sport-upcoming",
+            commence_time: startTime,
+            home_team: "Alpha",
+            away_team: "Beta",
+          }],
+        }
+      }
+      throw new Error(`Unexpected URL: ${url}`)
+    })
+    vi.stubGlobal("fetch", fetchMock)
+
+    const run = sportsTools.searchUpcomingEvents.execute as unknown as (
+      input: { daysAhead: number; timezone: string },
+      options: { toolCallId: string; messages: []; abortSignal: AbortSignal },
+    ) => Promise<{
+      forecastEvidenceSource: string
+      events: Array<{ id: string; startTime: string; isUpcoming: boolean }>
+    }>
+    const output = await run(
+      { daysAhead: 30, timezone: "Asia/Qyzylorda" },
+      { toolCallId: "test-upcoming-events", messages: [], abortSignal: new AbortController().signal },
+    )
+    const cachedOutput = await run(
+      { daysAhead: 30, timezone: "Asia/Qyzylorda" },
+      { toolCallId: "test-upcoming-events-cached", messages: [], abortSignal: new AbortController().signal },
+    )
+    const evidence = createSportsToolEvidence("searchUpcomingEvents", output)
+
+    expect(output.forecastEvidenceSource).toBe(FIXTURE_IDENTITY_EVIDENCE_SOURCE)
+    expect(output.events[0]).toMatchObject({ id: "cross-sport-upcoming", startTime, isUpcoming: true })
+    expect(cachedOutput).toEqual(output)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(evidenceAuthorizesUpcomingEvent([evidence], "cross-sport-upcoming")).toBe(true)
+  })
+
+  it("returns an authorizable upcoming event shape from the esports resolver", async () => {
+    vi.stubEnv("PANDASCORE_KEY", "test-key")
+    const startTime = new Date(Date.now() + 86_400_000).toISOString()
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => [{
+        id: 701,
+        name: "Alpha vs Beta",
+        status: "not_started",
+        begin_at: startTime,
+        league: { name: "Test League" },
+        tournament: { name: "Test Cup" },
+        opponents: [{ opponent: { name: "Alpha" } }, { opponent: { name: "Beta" } }],
+      }],
+    }))
+
+    const run = sportsTools.searchEsportsMatches.execute as unknown as (
+      input: { teamName: string; game: "cs2"; timezone: string },
+      options: { toolCallId: string; messages: []; abortSignal: AbortSignal },
+    ) => Promise<Array<{
+      id: number
+      startTime: string
+      isUpcoming: boolean
+      forecastEvidenceSource: string
+    }>>
+    const output = await run(
+      { teamName: "Alpha", game: "cs2", timezone: "Asia/Qyzylorda" },
+      { toolCallId: "test-esports", messages: [], abortSignal: new AbortController().signal },
+    )
+    const evidence = createSportsToolEvidence("searchEsportsMatches", output)
+
+    expect(output[0]).toMatchObject({ id: 701, startTime, isUpcoming: true })
+    expect(output[0].forecastEvidenceSource).toBe(FIXTURE_IDENTITY_EVIDENCE_SOURCE)
+    expect(collectEligibleUpcomingEventIds(evidence.toolName, evidence.output)).toEqual(new Set(["701"]))
+  })
+
+  it("returns an authorizable upcoming event shape from the team football resolver", async () => {
+    vi.stubEnv("API_SPORTS_KEY", "test-key")
+    const startTime = new Date(Date.now() + 86_400_000).toISOString()
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = String(input)
+      if (url.includes("/teams?search=")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ errors: [], response: [{ team: { id: 10, name: "Alpha", national: false } }] }),
+        }
+      }
+      if (url.includes("&next=5")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            errors: [],
+            response: [{
+              fixture: { id: 801, date: startTime, status: { short: "NS" } },
+              league: { name: "Test League", round: "Final" },
+              teams: { home: { id: 10, name: "Alpha" }, away: { id: 20, name: "Beta" } },
+            }],
+          }),
+        }
+      }
+      if (url.includes("&last=8")) {
+        return { ok: true, status: 200, json: async () => ({ errors: [], response: [] }) }
+      }
+      throw new Error(`Unexpected URL: ${url}`)
+    }))
+
+    const run = sportsTools.searchFootballMatches.execute as unknown as (
+      input: { teamName: string; timezone: string },
+      options: { toolCallId: string; messages: []; abortSignal: AbortSignal },
+    ) => Promise<{
+      forecastEvidenceSource: string
+      upcomingFixtures: Array<{ id: number; startTime: string; isUpcoming: boolean }>
+    }>
+    const output = await run(
+      { teamName: "Alpha", timezone: "Asia/Qyzylorda" },
+      { toolCallId: "test-football-team", messages: [], abortSignal: new AbortController().signal },
+    )
+    const evidence = createSportsToolEvidence("searchFootballMatches", output)
+
+    expect(output.upcomingFixtures[0]).toMatchObject({ id: 801, startTime, isUpcoming: true })
+    expect(output.forecastEvidenceSource).toBe(FIXTURE_IDENTITY_EVIDENCE_SOURCE)
+    expect(evidenceAuthorizesUpcomingEvent([evidence], "801")).toBe(true)
+  })
+
+  it("returns an authorizable upcoming event shape from the date-wide football resolver", async () => {
+    vi.stubEnv("API_SPORTS_KEY", "test-key")
+    const startTime = new Date(Date.now() + 86_400_000).toISOString()
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        errors: [],
+        response: [{
+          fixture: { id: 901, date: startTime, status: { short: "NS" } },
+          league: { id: 1, name: "Test League", country: "Test", round: "Final" },
+          teams: { home: { id: 10, name: "Alpha" }, away: { id: 20, name: "Beta" } },
+        }],
+      }),
+    }))
+
+    const run = sportsTools.getFootballDailySchedule.execute as unknown as (
+      input: { date: string; timezone: string },
+      options: { toolCallId: string; messages: []; abortSignal: AbortSignal },
+    ) => Promise<{
+      forecastEvidenceSource: string
+      matches: Array<{ fixtureId: number; startTime: string; isUpcoming: boolean }>
+    }>
+    const output = await run(
+      { date: startTime.slice(0, 10), timezone: "UTC" },
+      { toolCallId: "test-football-date", messages: [], abortSignal: new AbortController().signal },
+    )
+    const evidence = createSportsToolEvidence("getFootballDailySchedule", output)
+
+    expect(output.matches[0]).toMatchObject({ fixtureId: 901, startTime, isUpcoming: true })
+    expect(output.forecastEvidenceSource).toBe(FIXTURE_IDENTITY_EVIDENCE_SOURCE)
+    expect(evidenceAuthorizesUpcomingEvent([evidence], "901")).toBe(true)
   })
 })

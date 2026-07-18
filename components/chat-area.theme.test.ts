@@ -22,4 +22,19 @@ describe("chat theme integration", () => {
     const messagesSource = readFileSync(join(process.cwd(), "components/chat-messages.tsx"), "utf8")
     expect(messagesSource).toContain('className="card-3d group')
   })
+
+  it("loads the cross-sport featured match and inserts its complete prompt", () => {
+    expect(source).toContain('fetch(`/api/sports/featured-match?')
+    expect(source).toContain("featuredMatch?.prompt")
+    expect(source).toContain("featuredMatch?.label")
+    expect(source).toContain("payload.refreshAt")
+    expect(source).toContain("window.setTimeout(loadFeaturedMatch, refreshDelay)")
+    expect(source).not.toContain("window.setInterval(loadFeaturedMatch")
+  })
+
+  it("waits for the browser timezone before the first featured-match request", () => {
+    expect(source).toContain('useState<string | null>(null)')
+    expect(source).toContain("if (!timeZone) return")
+    expect(source).not.toContain('useState("UTC")')
+  })
 })

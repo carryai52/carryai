@@ -2,6 +2,7 @@ import { z } from "zod"
 import { auth } from "@/lib/auth"
 import { BillingCheckoutError, createCheckout, getAppBaseUrl } from "@/lib/billing/checkout"
 import { CHECKOUT_MODES, PAID_PRODUCT_IDS } from "@/lib/billing/products"
+import { SUPPORTED_LANGS } from "@/lib/preferences"
 
 export const runtime = "nodejs"
 
@@ -10,6 +11,7 @@ const checkoutRequest = z
     productId: z.enum(PAID_PRODUCT_IDS),
     requestId: z.string().min(8).max(128).regex(/^[A-Za-z0-9_-]+$/),
     checkoutMode: z.enum(CHECKOUT_MODES).optional().default("local"),
+    language: z.enum(SUPPORTED_LANGS).optional().default("en"),
     autoRenew: z.boolean().optional().default(false),
   })
   .strict()
@@ -32,6 +34,7 @@ export async function POST(request: Request) {
       acceptLanguage: request.headers.get("accept-language"),
       autoRenew: input.autoRenew,
       checkoutMode: input.checkoutMode,
+      locale: input.language,
       productId: input.productId,
       requestId: input.requestId,
       userId: session.user.id,

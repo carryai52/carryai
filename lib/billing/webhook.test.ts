@@ -89,6 +89,30 @@ describe("payment.succeeded contract", () => {
     ).toBe(true)
   })
 
+  it("still fulfills a signed payment from a historical crypto checkout URL", () => {
+    expect(parsePaymentSucceeded({
+      id: "evt_historical_crypto",
+      type: "payment.succeeded",
+      data: {
+        id: "pay_historical_crypto",
+        status: "paid",
+        total: 19,
+        currency: "usd",
+        payment_method_type: "coinbase",
+        checkout_configuration_id: "ch_historical_crypto",
+        metadata: {
+          billing_order_id: "order-historical-crypto",
+          aicarry_user_id: "user-historical-crypto",
+          aicarry_product_id: "plan-pro",
+          aicarry_checkout_mode: "crypto",
+          aicarry_auto_renew: "false",
+        },
+        plan: { id: "plan_historical_crypto" },
+        product: { id: "prod_Vwg4bhar7Mwjl" },
+      },
+    }).checkoutMode).toBe("crypto")
+  })
+
   it("rejects malformed or non-paid events before fulfillment", () => {
     expect(() =>
       parsePaymentSucceeded({

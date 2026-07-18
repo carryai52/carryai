@@ -58,4 +58,15 @@ describe("database migrations", () => {
     expect(migration).toContain('DROP INDEX "token_ledger_billing_order_uidx"')
     expect(migration).toContain('CREATE INDEX "token_ledger_billing_order_idx"')
   })
+
+  it("persists the checkout language so an unpaid URL keeps localized product copy", () => {
+    const migration = readFileSync(join(process.cwd(), "drizzle", "0008_huge_gargoyle.sql"), "utf8")
+    expect(migration).toContain('ADD COLUMN "locale" text DEFAULT \'en\' NOT NULL')
+  })
+
+  it("marks existing checkout URLs as legacy before making policy v2 the default", () => {
+    const migration = readFileSync(join(process.cwd(), "drizzle", "0009_whop_checkout_policy.sql"), "utf8")
+    expect(migration).toContain('ADD COLUMN "checkoutPolicyVersion" integer DEFAULT 1 NOT NULL')
+    expect(migration).toContain('ALTER COLUMN "checkoutPolicyVersion" SET DEFAULT 2')
+  })
 })

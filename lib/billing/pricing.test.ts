@@ -15,6 +15,9 @@ describe("regional pricing", () => {
     ["JP", "JPY"],
     ["AU", "AUD"],
     ["CH", "CHF"],
+    ["IN", "INR"],
+    ["PL", "PLN"],
+    ["SG", "SGD"],
     ["US", "USD"],
   ] as const)("maps %s to %s", (country, currency) => {
     expect(resolveCurrency(country)).toBe(currency)
@@ -36,11 +39,13 @@ describe("regional pricing", () => {
     expect(getChargeAmount("plan-pro", "USD")).toBe(19)
     expect(getChargeAmount("tokens-100", "EUR")).toBe(84)
     expect(getChargeAmount("plan-high", "KZT")).toBe(24_990)
+    expect(getChargeAmount("plan-pro", "PLN")).toBe(79)
   })
 
   it("formats the localized commercial price", () => {
     expect(formatCatalogPrice("plan-pro", "KZT", "ru")).toContain("₸")
     expect(formatCatalogPrice("plan-pro", "EUR", "de")).toContain("€")
     expect(formatCatalogPrice("plan-pro", "USD", "en")).not.toContain("19.99")
+    expect(formatCatalogPrice("plan-pro", "USD", "en")).not.toContain(".00")
   })
 })

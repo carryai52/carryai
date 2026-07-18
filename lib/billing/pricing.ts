@@ -20,6 +20,9 @@ function currencyForCountry(country: string | null | undefined): Currency | null
   if (code === "JP") return "JPY"
   if (code === "AU") return "AUD"
   if (code === "CH" || code === "LI") return "CHF"
+  if (code === "IN") return "INR"
+  if (code === "PL") return "PLN"
+  if (code === "SG") return "SGD"
   if (EURO_COUNTRIES.has(code)) return "EUR"
   if (code === "US") return "USD"
   return null
@@ -60,12 +63,11 @@ export function getChargeAmount(productId: CatalogProductId, currency: Currency)
 
 export function formatCatalogPrice(productId: CatalogProductId, currency: Currency, lang: Lang): string {
   const amount = getChargeAmount(productId, currency)
-  const wholeCurrency = currency === "KZT" || currency === "RUB" || currency === "TRY" || currency === "MXN" || currency === "JPY"
   return new Intl.NumberFormat(LOCALE_TAGS[lang], {
     style: "currency",
     currency,
     currencyDisplay: "narrowSymbol",
-    minimumFractionDigits: wholeCurrency ? 0 : 2,
-    maximumFractionDigits: wholeCurrency ? 0 : 2,
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 0,
   }).format(amount)
 }

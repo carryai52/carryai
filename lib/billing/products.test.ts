@@ -12,8 +12,9 @@ describe("paid billing products", () => {
     ])
     expect(isPaidProductId("plan-free")).toBe(false)
     expect(isPaidProductId("plan-pro")).toBe(true)
-    expect(CHECKOUT_MODES).toEqual(["local", "crypto"])
+    expect(CHECKOUT_MODES).toEqual(["local"])
     expect(isCheckoutMode("local")).toBe(true)
+    expect(isCheckoutMode("crypto")).toBe(true)
     expect(isCheckoutMode("card")).toBe(false)
   })
 

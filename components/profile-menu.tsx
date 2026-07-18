@@ -1,22 +1,31 @@
 "use client"
 
-import { useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import Image from "next/image"
-import { ArrowLeft, User, Settings, CreditCard, X, MessageSquare, Check, Loader2, Phone, Shield, LifeBuoy, ChevronRight, FileText, Mail, LogIn, UserPlus, Camera, Trash2 } from "lucide-react"
+import { ArrowLeft, User, Settings, CreditCard, X, MessageSquare, Check, Loader2, Phone, Shield, LifeBuoy, ChevronRight, FileText, Mail, LogIn, UserPlus, Camera, Trash2, Clock3, Languages, SunMoon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useI18n, type Lang, type Theme } from "@/lib/i18n"
-import { LANGUAGE_OPTIONS } from "@/lib/preferences"
+import { LANGUAGE_OPTIONS, readTimeZonePreference, saveTimeZonePreference, TIME_ZONE_OPTIONS, TIME_ZONE_PREFERENCE_EVENT } from "@/lib/preferences"
 import { formatCatalogPrice } from "@/lib/billing/pricing"
 import { useRegionalCurrency } from "@/lib/billing/use-regional-currency"
 import { PaymentDialog, type PurchaseItem } from "@/components/payment-dialog"
+import { SupportLink } from "@/components/support-link"
 import { canPurchasePlan, PLAN_CATALOG, TOKEN_PACKS, type CatalogProductId } from "@/lib/billing/catalog"
 
 type ModalType = "settings" | "pricing" | "profile" | null
 
-const SUPPORT_MAILTO = "mailto:support@aicarry.online?subject=AiCarry%20support&body=Hello%20AiCarry%20support%2C%0A%0A"
 const MAX_AVATAR_SOURCE_BYTES = 5 * 1024 * 1024
 const AVATAR_SIZE = 256
+const TIME_ZONE_COPY: Record<Lang, { label: string; auto: string }> = {
+  ru: { label: "Часовой пояс", auto: "Автоматически" },
+  en: { label: "Time zone", auto: "Automatic" },
+  es: { label: "Zona horaria", auto: "Automático" },
+  de: { label: "Zeitzone", auto: "Automatisch" },
+  fr: { label: "Fuseau horaire", auto: "Automatique" },
+  pt: { label: "Fuso horário", auto: "Automático" },
+  tr: { label: "Saat dilimi", auto: "Otomatik" },
+}
 
 async function resizeAvatar(file: File) {
   if (!["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > MAX_AVATAR_SOURCE_BYTES) {
@@ -174,7 +183,7 @@ function HelpPanel() {
       <Link href="/privacy" target="_blank" className="dropdown-item flex items-center gap-3"><FileText className="h-4 w-4" />{t("privacyPolicy")}</Link>
       <Link href="/terms" target="_blank" className="dropdown-item flex items-center gap-3"><FileText className="h-4 w-4" />{t("termsOfService")}</Link>
       <Link href="/refund" target="_blank" className="dropdown-item flex items-center gap-3"><FileText className="h-4 w-4" />{t("refundPolicy")}</Link>
-      <a href={SUPPORT_MAILTO} target="_self" aria-label={t("support")} className="dropdown-item flex items-center gap-3"><Mail className="h-4 w-4" /><span className="min-w-0"><span className="block">{t("support")}</span><span className="block truncate text-[11px] text-muted-foreground">support@aicarry.online</span></span></a>
+      <SupportLink context={{ kind: "general" }} className="dropdown-item flex items-center gap-3" feedbackClassName="px-3 pb-1 text-[11px] text-muted-foreground"><Mail className="h-4 w-4" /><span className="min-w-0"><span className="block">{t("support")}</span><span className="block truncate text-[11px] text-muted-foreground">support@aicarry.online</span></span></SupportLink>
     </div>
   )
 }
@@ -212,22 +221,43 @@ function SettingsContent({
   setTheme: (t: Theme) => void
 }) {
   const { t } = useI18n()
+  const timeZoneCopy = TIME_ZONE_COPY[lang]
+  const [timeZonePreference, setTimeZonePreference] = useState("auto")
+  const [browserTimeZone, setBrowserTimeZone] = useState("UTC")
+
+  useEffect(() => {
+    setTimeZonePreference(readTimeZonePreference())
+    setBrowserTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC")
+  }, [])
+
+  const chooseTimeZone = (preference: string) => {
+    setTimeZonePreference(preference)
+    saveTimeZonePreference(preference)
+    window.dispatchEvent(new Event(TIME_ZONE_PREFERENCE_EVENT))
+  }
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h3 className="text-sm font-medium text-muted-foreground mb-3">{t("language")}</h3>
+    <div className="space-y-4">
+      <section className="rounded-xl border border-border bg-secondary/35 p-4">
+        <h3 className="mb-3 flex items-center gap-2 text-sm font-medium text-muted-foreground"><Languages className="h-4 w-4" />{t("language")}</h3>
         <div className="flex flex-wrap gap-2">
           {LANGUAGE_OPTIONS.map((option) => <OptionButton key={option.id} active={lang === option.id} onClick={() => setLang(option.id)} label={option.label} />)}
         </div>
-      </div>
-      <div>
-        <h3 className="text-sm font-medium text-muted-foreground mb-3">{t("theme")}</h3>
+      </section>
+      <section className="rounded-xl border border-border bg-secondary/35 p-4">
+        <h3 className="mb-3 flex items-center gap-2 text-sm font-medium text-muted-foreground"><SunMoon className="h-4 w-4" />{t("theme")}</h3>
         <div className="flex gap-2">
           <OptionButton active={theme === "dark"} onClick={() => setTheme("dark")} label={t("dark")} />
           <OptionButton active={theme === "light"} onClick={() => setTheme("light")} label={t("light")} />
         </div>
-      </div>
+      </section>
+      <section className="rounded-xl border border-border bg-secondary/35 p-4">
+        <label htmlFor="settings-time-zone" className="mb-3 flex items-center gap-2 text-sm font-medium text-muted-foreground"><Clock3 className="h-4 w-4" />{timeZoneCopy.label}</label>
+        <select id="settings-time-zone" value={timeZonePreference} onChange={(event) => chooseTimeZone(event.target.value)} className="h-10 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground outline-none transition focus:ring-2 focus:ring-ring">
+          <option value="auto">{timeZoneCopy.auto} ({browserTimeZone})</option>
+          {TIME_ZONE_OPTIONS.map((option) => <option key={option} value={option}>{option}</option>)}
+        </select>
+      </section>
     </div>
   )
 }
@@ -235,6 +265,7 @@ function SettingsContent({
 function OptionButton({ active, onClick, label }: { active: boolean; onClick: () => void; label: string }) {
   return (
     <button
+      type="button"
       onClick={onClick}
       className={`btn-3d flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium border transition-colors ${
         active

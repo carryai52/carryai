@@ -46,7 +46,7 @@ export const TOKEN_PACKS = [
   { id: "tokens-100", amountKey: "tokens100" as TranslationKey },
 ] as const
 
-export type Currency = "USD" | "EUR" | "GBP" | "KZT" | "RUB" | "BRL" | "TRY" | "CAD" | "MXN" | "JPY" | "AUD" | "CHF"
+export type Currency = "USD" | "EUR" | "GBP" | "KZT" | "RUB" | "BRL" | "TRY" | "CAD" | "MXN" | "JPY" | "AUD" | "CHF" | "INR" | "PLN" | "SGD"
 export type CatalogProductId = `plan-${PlanId}` | (typeof TOKEN_PACKS)[number]["id"]
 
 export const CATALOG_PRICES: Record<Currency, Record<CatalogProductId, number>> = {
@@ -62,6 +62,9 @@ export const CATALOG_PRICES: Record<Currency, Record<CatalogProductId, number>> 
   JPY: { "plan-free": 0, "plan-pro": 2_990, "plan-high": 7_490, "tokens-10": 1_490, "tokens-50": 7_490, "tokens-100": 13_490 },
   AUD: { "plan-free": 0, "plan-pro": 29.99, "plan-high": 74.99, "tokens-10": 14.99, "tokens-50": 74.99, "tokens-100": 134.99 },
   CHF: { "plan-free": 0, "plan-pro": 17.99, "plan-high": 44.99, "tokens-10": 8.99, "tokens-50": 44.99, "tokens-100": 79.99 },
+  INR: { "plan-free": 0, "plan-pro": 1_699, "plan-high": 4_249, "tokens-10": 849, "tokens-50": 4_249, "tokens-100": 7_649 },
+  PLN: { "plan-free": 0, "plan-pro": 79.99, "plan-high": 199.99, "tokens-10": 39.99, "tokens-50": 199.99, "tokens-100": 359.99 },
+  SGD: { "plan-free": 0, "plan-pro": 25.99, "plan-high": 64.99, "tokens-10": 12.99, "tokens-50": 64.99, "tokens-100": 116.99 },
 }
 
 export function canPurchasePlan(plan: PlanDefinition, currentPlan: string): boolean {

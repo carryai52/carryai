@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
-import { detectSportsAnalysisIntent, inspectSportsAnalysisAnswer } from "./sports-response"
+import { createSportsAnalysisContract, detectSportsAnalysisIntent, inspectSportsAnalysisAnswer } from "./sports-response"
+import { createSportsToolEvidence } from "./sports-tool-policy"
 
 describe("sports analysis response contract", () => {
   it("recognizes a broad same-day betting request even without a named team or sport", () => {
@@ -80,6 +81,7 @@ describe("sports analysis response contract", () => {
         requiresProbabilities: true,
         requiresReasoning: true,
         requiresUncertainty: true,
+        requiresIndependentModel: false,
       }),
     ).toEqual([])
   })
@@ -92,6 +94,7 @@ describe("sports analysis response contract", () => {
         requiresProbabilities: true,
         requiresReasoning: true,
         requiresUncertainty: true,
+        requiresIndependentModel: false,
       }),
     ).toEqual([])
   })
@@ -104,6 +107,7 @@ describe("sports analysis response contract", () => {
         requiresProbabilities: true,
         requiresReasoning: true,
         requiresUncertainty: true,
+        requiresIndependentModel: false,
       }),
     ).toEqual([])
   })
@@ -120,5 +124,144 @@ describe("sports analysis response contract", () => {
     expect(inspectSportsAnalysisAnswer("Bugün planlanmış maç yok.", contract, evidence)).toContain(
       "available-matches",
     )
+  })
+
+  it("rejects bookmaker-derived percentages even when they sum to 100 and include caveats", () => {
+    const answer = "According to bookmakers and market consensus, France gets 40%, Draw 30%, Spain 30%. The market is the baseline for this estimate, while current form does not change the line. The main risk is uncertainty around the lineup; this is not guaranteed and odds can change."
+
+    expect(inspectSportsAnalysisAnswer(answer, createSportsAnalysisContract(true), [])).toEqual(
+      expect.arrayContaining(["independent-model", "market-derived-probabilities", "model-attribution"]),
+    )
+  })
+
+  it("accepts probabilities explicitly attributed to the independent AiCarry formula", () => {
+    const evidence = [
+      createSportsToolEvidence("searchUpcomingEvents", {
+        events: [{
+          id: "match-fr-es",
+          home: "France",
+          away: "Spain",
+          status: "scheduled",
+          startTime: "2099-07-20T18:00:00Z",
+          isUpcoming: true,
+        }],
+      }),
+      createSportsToolEvidence("calculateAiCarryForecast", {
+        eventId: "match-fr-es",
+        home: "France",
+        away: "Spain",
+        formulaVersion: "AiCarry Independent Model v1",
+        marketUsed: false,
+        probabilities: { France: 44, Draw: 28, Spain: 28 },
+      }),
+    ]
+    const answer = "My own AiCarry model estimate is France 44%, Draw 28%, Spain 28%. Recent form and opponent-adjusted strength give France a small edge, while the still-unconfirmed lineup limits how strongly availability can move the forecast. The likely score is 1:0 or 1:1. The main risk is late squad news, so confidence is medium and the result is not guaranteed."
+
+    expect(inspectSportsAnalysisAnswer(answer, createSportsAnalysisContract(true), evidence)).toEqual([])
+  })
+
+  it("rejects percentages that do not match the deterministic formula result", () => {
+    const evidence = [
+      createSportsToolEvidence("searchUpcomingEvents", {
+        events: [{
+          id: "match-fr-es",
+          home: "France",
+          away: "Spain",
+          status: "scheduled",
+          startTime: "2099-07-20T18:00:00Z",
+          isUpcoming: true,
+        }],
+      }),
+      createSportsToolEvidence("calculateAiCarryForecast", {
+        eventId: "match-fr-es",
+        home: "France",
+        away: "Spain",
+        formulaVersion: "AiCarry Independent Model v1",
+        marketUsed: false,
+        probabilities: { France: 44, Draw: 28, Spain: 28 },
+      }),
+    ]
+    const answer = "My own AiCarry model estimate is France 40%, Draw 30%, Spain 30%. Recent form and lineup availability give France a small edge, but uncertainty remains because team news can change. The likely score is 1:1. The main risk is late injury news, so this result is not guaranteed."
+
+    expect(inspectSportsAnalysisAnswer(answer, createSportsAnalysisContract(true), evidence)).toContain("probability-mismatch")
+  })
+
+  it("rejects percentages attached to the wrong outcome labels even when the multiset is unchanged", () => {
+    const evidence = [
+      createSportsToolEvidence("searchUpcomingEvents", {
+        events: [{
+          id: "match-fr-es",
+          home: "France",
+          away: "Spain",
+          status: "scheduled",
+          startTime: "2099-07-20T18:00:00Z",
+          isUpcoming: true,
+        }],
+      }),
+      createSportsToolEvidence("calculateAiCarryForecast", {
+        eventId: "match-fr-es",
+        home: "France",
+        away: "Spain",
+        formulaVersion: "AiCarry Independent Model v1",
+        marketUsed: false,
+        probabilities: { France: 44, Draw: 28, Spain: 28 },
+      }),
+    ]
+    const answer = "My own AiCarry model estimate is France 28%, Draw 44%, Spain 28%. Recent form and opponent-adjusted strength give France a small edge, while lineup availability remains uncertain. The likely score is 1:1. The main risk is late injury news, so this result is not guaranteed."
+
+    expect(inspectSportsAnalysisAnswer(answer, createSportsAnalysisContract(true), evidence)).toContain("probability-mismatch")
+  })
+
+  it("rejects a formula result that is not tied to a resolved non-market event", () => {
+    const evidence = [{
+      eventId: "invented-event",
+      home: "France",
+      away: "Spain",
+      formulaVersion: "AiCarry Independent Model v1",
+      marketUsed: false,
+      probabilities: { France: 44, Draw: 28, Spain: 28 },
+    }]
+    const answer = "My own AiCarry model estimate is France 44%, Draw 28%, Spain 28%. Recent form and opponent-adjusted strength give France an edge, while lineup availability remains uncertain. The likely score is 1:0. The main risk is late team news, so this result is not guaranteed."
+
+    expect(inspectSportsAnalysisAnswer(answer, createSportsAnalysisContract(true), evidence)).toContain("forecast-evidence")
+  })
+
+  it.each([
+    ["a finished fixture", createSportsToolEvidence("searchUpcomingEvents", {
+      events: [{
+        id: "ineligible-event",
+        home: "France",
+        away: "Spain",
+        status: "finished",
+        startTime: "2099-07-20T18:00:00Z",
+        isUpcoming: false,
+      }],
+    })],
+    ["a recent result", createSportsToolEvidence("searchFootballMatches", {
+      recentResults: [{
+        id: "ineligible-event",
+        home: "France",
+        away: "Spain",
+        status: "FT",
+        startTime: "2026-07-10T18:00:00Z",
+        isUpcoming: false,
+      }],
+    })],
+    ["raw web research", { webResearch: "ineligible-event is described as a future fixture" }],
+  ])("rejects forecast authorization from %s", (_label, resolverEvidence) => {
+    const evidence = [
+      resolverEvidence,
+      createSportsToolEvidence("calculateAiCarryForecast", {
+        eventId: "ineligible-event",
+        home: "France",
+        away: "Spain",
+        formulaVersion: "AiCarry Independent Model v1",
+        marketUsed: false,
+        probabilities: { France: 44, Draw: 28, Spain: 28 },
+      }),
+    ]
+    const answer = "My own AiCarry model estimate is France 44%, Draw 28%, Spain 28%. Recent form and opponent-adjusted strength give France a small edge, while lineup availability remains uncertain. The likely score is 1:0. The main risk is late team news, so this result is not guaranteed."
+
+    expect(inspectSportsAnalysisAnswer(answer, createSportsAnalysisContract(true), evidence)).toContain("forecast-evidence")
   })
 })

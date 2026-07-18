@@ -1,6 +1,8 @@
 import Whop from "@whop/sdk"
+import type { Lang } from "@/lib/preferences"
 import type { Currency } from "./catalog"
-import { BILLING_PRODUCTS, type CheckoutMode, type PaidProductId } from "./products"
+import { CURRENT_WHOP_CHECKOUT_POLICY_VERSION, isCurrentWhopCheckoutPolicy } from "./checkout-policy"
+import { BILLING_PRODUCTS, getCheckoutProductCopy, type CheckoutMode, type PaidProductId } from "./products"
 
 export const WHOP_METADATA_KEYS = {
   orderId: "billing_order_id",
@@ -8,7 +10,11 @@ export const WHOP_METADATA_KEYS = {
   productId: "aicarry_product_id",
   checkoutMode: "aicarry_checkout_mode",
   autoRenew: "aicarry_auto_renew",
+  locale: "aicarry_locale",
+  checkoutPolicyVersion: "aicarry_checkout_policy_version",
 } as const
+
+const WHOP_BRAND_LOGO_FILE_ID = "file_vYNBmcZlrqR7V"
 
 export function buildWhopRequestOptions(orderId: string): Whop.RequestOptions {
   return {
@@ -25,8 +31,9 @@ interface BuildWhopCheckoutParamsInput {
   autoRenew?: boolean
   companyId: string
   checkoutMode?: CheckoutMode
-  cryptoEnabled?: boolean
+  checkoutPolicyVersion?: number
   currency: Currency
+  locale?: Lang
   orderId: string
   productId: PaidProductId
   userId: string
@@ -38,26 +45,33 @@ export function buildWhopCheckoutParams({
   autoRenew = false,
   companyId,
   checkoutMode = "local",
-  cryptoEnabled = false,
+  checkoutPolicyVersion = CURRENT_WHOP_CHECKOUT_POLICY_VERSION,
   currency,
+  locale = "en",
   orderId,
   productId,
   userId,
 }: BuildWhopCheckoutParamsInput): Whop.CheckoutConfigurationCreateParams & {
   plan: Whop.CheckoutConfigurationCreateParams.CreateCheckoutSessionInputModePaymentWithPlan.Plan
 } {
-  if (checkoutMode === "crypto" && !cryptoEnabled) throw new Error("Whop crypto checkout is not enabled")
+  if (checkoutMode === "crypto") throw new Error("Whop crypto checkout is disabled")
+  if (!isCurrentWhopCheckoutPolicy(checkoutPolicyVersion)) throw new Error("Whop checkout policy is outdated")
   const product = BILLING_PRODUCTS[productId]
+  const productCopy = getCheckoutProductCopy(productId, locale)
   if (autoRenew && product.kind !== "plan") throw new Error("Only plan purchases can renew")
-  if (autoRenew && checkoutMode === "crypto") throw new Error("Whop crypto checkout does not support renewals")
   const whopCurrency = currency.toLowerCase() as Whop.Currency
   const baseUrl = appBaseUrl.replace(/\/$/, "")
-  const cryptoAllowed = !autoRenew && cryptoEnabled && (checkoutMode === "crypto" || whopCurrency === "usd")
 
   return {
     mode: "payment",
     currency: whopCurrency,
     allow_promo_codes: false,
+    checkout_styling: {
+      background_color: "#f7f7f5",
+      border_style: "rounded",
+      button_color: "#0a0a0a",
+      font_family: "system",
+    },
     source_url: baseUrl,
     redirect_url: `${baseUrl}/billing/complete?orderId=${encodeURIComponent(orderId)}`,
     metadata: {
@@ -66,6 +80,8 @@ export function buildWhopCheckoutParams({
       [WHOP_METADATA_KEYS.productId]: productId,
       [WHOP_METADATA_KEYS.checkoutMode]: checkoutMode,
       [WHOP_METADATA_KEYS.autoRenew]: autoRenew ? "true" : "false",
+      [WHOP_METADATA_KEYS.locale]: locale,
+      [WHOP_METADATA_KEYS.checkoutPolicyVersion]: String(checkoutPolicyVersion),
     },
     plan: {
       company_id: companyId,
@@ -75,12 +91,13 @@ export function buildWhopCheckoutParams({
       plan_type: autoRenew ? "renewal" : "one_time",
       release_method: "buy_now",
       override_tax_type: "inclusive",
-      title: product.title,
-      description: product.description,
+      title: productCopy.title,
+      description: productCopy.description,
       visibility: "hidden",
       // Checkout configurations are reusable. A unique, one-unit plan makes
       // each generated purchase URL single-use at Whop's own payment boundary.
       force_create_new_plan: true,
+      image: { id: WHOP_BRAND_LOGO_FILE_ID },
       stock: 1,
       ...(autoRenew
         ? { billing_period: product.accessDays, renewal_price: amount }
@@ -88,11 +105,11 @@ export function buildWhopCheckoutParams({
           ? { expiration_days: product.accessDays }
           : {}),
       payment_method_configuration: {
-        include_platform_defaults: checkoutMode === "local",
-        enabled: cryptoAllowed ? ["crypto"] : [],
-        // Whop documents crypto as one-time only. Explicitly suppress it on
-        // renewal plans even when the company enables it globally.
-        disabled: autoRenew ? ["crypto"] : [],
+        include_platform_defaults: true,
+        enabled: [],
+        // Platform defaults can include crypto even when we do not explicitly
+        // enable it. Disable it on every new checkout until the product opts in.
+        disabled: ["crypto"],
       },
       product_id: product.whopProductId,
     },
@@ -109,6 +126,8 @@ interface ExpectedWhopCheckoutInput {
 
 interface ExistingWhopCheckoutInput extends ExpectedWhopCheckoutInput {
   checkoutMode: CheckoutMode
+  checkoutPolicyVersion?: number
+  locale: Lang
   orderId: string
   userId: string
 }
@@ -161,6 +180,9 @@ export function selectExistingWhopCheckout<T>(
   checkouts: readonly T[],
   expected: ExistingWhopCheckoutInput,
 ): T | null {
+  const checkoutPolicyVersion = expected.checkoutPolicyVersion ?? CURRENT_WHOP_CHECKOUT_POLICY_VERSION
+  if (!isCurrentWhopCheckoutPolicy(checkoutPolicyVersion)) return null
+
   for (const checkout of checkouts) {
     if (!checkout || typeof checkout !== "object") continue
     const metadata = (checkout as Record<string, unknown>).metadata
@@ -170,13 +192,17 @@ export function selectExistingWhopCheckout<T>(
     const autoRenewMatches = expected.autoRenew
       ? metadataAutoRenew === true || metadataAutoRenew === "true"
       : metadataAutoRenew === false || metadataAutoRenew === "false" || metadataAutoRenew === undefined
+    const metadataLocale = values[WHOP_METADATA_KEYS.locale]
+    const localeMatches = metadataLocale === expected.locale || (expected.locale === "en" && metadataLocale === undefined)
 
     if (
       values[WHOP_METADATA_KEYS.orderId] === expected.orderId &&
       values[WHOP_METADATA_KEYS.userId] === expected.userId &&
       values[WHOP_METADATA_KEYS.productId] === expected.productId &&
       values[WHOP_METADATA_KEYS.checkoutMode] === expected.checkoutMode &&
+      values[WHOP_METADATA_KEYS.checkoutPolicyVersion] === String(checkoutPolicyVersion) &&
       autoRenewMatches &&
+      localeMatches &&
       isExpectedWhopCheckout(checkout, expected)
     ) {
       return checkout

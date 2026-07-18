@@ -5,10 +5,10 @@ import { describe, expect, it } from "vitest"
 describe("profile menu", () => {
   const source = readFileSync(join(process.cwd(), "components", "profile-menu.tsx"), "utf8")
 
-  it("opens support in the user's mail app with the support address prefilled", () => {
-    expect(source).toContain("mailto:support@aicarry.online?subject=")
-    expect(source).toContain('target="_self"')
-    expect(source).toContain('aria-label={t("support")}')
+  it("opens support with a copied-address fallback when no mail app handles mailto", () => {
+    expect(source).toContain("<SupportLink")
+    expect(source).toContain('context={{ kind: "general" }}')
+    expect(source).toContain("support@aicarry.online")
   })
 
   it("lets the signed-in user persist a nickname and avatar", () => {
@@ -16,5 +16,14 @@ describe("profile menu", () => {
     expect(source).toContain('method: "PATCH"')
     expect(source).toContain('accept="image/jpeg,image/png,image/webp"')
     expect(source).toContain("resizeAvatar")
+  })
+
+  it("adds only a compact timezone selector to the existing language and theme settings", () => {
+    expect(source).toContain("saveTimeZonePreference")
+    expect(source).toContain("TIME_ZONE_PREFERENCE_EVENT")
+    expect(source).toContain("resolvedOptions().timeZone")
+    expect(source).toContain('id="settings-time-zone"')
+    expect(source).not.toContain("savePreferredAnalysisMode")
+    expect(source).not.toContain("settings-sidebar")
   })
 })

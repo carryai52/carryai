@@ -4,8 +4,10 @@ import { billingOrder, user } from "@/lib/db/schema"
 import { shouldBlockPlanReplacement } from "./entitlement-policy"
 import { getChargeAmount, parseAcceptLanguage, resolveCurrency } from "./pricing"
 import { BILLING_PRODUCTS, type CheckoutMode, type PaidProductId } from "./products"
+import { CURRENT_WHOP_CHECKOUT_POLICY_VERSION, isCurrentWhopCheckoutPolicy } from "./checkout-policy"
 import { buildWhopCheckoutParams, buildWhopRequestOptions, getWhopClient, selectExistingWhopCheckout } from "./whop"
 import { normalizedPurchaseUrl } from "./checkout-url"
+import type { Lang } from "@/lib/preferences"
 
 const CHECKOUT_STALE_AFTER_MS = 5 * 60 * 1000
 const MAX_ACTIVE_CHECKOUTS_PER_USER = 10
@@ -37,6 +39,7 @@ interface CreateCheckoutInput {
   acceptLanguage: string | null
   autoRenew: boolean
   checkoutMode: CheckoutMode
+  locale: Lang
   productId: PaidProductId
   requestId: string
   userId: string
@@ -76,22 +79,23 @@ async function claimExistingOrder(order: typeof billingOrder.$inferSelect): Prom
   return claimed
 }
 
+function assertCurrentCheckoutPolicy(order: typeof billingOrder.$inferSelect) {
+  // Paid historical orders remain fulfillable and auditable. An unpaid legacy
+  // URL, however, must never be exposed again after payment policy changes.
+  if (order.status !== "paid" && !isCurrentWhopCheckoutPolicy(order.checkoutPolicyVersion)) {
+    throw new BillingCheckoutError("checkout_policy_outdated", 409)
+  }
+}
+
 export async function createCheckout(input: CreateCheckoutInput): Promise<CheckoutResult> {
-  const cryptoEnabled = process.env.WHOP_CRYPTO_ENABLED === "true"
   const requestedProduct = BILLING_PRODUCTS[input.productId]
   if (input.autoRenew && requestedProduct.kind !== "plan") {
     throw new BillingCheckoutError("auto_renew_not_available", 400)
   }
-  if (input.autoRenew && input.checkoutMode === "crypto") {
-    throw new BillingCheckoutError("auto_renew_crypto_not_available", 400)
+  if (input.checkoutMode === "crypto") {
+    throw new BillingCheckoutError("crypto_checkout_disabled", 400)
   }
-  if (input.checkoutMode === "crypto" && !cryptoEnabled) {
-    throw new BillingCheckoutError("crypto_checkout_unavailable", 503)
-  }
-  const currency =
-    input.checkoutMode === "crypto"
-      ? "USD"
-      : resolveCurrency(input.countryCode, parseAcceptLanguage(input.acceptLanguage))
+  const currency = resolveCurrency(input.countryCode, parseAcceptLanguage(input.acceptLanguage))
   const amount = getChargeAmount(input.productId, currency)
   const [existingRequest] = await db
     .select()
@@ -105,10 +109,12 @@ export async function createCheckout(input: CreateCheckoutInput): Promise<Checko
     if (
       existingRequest.productId !== input.productId ||
       existingRequest.checkoutMode !== input.checkoutMode ||
+      existingRequest.locale !== input.locale ||
       existingRequest.autoRenew !== input.autoRenew
     ) {
       throw new BillingCheckoutError("request_id_reused", 409)
     }
+    assertCurrentCheckoutPolicy(existingRequest)
     if (existingRequest.status === "ready" || existingRequest.status === "paid") {
       return storedCheckoutResult(existingRequest)
     }
@@ -153,6 +159,8 @@ export async function createCheckout(input: CreateCheckoutInput): Promise<Checko
             eq(billingOrder.userId, input.userId),
             eq(billingOrder.productId, input.productId),
             eq(billingOrder.checkoutMode, input.checkoutMode),
+            eq(billingOrder.locale, input.locale),
+            eq(billingOrder.checkoutPolicyVersion, CURRENT_WHOP_CHECKOUT_POLICY_VERSION),
             eq(billingOrder.autoRenew, input.autoRenew),
             eq(billingOrder.currency, currency),
             eq(billingOrder.amount, amount),
@@ -171,6 +179,7 @@ export async function createCheckout(input: CreateCheckoutInput): Promise<Checko
             and(
               eq(billingOrder.userId, input.userId),
               inArray(billingOrder.productId, ["plan-pro", "plan-high"]),
+              eq(billingOrder.checkoutPolicyVersion, CURRENT_WHOP_CHECKOUT_POLICY_VERSION),
               inArray(billingOrder.status, ["creating", "ready"]),
             ),
           )
@@ -186,6 +195,7 @@ export async function createCheckout(input: CreateCheckoutInput): Promise<Checko
         .where(
           and(
             eq(billingOrder.userId, input.userId),
+            eq(billingOrder.checkoutPolicyVersion, CURRENT_WHOP_CHECKOUT_POLICY_VERSION),
             inArray(billingOrder.status, ["creating", "ready"]),
           ),
         )
@@ -201,6 +211,8 @@ export async function createCheckout(input: CreateCheckoutInput): Promise<Checko
           requestId: input.requestId,
           productId: input.productId,
           checkoutMode: input.checkoutMode,
+          locale: input.locale,
+          checkoutPolicyVersion: CURRENT_WHOP_CHECKOUT_POLICY_VERSION,
           autoRenew: input.autoRenew,
           currency,
           amount,
@@ -229,10 +241,12 @@ export async function createCheckout(input: CreateCheckoutInput): Promise<Checko
       if (
         concurrent.productId !== input.productId ||
         concurrent.checkoutMode !== input.checkoutMode ||
+        concurrent.locale !== input.locale ||
         concurrent.autoRenew !== input.autoRenew
       ) {
         throw new BillingCheckoutError("request_id_reused", 409)
       }
+      assertCurrentCheckoutPolicy(concurrent)
       if (concurrent.status === "ready" || concurrent.status === "paid") {
         return storedCheckoutResult(concurrent)
       }
@@ -258,8 +272,10 @@ export async function createCheckout(input: CreateCheckoutInput): Promise<Checko
       amount: order.amount,
       autoRenew: order.autoRenew,
       checkoutMode: order.checkoutMode as CheckoutMode,
+      checkoutPolicyVersion: order.checkoutPolicyVersion,
       companyId,
       currency: order.currency as typeof currency,
+      locale: order.locale as Lang,
       orderId: order.id,
       productId: order.productId as PaidProductId,
       userId: order.userId,
@@ -282,8 +298,9 @@ export async function createCheckout(input: CreateCheckoutInput): Promise<Checko
         autoRenew: order.autoRenew,
         companyId,
         checkoutMode: order.checkoutMode as CheckoutMode,
-        cryptoEnabled,
+        checkoutPolicyVersion: order.checkoutPolicyVersion,
         currency: order.currency as typeof currency,
+        locale: order.locale as Lang,
         orderId: order.id,
         productId: order.productId as PaidProductId,
         userId: order.userId,

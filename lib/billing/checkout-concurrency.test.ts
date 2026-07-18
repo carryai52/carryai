@@ -33,4 +33,15 @@ describe("checkout admission concurrency", () => {
     expect(reconciliation).toBeGreaterThanOrEqual(0)
     expect(providerCreate).toBeGreaterThan(reconciliation)
   })
+
+  it("guards exact request ids and every reusable checkout query with the current policy", () => {
+    const exactPolicyGuard = source.indexOf("assertCurrentCheckoutPolicy(existingRequest)")
+    const exactReadyReturn = source.indexOf("return storedCheckoutResult(existingRequest)")
+    const policyFilters = source.match(/eq\(billingOrder\.checkoutPolicyVersion, CURRENT_WHOP_CHECKOUT_POLICY_VERSION\)/g) ?? []
+
+    expect(exactPolicyGuard).toBeGreaterThanOrEqual(0)
+    expect(exactReadyReturn).toBeGreaterThan(exactPolicyGuard)
+    expect(policyFilters).toHaveLength(3)
+    expect(source).toContain("checkoutPolicyVersion: CURRENT_WHOP_CHECKOUT_POLICY_VERSION")
+  })
 })

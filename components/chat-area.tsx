@@ -13,8 +13,20 @@ import { useI18n, type TranslationKey } from "@/lib/i18n"
 import { MODE_COST, selectAffordableMode } from "@/lib/ai/chat-policy"
 import type { AnalysisMode, CarryUIMessage, ClarificationOption, UsageData } from "@/lib/ai/types"
 import { resolveClarificationAction } from "@/lib/ai/clarification"
+import { resolveClientTimeZone, TIME_ZONE_PREFERENCE_EVENT } from "@/lib/preferences"
 
 const chatTransport = new DefaultChatTransport({ api: "/api/chat" })
+
+interface FeaturedMatch {
+  id: string
+  sport: string
+  tournament: string
+  home: string
+  away: string
+  startTime: string
+  label: string
+  prompt: string
+}
 
 const ANALYSIS_MODES: { id: AnalysisMode; labelKey: TranslationKey; descKey: TranslationKey }[] = [
   { id: "instant", labelKey: "analysisInstant", descKey: "analysisInstantDesc" },
@@ -32,6 +44,8 @@ export function ChatArea({ initialTokens, guest = false }: { initialTokens: numb
   const [modeMenuOpen, setModeMenuOpen] = useState(false)
   const [tokensError, setTokensError] = useState(false)
   const [clarificationPlaceholder, setClarificationPlaceholder] = useState<string | null>(null)
+  const [featuredMatch, setFeaturedMatch] = useState<FeaturedMatch | null>(null)
+  const [timeZone, setTimeZone] = useState<string | null>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const modeMenuRef = useRef<HTMLDivElement>(null)
   const chatIdRef = useRef<number | null>(null)
@@ -60,6 +74,15 @@ export function ChatArea({ initialTokens, guest = false }: { initialTokens: numb
   }, [analysisMode, guest, selectedCost, tokens])
 
   useEffect(() => {
+    const applyTimeZone = () => {
+      setTimeZone(resolveClientTimeZone())
+    }
+    applyTimeZone()
+    window.addEventListener(TIME_ZONE_PREFERENCE_EVENT, applyTimeZone)
+    return () => window.removeEventListener(TIME_ZONE_PREFERENCE_EVENT, applyTimeZone)
+  }, [])
+
+  useEffect(() => {
     if (!modeMenuOpen) return
     const close = (event: MouseEvent) => {
       if (modeMenuRef.current && !modeMenuRef.current.contains(event.target as Node)) setModeMenuOpen(false)
@@ -67,6 +90,39 @@ export function ChatArea({ initialTokens, guest = false }: { initialTokens: numb
     document.addEventListener("mousedown", close)
     return () => document.removeEventListener("mousedown", close)
   }, [modeMenuOpen])
+
+  useEffect(() => {
+    if (!timeZone) return
+    const controller = new AbortController()
+    let refreshTimer: number | undefined
+    let active = true
+    const loadFeaturedMatch = async () => {
+      let refreshDelay = 5 * 60 * 1000
+      try {
+        const response = await fetch(`/api/sports/featured-match?locale=${encodeURIComponent(lang)}&timeZone=${encodeURIComponent(timeZone)}`, {
+          cache: "no-store",
+          signal: controller.signal,
+        })
+        if (!response.ok) return
+        const payload = await response.json() as { match?: FeaturedMatch | null; refreshAt?: string }
+        setFeaturedMatch(payload.match ?? null)
+        const refreshAt = payload.refreshAt ? Date.parse(payload.refreshAt) : Number.NaN
+        if (Number.isFinite(refreshAt)) {
+          refreshDelay = Math.min(Math.max(refreshAt - Date.now(), 30_000), 5 * 60 * 1000)
+        }
+      } catch (error) {
+        if (!(error instanceof DOMException && error.name === "AbortError")) setFeaturedMatch(null)
+      } finally {
+        if (active) refreshTimer = window.setTimeout(loadFeaturedMatch, refreshDelay)
+      }
+    }
+    void loadFeaturedMatch()
+    return () => {
+      active = false
+      controller.abort()
+      if (refreshTimer !== undefined) window.clearTimeout(refreshTimer)
+    }
+  }, [lang, timeZone])
 
   const resizeInput = () => {
     const element = inputRef.current
@@ -87,7 +143,7 @@ export function ChatArea({ initialTokens, guest = false }: { initialTokens: numb
       return
     }
     setTokensError(false)
-    sendMessage({ text: trimmed }, { body: { mode: analysisMode, chatId: chatIdRef.current ?? undefined, locale: lang, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone } })
+    sendMessage({ text: trimmed }, { body: { mode: analysisMode, chatId: chatIdRef.current ?? undefined, locale: lang, timeZone: timeZone ?? resolveClientTimeZone() } })
     setInputValue("")
     setClarificationPlaceholder(null)
     requestAnimationFrame(resizeInput)
@@ -98,7 +154,7 @@ export function ChatArea({ initialTokens, guest = false }: { initialTokens: numb
       setTokensError(!canSend)
       return
     }
-    regenerate({ body: { mode: analysisMode, chatId: chatIdRef.current ?? undefined, regenerate: true, locale: lang, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone } })
+    regenerate({ body: { mode: analysisMode, chatId: chatIdRef.current ?? undefined, regenerate: true, locale: lang, timeZone: timeZone ?? resolveClientTimeZone() } })
   }
 
   const startNewChat = () => {
@@ -161,7 +217,7 @@ export function ChatArea({ initialTokens, guest = false }: { initialTokens: numb
             <h1 className="mt-1 text-3xl font-semibold tracking-tight text-foreground sm:text-4xl">{t("title")}</h1>
             <p className="mt-3 max-w-lg text-sm leading-6 text-muted-foreground">{t("chatSubtitle")}</p>
             <div className="mt-7 flex max-w-2xl flex-wrap justify-center gap-2.5">
-              <button className="btn-3d btn-glow rounded-full border border-border/70 bg-gradient-to-br from-secondary/95 to-secondary/70 px-4 py-2 text-sm font-medium text-secondary-foreground shadow-lg backdrop-blur-sm hover:from-secondary/80 hover:to-accent" onClick={() => insertPrompt(t("quickWhoWins"))}><Trophy className="mr-2 inline h-4 w-4" />{t("quickWhoWins")}</button>
+              <button title={featuredMatch?.label} className="btn-3d btn-glow max-w-full rounded-full border border-border/70 bg-gradient-to-br from-secondary/95 to-secondary/70 px-4 py-2 text-sm font-medium text-secondary-foreground shadow-lg backdrop-blur-sm hover:from-secondary/80 hover:to-accent" onClick={() => insertPrompt(featuredMatch?.prompt ?? t("quickWhoWins"))}><Trophy className="mr-2 inline h-4 w-4" />{featuredMatch?.label ?? t("quickWhoWins")}</button>
               <button className="btn-3d btn-glow rounded-full border border-border/70 bg-gradient-to-br from-secondary/95 to-secondary/70 px-4 py-2 text-sm font-medium text-secondary-foreground shadow-lg backdrop-blur-sm hover:from-secondary/80 hover:to-accent" onClick={() => insertPrompt(t("quickBestBet"))}><TrendingUp className="mr-2 inline h-4 w-4" />{t("quickBestBetShort")}</button>
               <button className="btn-3d btn-glow rounded-full border border-border/70 bg-gradient-to-br from-secondary/95 to-secondary/70 px-4 py-2 text-sm font-medium text-secondary-foreground shadow-lg backdrop-blur-sm hover:from-secondary/80 hover:to-accent" onClick={() => insertPrompt(t("quickAnalysis"))}><BarChart3 className="mr-2 inline h-4 w-4" />{t("quickAnalysisShort")}</button>
             </div>

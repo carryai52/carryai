@@ -14,7 +14,63 @@ export const LANGUAGE_OPTIONS: ReadonlyArray<{ id: Lang; label: string }> = [
 
 export const LANG_STORAGE_KEY = "app-lang"
 export const THEME_STORAGE_KEY = "app-theme"
+export const TIME_ZONE_STORAGE_KEY = "app-time-zone"
+export const TIME_ZONE_PREFERENCE_EVENT = "aicarry:time-zone-preference"
 export const RUSSIAN_UI_LOCALES = ["ru", "uk", "be", "kk", "ky", "uz", "tg"] as const
+
+export const TIME_ZONE_OPTIONS = [
+  "UTC",
+  "Asia/Qyzylorda",
+  "Asia/Almaty",
+  "Europe/Moscow",
+  "Europe/London",
+  "America/New_York",
+] as const
+
+type ReadableStorage = { getItem: (key: string) => string | null }
+type WritableStorage = { setItem: (key: string, value: string) => void }
+
+function browserStorage(): Storage | null {
+  return typeof window === "undefined" ? null : window.localStorage
+}
+
+function isIanaTimeZone(value: unknown): value is string {
+  if (typeof value !== "string" || !value || value.length > 80) return false
+  try {
+    new Intl.DateTimeFormat("en", { timeZone: value }).format()
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function readTimeZonePreference(storage: ReadableStorage | null = browserStorage()): string {
+  try {
+    const saved = storage?.getItem(TIME_ZONE_STORAGE_KEY)
+    return saved === "auto" || isIanaTimeZone(saved) ? saved : "auto"
+  } catch {
+    return "auto"
+  }
+}
+
+export function saveTimeZonePreference(preference: string, storage: WritableStorage | null = browserStorage()) {
+  if (preference !== "auto" && !isIanaTimeZone(preference)) return
+  try {
+    storage?.setItem(TIME_ZONE_STORAGE_KEY, preference)
+  } catch {
+    // Restricted browser modes can deny localStorage; current UI state still works.
+  }
+}
+
+export function resolvePreferredTimeZone(preference: string, browserTimeZone: string): string {
+  const fallback = isIanaTimeZone(browserTimeZone) ? browserTimeZone : "UTC"
+  return preference === "auto" ? fallback : isIanaTimeZone(preference) ? preference : fallback
+}
+
+export function resolveClientTimeZone(): string {
+  const browserTimeZone = typeof Intl === "undefined" ? "UTC" : Intl.DateTimeFormat().resolvedOptions().timeZone
+  return resolvePreferredTimeZone(readTimeZonePreference(), browserTimeZone)
+}
 
 export function detectPreferredLang(languages: readonly string[], saved?: string | null): Lang {
   if (SUPPORTED_LANGS.includes(saved as Lang)) return saved as Lang

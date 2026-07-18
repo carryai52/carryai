@@ -21,7 +21,17 @@ import {
   inspectSportsAnalysisAnswer,
   sportsAnalysisRepairInstructions,
 } from "@/lib/ai/sports-response"
+import { forecastEvidenceReferencesAreGrounded } from "@/lib/ai/forecast-engine"
 import { sportsTools } from "@/lib/ai/sports-tools"
+import {
+  allowedSportsTools,
+  collectEligibleUpcomingEventIds,
+  createSportsToolEvidence,
+  evidenceAuthorizesUpcomingForecast,
+  isSportsMarketTool,
+  SPORTS_FORECAST_TOOL_NAME,
+} from "@/lib/ai/sports-tool-policy"
+import { researchSportsWebContext } from "@/lib/ai/web-research"
 import { createRequestContext, languageRule, preferRussianForCyrillicMessage, type RequestContext } from "@/lib/ai/request-context"
 import type { AnalysisMode, CarryUIMessage } from "@/lib/ai/types"
 import { auth } from "@/lib/auth"
@@ -44,6 +54,25 @@ const SOURCE_LINKS: Record<string, string> = {
   "API-Football": "https://www.api-football.com/",
   TheSportsDB: "https://www.thesportsdb.com/",
   "The Odds API": "https://the-odds-api.com/",
+}
+
+type SportsToolName = keyof typeof sportsTools
+
+const ALL_SPORTS_TOOL_NAMES = Object.keys(sportsTools) as SportsToolName[]
+
+function requestsMarketComparison(text: string): boolean {
+  return /(?:ставк|коэфф|букмек|рыночн|валу|переоцен|недооцен|odds|bookmaker|market|value\s*bet|best\s*bet|what\s+to\s+bet|cuotas?|apuesta|quoten?|wetten?|cotes?|pari|odds|aposta|oranlar|bahis)/iu.test(text)
+}
+
+function forecastIdentity(value: unknown): { eventId: string; home: string; away: string } | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null
+  const record = value as Record<string, unknown>
+  return record.formulaVersion === "AiCarry Independent Model v1" &&
+    typeof record.eventId === "string" &&
+    typeof record.home === "string" &&
+    typeof record.away === "string"
+    ? { eventId: record.eventId, home: record.home, away: record.away }
+    : null
 }
 
 function collectSourceNames(value: unknown, target: Set<string>) {
@@ -90,14 +119,13 @@ Analyze the user's message and conversation history to extract:
 2. The sport/discipline. Many organizations (NAVI, FaZe, Team Liquid, Virtus.pro) compete in multiple games (CS2, Dota 2, etc).
 3. Whether clarification is needed.
 
-Clarification can be about ANYTHING that materially changes the analysis, not only the sport:
-- Ambiguous discipline: "CS2 матч NAVI vs Astralis" / "Dota 2 матч"
-- Ambiguous team: "реал" -> "Реал Мадрид" / "Реал Сосьедад"; national team vs club; men's vs women's team
-- Multiple upcoming meetings of the same teams (group stage today vs final next week): offer the specific matches
-- Ambiguous tournament/format if it changes the analysis (bo1 vs bo3, friendly vs official)
+Clarification is a last resort. The analysis stage has a live 30-day event resolver and must search it before asking about sport, gender, tournament, date or format.
+- When two recognizable participants are named, set clarificationNeeded=false even if sport, gender or tournament is uncertain. The event resolver will select the strongest real upcoming match and state the assumption.
+- Ask only when fewer than two usable participants are present and the missing identity makes a live search impossible.
+- Never split one request into a sport -> gender -> tournament clarification chain.
 
 Rules:
-- Ask a clarification ONLY when the ambiguity genuinely affects the prediction and the history doesn't resolve it (confidence < 0.8). Never ask twice about the same thing.
+- Ask a clarification ONLY when a live event cannot be searched without one missing participant. Never ask twice about the same thing.
 - If teams are clear and the discipline is obvious or was already clarified earlier in the conversation, set clarificationNeeded=false.
 - If the message is a general question not about a match (greeting, question about the service), set isMatchQuery=false and clarificationNeeded=false.
 - Always write clarificationQuestion and options in the SAME LANGUAGE as the user's message.
@@ -140,26 +168,26 @@ ${langRule}
 ${userContext}
 
 CORE RULES:
-1. ALWAYS produce a prediction with win probabilities summing to 100%. NEVER refuse, never say "not enough information". The ONLY exception: when you cannot identify WHICH match the user means (rule 2) — then ask one clarifying question instead.
-2. FIRST identify the exact match via tools. Name the match at the start — but take the tournament, stage and date STRICTLY from the fetched fixture data (the "tournament" and "round" fields). NEVER guess or assume the competition name: if the data says FIFA World Cup, say ЧМ; if it says UEFA Euro Qualifiers, say квалификация Евро. If tools returned NO upcoming fixture between these teams, DO NOT analyze a hypothetical matchup — instead ask the user a short clarifying question: which match do they mean? If tools returned other upcoming fixtures for these teams, list them as options ("В ближайшее время я вижу у Англии матч с Сербией 15 июня и с Андоррой 18 июня — какой из них вас интересует? Или вы про другую встречу?"). This clarification replaces the prediction — no probabilities in that case.
+1. ALWAYS produce a prediction with win probabilities summing to 100%. Every prediction MUST first resolve a real event through a non-market schedule tool, then call calculateAiCarryForecast with that exact event ID after gathering verified non-market sporting evidence. Copy its probabilities exactly; never calculate percentages from bookmaker odds.
+2. FIRST identify the exact match via live tools. When two participants are named, search searchUpcomingEvents across the next 30 days before asking anything. If one real high-profile candidate is found, select it, state the tournament/date assumption and analyze it without asking sport, gender or tournament questions. Ask one combined clarification only when multiple equally plausible real events remain or no real event can be identified. Name tournament, stage and date strictly from fetched evidence; never invent them.
 3. Write ONE coherent, flowing story — explain WHY the numbers are what they are, weaving form, head-to-head and context together. No rigid sections, no "Team form:" headers. Short paragraphs, natural flow.
-4. Bold the probabilities once, early: "**Англия: 75%** — **Норвегия: 25%**". Every number must follow from fetched data — do not invent statistics. Use whole percentages; false precision is not confidence.
+4. Bold the probabilities once, early and explicitly attribute them to yourself: "По моей модели AiCarry: **Англия 75% — Норвегия 25%**". These are AiCarry Independent Model v1 probabilities, not the bookmaker market. Use whole percentages and copy the formula result exactly.
 5. Include the most likely scoreline(s): "самый вероятный счёт — 2:1 или 2:0" (esports: "2:0 или 2:1 по картам").
-6. EVIDENCE ORDER: exact fixture identity and date first; then vig-free market consensus when available; then recent form; then head-to-head. Head-to-head from old seasons is weak evidence. Do not double-count the same signal.
+6. EVIDENCE ORDER: exact fixture identity/date; official current sources and public verified social posts; long-term team strength; opponent-adjusted recent form; efficiency; confirmed availability; venue/rest/travel; matchup; recent comparable head-to-head. Head-to-head from old seasons is weak evidence. Do not double-count a signal.
 7. Injuries, confirmed lineups, roster changes and breaking news may be used ONLY when they are explicitly present in fetched current data. Never reconstruct them from model memory. If they are unavailable, say briefly that they are not verified and do not use them to move the probabilities.
 8. NEVER mention tools, functions, APIs, errors or internal mechanics. If current data is incomplete, be transparent about lower confidence and base the estimate only on the verified facts returned. Never invent a tournament, fixture, statistic, injury, lineup or bookmaker number.
-9. CALIBRATION: when marketConsensus is present, treat its vig-free probabilities as the neutral baseline. Move away from it only when recent verified evidence supports the adjustment, and explain that evidence. Market probability is a reference point, not proof.
-10. Be objective — this is analytics, not betting advice. If the user asks about bets/handicaps, you may discuss which outcomes look over- or under-priced, but frame it as analysis, add that odds move and nothing is guaranteed.
-11. DAILY FOOTBALL SLATE: for “today”, “tomorrow”, “best match” or “best bet” without named teams, call getFootballDailySlate FIRST with the requested local date and timezone ${context.timeZone}. It searches the whole API-Football date, not one league. Never present one getMatchOdds sportKey as the complete football schedule. State how many fixtures and leagues the daily tool actually returned. For a bet or upcoming recommendation, choose only a match where isUpcoming is true; never recommend a finished, live, cancelled or postponed fixture.
-12. Do not repeatedly announce missing data. If verified form, lineups or head-to-head are unavailable, mention the limitation once at most, lower confidence, and continue from verified fixture and market evidence. Never translate a provider limitation into “there is only one match”.
-13. In HIGH or FULL mode, when API-Football cannot provide recent team form, use searchAnyTeam once per named team as the verified fallback. In shorter modes, do not waste the whole answer apologizing for unavailable form; use the strongest verified market and fixture evidence instead.
-14. A list of bookmaker prices is source material, NOT a finished answer. For every analyzed match, convert the market into vig-free probabilities for all mutually exclusive outcomes (home/draw/away in football; both sides in a two-way market), make them sum to 100%, explain the evidence that supports or changes that baseline, and name the main uncertainty. Never output an odds dump as the recommendation.
+9. INDEPENDENT FORMULA: calculateAiCarryForecast applies fixed weights — long-term strength 40%, opponent-adjusted recent form 20%, attack/defence or scoring efficiency 15%, confirmed availability 10%, venue/rest/travel context 10%, matchup/style/format 5%. Copy eventId only from an exact isUpcoming=true fixture returned by a non-market resolver. Every factor requires evidenceRefs with the exact provider/evidence-source/official URL and a scalar leaf evidencePath from that structured output. For structured evidence detail MUST be exactly "evidencePath=value" with no added claim. For public web research set evidencePath="webResearch" and copy a short exact factual phrase from the supplied research summary into detail. "AiCarry fixture registry" is identity-only and may support only the context factor; its path must identify the exact event, and never claim that a schedule supplied form, strength or statistics. Factor notes and evidenceRefs must contain no bookmaker, odds, betting-market, price or implied-probability language. Missing evidence lowers quality and shrinks the forecast toward neutral; never fill a missing factor with invented data.
+10. BOOKMAKER FIREWALL: freeze the AiCarry formula result before looking at any odds. Odds are never a feature, prior, baseline, calibration target or reason for changing your percentages. Only if the user explicitly asks about value, fetch odds afterward and compare the already-fixed AiCarry probability against the market in a separate sentence.
+11. DAILY FOOTBALL SCHEDULE: for “today”, “tomorrow”, “best match” or “best bet” without named teams, call getFootballDailySchedule FIRST with the requested local date and timezone ${context.timeZone}. It contains no bookmaker data and searches the whole API-Football date. State how many fixtures and leagues it returned. Choose only a match where isUpcoming is true; never recommend a finished, live, cancelled or postponed fixture.
+ 12. Do not repeatedly announce missing data. If verified form, lineups or head-to-head are unavailable, mention the limitation once at most, lower confidence, and continue from the verified fixture and available non-market evidence. Never translate a provider limitation into “there is only one match”.
+13. In HIGH or FULL mode, use the supplied current web research plus structured tools. Prefer official competition/club/player sources and public verified Instagram/Telegram pages; reputable analysts are secondary opinion only. Closed, private or unindexed content is unavailable and must never be claimed as read.
+14. Never output an odds dump. For betting/value questions, show the independent AiCarry percentages first, then optionally compare them with market-implied probabilities without changing the model result. Name the main evidence limitation and uncertainty.
 15. An unavailable provider or an unconfirmed empty result is NOT evidence that no games exist. If getFootballDailySlate reports totalFixtures or upcomingFixtures above zero, you must not say that there are no matches. If fallback.absenceConfirmed is false, say only that current schedule coverage could not be confirmed and try another relevant source. If fallback matches have market=null, fetch current H2H odds for the selected match before evaluating value.`
 
   const modes: Record<AnalysisMode, string> = {
     instant: `${base}
 
-MODE: INSTANT (1 token). Very short: identify the match, give probabilities, likely score and 2-3 sentences of reasoning. For a date-wide request, one getFootballDailySlate call is mandatory and already includes fixture and market coverage; otherwise minimize tool calls.`,
+MODE: INSTANT (1 token). Very short: identify the match, gather the strongest available non-market evidence, call calculateAiCarryForecast, then give its probabilities, likely score and 2-3 sentences of reasoning.`,
     medium: `${base}
 
 MODE: MEDIUM (3 tokens). Use 1-2 tool calls to find the match and recent form. A compact but lively answer: probabilities, likely score, the main reasons in 1-2 paragraphs.`,
@@ -168,7 +196,7 @@ MODE: MEDIUM (3 tokens). Use 1-2 tool calls to find the match and recent form. A
 MODE: HIGH (5 tokens). Use tools thoroughly: the exact fixture, both teams' recent form, head-to-head, and getFootballMatchContext for football. A full analytical story: probabilities, likely score, verified form and available confirmed team context — all as flowing text.`,
     full: `${base}
 
-MODE: FULL (10 tokens). Maximum depth: exact fixture, form of both teams, head-to-head, verified match context for football, AND bookmaker odds — call getMatchOdds (use listOddsSports first if unsure of the key) and compare your probabilities against marketConsensus. Also cover risks and upset scenarios. Still one coherent narrative, not sections.`,
+MODE: FULL (10 tokens). Maximum depth: exact fixture, 30-day schedule resolution, current official web/social research, long-term strength, opponent-adjusted form, efficiency, availability, rest/venue/travel, matchup and recent comparable head-to-head. Call calculateAiCarryForecast only after collecting that non-market evidence. Fetch odds only afterward and only when the user explicitly asks for betting value. Cover confidence, risks and upset scenarios in one coherent narrative.`,
   }
   return modes[mode] ?? modes.medium
 }
@@ -182,6 +210,16 @@ function lastUserText(messages: CarryUIMessage[]): string {
       .join(" ")
       .trim() ?? ""
   )
+}
+
+function recentConversationForResearch(messages: CarryUIMessage[]): string {
+  return messages.slice(-8).map((message) => {
+    const text = message.parts
+      ?.map((part) => part.type === "text" ? part.text : "")
+      .join(" ")
+      .trim()
+    return text ? `${message.role.toUpperCase()}: ${text}` : ""
+  }).filter(Boolean).join("\n")
 }
 
 /** Stable AI SDK message id used to make retries idempotent. */
@@ -280,6 +318,7 @@ export async function POST(req: Request) {
   if (
     classification?.isMatchQuery &&
     !sportsIntent.forceDailyFootballSlate &&
+    classification.teams.length < 2 &&
     classification.clarificationNeeded &&
     classification.clarificationOptions.length > 0
   ) {
@@ -329,6 +368,7 @@ export async function POST(req: Request) {
         let answer = ""
         let lastError: unknown
         const sourceNames = new Set<string>()
+        const sourceUrls = new Map<string, string>()
         let completed = false
         const queryKind: AnalystQueryKind = sportsIntent.isSportsAnalysis
           ? "analysis"
@@ -340,15 +380,29 @@ export async function POST(req: Request) {
         const shouldValidateSportsAnswer = queryKind === "analysis"
         const shouldGuardSportsEvidence = sportsIntent.isSportsQuery
         const shouldQualityGate = shouldValidateSportsAnswer || shouldGuardSportsEvidence
+        const allowMarketComparison = requestsMarketComparison(userText)
         const responseContract = shouldValidateSportsAnswer
           ? createSportsAnalysisContract(true)
           : sportsIntent.contract
+        const webResearch = queryKind === "general" ? null : await researchSportsWebContext({
+          locale: requestContext.locale,
+          localDate: requestContext.localDate,
+          mode,
+          query: recentConversationForResearch(messages) || userText,
+          queryKind,
+          timeZone: requestContext.timeZone,
+        })
+        webResearch?.sources.forEach((source) => sourceUrls.set(source.url, source.title))
+        const researchPrompt = webResearch?.summary
+          ? `\n\nCURRENT PUBLIC WEB RESEARCH (facts only; concrete URLs are shown separately to the user):\n${webResearch.summary}\nUse only claims supported by this research or structured tool evidence. Never copy a probability, betting line or unsupported social-media claim from web research.`
+          : ""
 
         for (const candidate of candidates) {
           const provider = candidate.label.split("-key")[0]
           const buffered: Array<ReturnType<typeof toUIMessageChunk<typeof sportsTools, CarryUIMessage>>> = []
           const validationBuffer: Array<ReturnType<typeof toUIMessageChunk<typeof sportsTools, CarryUIMessage>>> = []
-          const toolEvidence: unknown[] = []
+          const toolEvidence: unknown[] = webResearch ? [{ webResearch: webResearch.summary, sources: webResearch.sources }] : []
+          let forecastCompleted = false
           let visibleStarted = false
           const responseMessageId = crypto.randomUUID()
           answer = ""
@@ -357,19 +411,50 @@ export async function POST(req: Request) {
           try {
             const result = streamText({
               model: candidate.model,
-              system: analystPrompt(mode, requestContext, queryKind),
+              system: `${analystPrompt(mode, requestContext, queryKind)}${researchPrompt}`,
               messages: modelMessages,
               tools: sportsTools,
               stopWhen: isStepCount(maxToolSteps),
-              prepareStep: ({ stepNumber }) =>
-                sportsIntent.forceDailyFootballSlate && stepNumber === 0
-                  ? {
-                      activeTools: ["getFootballDailySlate"],
-                      toolChoice: { type: "tool", toolName: "getFootballDailySlate" },
-                    }
-                  : queryKind !== "general" && stepNumber === 0
-                    ? { toolChoice: "required" }
-                    : { toolChoice: "auto" },
+              prepareStep: ({ stepNumber, steps }) => {
+                if (sportsIntent.forceDailyFootballSlate && stepNumber === 0) {
+                  return {
+                    activeTools: ["getFootballDailySchedule"] as const,
+                    toolChoice: { type: "tool" as const, toolName: "getFootballDailySchedule" as const },
+                  }
+                }
+
+                const forecastCalled = steps.some((step) =>
+                  step.toolResults.some((toolResult) =>
+                    toolResult.toolName === SPORTS_FORECAST_TOOL_NAME &&
+                    forecastIdentity(toolResult.output) !== null,
+                  ),
+                )
+                const resolvedEventSeen = steps.some((step) =>
+                  step.toolResults.some((result) =>
+                    collectEligibleUpcomingEventIds(result.toolName, result.output).size > 0,
+                  ),
+                )
+                const activeTools = allowedSportsTools(ALL_SPORTS_TOOL_NAMES, {
+                  analysis: shouldValidateSportsAnswer,
+                  resolvedEventSeen,
+                  forecastCalled,
+                  allowMarketComparison,
+                })
+                if (shouldValidateSportsAnswer && !resolvedEventSeen) {
+                  return { activeTools, toolChoice: "required" as const }
+                }
+                // A prediction may not finish before its deterministic,
+                // market-independent formula has actually run. Market tools
+                // are absent until a resolved fixture and forecast both exist.
+                if (shouldValidateSportsAnswer && !forecastCalled) {
+                  return { activeTools, toolChoice: "required" as const }
+                }
+                if (shouldValidateSportsAnswer && !allowMarketComparison) {
+                  return { activeTools, toolChoice: "auto" as const }
+                }
+                if (queryKind !== "general" && stepNumber === 0) return { toolChoice: "required" as const }
+                return { toolChoice: "auto" as const }
+              },
               abortSignal: req.signal,
             })
 
@@ -378,8 +463,22 @@ export async function POST(req: Request) {
               if (part.type === "abort") throw new Error(part.reason ?? "analysis_aborted")
               if (part.type === "text-delta") answer += part.text
               if (part.type === "tool-result") {
+                if (isSportsMarketTool(part.toolName) && !forecastCompleted) {
+                  throw new Error("market_tool_before_independent_forecast")
+                }
+                if (part.toolName === SPORTS_FORECAST_TOOL_NAME) {
+                  if (forecastCompleted) throw new Error("independent_forecast_already_frozen")
+                  const forecast = forecastIdentity(part.output)
+                  if (!forecast || !evidenceAuthorizesUpcomingForecast(toolEvidence, forecast)) {
+                    throw new Error("independent_forecast_without_eligible_upcoming_event")
+                  }
+                  if (!forecastEvidenceReferencesAreGrounded(part.output, toolEvidence)) {
+                    throw new Error("independent_forecast_with_ungrounded_factor_evidence")
+                  }
+                  forecastCompleted = true
+                }
                 collectSourceNames(part.output, sourceNames)
-                toolEvidence.push(part.output)
+                toolEvidence.push(createSportsToolEvidence(part.toolName, part.output))
               }
 
               const uiPart = toUIMessageChunk<typeof sportsTools, CarryUIMessage>(part, {
@@ -460,7 +559,11 @@ export async function POST(req: Request) {
         })
         finalized = true
 
-        if (sourceNames.size > 0) writer.write({ type: "data-sources", data: { items: [...sourceNames].map((title) => ({ title, url: SOURCE_LINKS[title] })) } })
+        const sourceItems = [
+          ...[...sourceUrls].map(([url, title]) => ({ title, url })),
+          ...[...sourceNames].map((title) => ({ title, url: SOURCE_LINKS[title] })),
+        ].filter((source, index, all) => all.findIndex((candidate) => candidate.url === source.url) === index)
+        if (sourceItems.length > 0) writer.write({ type: "data-sources", data: { items: sourceItems } })
         writer.write({ type: "data-usage", data: { remainingTokens: reservation.remainingTokens, charged: cost } })
         writer.write({ type: "data-chatId", data: { chatId: activeChatId } })
       } catch (error) {

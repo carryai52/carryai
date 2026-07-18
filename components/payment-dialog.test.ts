@@ -21,12 +21,13 @@ function loadHelper<T>(name: string): T {
   return runtimeModule.exports[name] as T
 }
 
-type CheckoutMode = "local" | "crypto"
-type CheckoutRequest = Readonly<{ productId: string; requestId: string; checkoutMode: CheckoutMode; autoRenew: boolean }>
+type CheckoutMode = "local"
+type CheckoutRequest = Readonly<{ productId: string; requestId: string; checkoutMode: CheckoutMode; language: string; autoRenew: boolean }>
 const getOrCreateCheckoutRequest = loadHelper<(
   current: CheckoutRequest | null,
   productId: string,
   checkoutMode: CheckoutMode,
+  language: string,
   autoRenew: boolean,
   createRequestId: () => string,
 ) => CheckoutRequest>("getOrCreateCheckoutRequest")
@@ -36,20 +37,23 @@ describe("Whop checkout handoff", () => {
   it("keeps independent request IDs per mode and replaces them when the product changes", () => {
     const createRequestId = vi.fn()
       .mockReturnValueOnce("request-plan-pro-local")
-      .mockReturnValueOnce("request-plan-pro-crypto")
+      .mockReturnValueOnce("request-plan-pro-one-time")
       .mockReturnValueOnce("request-tokens-10-local")
+      .mockReturnValueOnce("request-plan-pro-english")
 
-    const local = getOrCreateCheckoutRequest(null, "plan-pro", "local", true, createRequestId)
-    const localRetry = getOrCreateCheckoutRequest(local, "plan-pro", "local", true, createRequestId)
-    const oneTime = getOrCreateCheckoutRequest(localRetry, "plan-pro", "local", false, createRequestId)
-    const oneTimeRetry = getOrCreateCheckoutRequest(oneTime, "plan-pro", "local", false, createRequestId)
-    const nextProduct = getOrCreateCheckoutRequest(localRetry, "tokens-10", "local", false, createRequestId)
+    const local = getOrCreateCheckoutRequest(null, "plan-pro", "local", "ru", true, createRequestId)
+    const localRetry = getOrCreateCheckoutRequest(local, "plan-pro", "local", "ru", true, createRequestId)
+    const oneTime = getOrCreateCheckoutRequest(localRetry, "plan-pro", "local", "ru", false, createRequestId)
+    const oneTimeRetry = getOrCreateCheckoutRequest(oneTime, "plan-pro", "local", "ru", false, createRequestId)
+    const nextProduct = getOrCreateCheckoutRequest(localRetry, "tokens-10", "local", "ru", false, createRequestId)
+    const changedLanguage = getOrCreateCheckoutRequest(localRetry, "plan-pro", "local", "en", true, createRequestId)
 
     expect(localRetry).toBe(local)
     expect(oneTimeRetry).toBe(oneTime)
-    expect(oneTime).toEqual({ productId: "plan-pro", requestId: "request-plan-pro-crypto", checkoutMode: "local", autoRenew: false })
-    expect(nextProduct).toEqual({ productId: "tokens-10", requestId: "request-tokens-10-local", checkoutMode: "local", autoRenew: false })
-    expect(createRequestId).toHaveBeenCalledTimes(3)
+    expect(oneTime).toEqual({ productId: "plan-pro", requestId: "request-plan-pro-one-time", checkoutMode: "local", language: "ru", autoRenew: false })
+    expect(nextProduct).toEqual({ productId: "tokens-10", requestId: "request-tokens-10-local", checkoutMode: "local", language: "ru", autoRenew: false })
+    expect(changedLanguage).toEqual({ productId: "plan-pro", requestId: "request-plan-pro-english", checkoutMode: "local", language: "en", autoRenew: true })
+    expect(createRequestId).toHaveBeenCalledTimes(4)
   })
 
   it("renders one checkout button and an opt-in renewal control only for plans", () => {
@@ -65,6 +69,20 @@ describe("Whop checkout handoff", () => {
     expect(source).not.toContain('t("paymentSecure")')
     expect(source).not.toContain('t("paymentReadyLocal")')
     expect(source).not.toContain('t("paymentContinueCrypto")')
+  })
+
+  it("opens payment support with the selected product, price, and renewal context", () => {
+    expect(source).toContain("<SupportLink")
+    expect(source).toContain('kind: "payment"')
+    expect(source).toContain("productId: item.id")
+    expect(source).toContain("productName: item.name")
+    expect(source).toContain("price: item.price")
+    expect(source).toContain("autoRenew")
+  })
+
+  it("discards a failed checkout request so retrying uses a fresh idempotency key", () => {
+    const catchBlock = source.slice(source.indexOf("} catch (checkoutError)"), source.indexOf("setLoadingMode(null)") + "setLoadingMode(null)".length)
+    expect(catchBlock).toContain("checkoutRequestRef.current = null")
   })
 
   it.each([

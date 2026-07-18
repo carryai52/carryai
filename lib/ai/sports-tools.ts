@@ -2,6 +2,12 @@ import { tool } from "ai"
 import { z } from "zod"
 import { summarizeH2HMarket } from "./odds"
 import { formatEventTime, isValidIanaTimeZone } from "../localization"
+import {
+  calculateAiCarryForecast,
+  FIXTURE_IDENTITY_EVIDENCE_SOURCE,
+  FORECAST_FACTOR_WEIGHTS,
+} from "./forecast-engine"
+import { formatOddsApiTimestamp, normalizeUpcomingEvents, type UpcomingSport } from "./upcoming-events"
 
 const toolTimeoutMs = Math.min(Math.max(Number(process.env.CARRY_TOOL_TIMEOUT_MS) || 10_000, 2_000), 30_000)
 const dailyOddsPageLimit = Math.min(Math.max(Number(process.env.CARRY_DAILY_ODDS_PAGE_LIMIT) || 12, 1), 30)
@@ -197,15 +203,19 @@ function collectKeys(prefix: string): string[] {
 async function fetchWithKeyRotation(
   buildRequest: (key: string) => { url: string; headers?: Record<string, string> },
   keyPrefix: string,
+  options: { deadline?: number; timeoutMs?: number } = {},
 ): Promise<unknown> {
   const keys = collectKeys(keyPrefix)
   if (keys.length === 0) return { error: `No ${keyPrefix} configured` }
 
   let lastStatus = 0
   for (const key of keys) {
+    const remainingMs = options.deadline ? options.deadline - Date.now() : Number.POSITIVE_INFINITY
+    if (remainingMs <= 0) return { error: `${keyPrefix} request deadline exceeded` }
     try {
       const { url, headers } = buildRequest(key)
-      const res = await fetch(url, { headers, cache: "no-store", signal: AbortSignal.timeout(toolTimeoutMs) })
+      const timeoutMs = Math.max(1, Math.min(toolTimeoutMs, options.timeoutMs ?? toolTimeoutMs, remainingMs))
+      const res = await fetch(url, { headers, cache: "no-store", signal: AbortSignal.timeout(timeoutMs) })
       if (res.ok) return await res.json()
       lastStatus = res.status
       // rotate only on auth/rate-limit errors; other errors won't be fixed by a new key
@@ -217,6 +227,41 @@ async function fetchWithKeyRotation(
     }
   }
   return { error: `All keys exhausted (last status ${lastStatus})` }
+}
+
+const ACTIVE_SPORTS_CACHE_MS = 10 * 60 * 1000
+let activeOddsSportsCache: { expiresAt: number; sports: UpcomingSport[] } | null = null
+let activeOddsSportsLoad: Promise<UpcomingSport[]> | null = null
+const UPCOMING_SEARCH_CACHE_MS = 60_000
+const upcomingSearchCache = new Map<string, { expiresAt: number; value: UnknownRecord }>()
+const upcomingSearchLoads = new Map<string, Promise<UnknownRecord>>()
+
+async function loadActiveOddsSports(deadline: number): Promise<UpcomingSport[]> {
+  if (activeOddsSportsCache && activeOddsSportsCache.expiresAt > Date.now()) return activeOddsSportsCache.sports
+  if (activeOddsSportsLoad) return activeOddsSportsLoad
+
+  activeOddsSportsLoad = (async () => {
+    const payload = await fetchWithKeyRotation(
+      (key) => ({ url: `https://api.the-odds-api.com/v4/sports/?apiKey=${key}` }),
+      "ODDS_API_KEY",
+      { deadline },
+    )
+    if (!Array.isArray(payload)) return []
+    const sports = payload.flatMap((value): UpcomingSport[] => {
+      const item = asRecord(value)
+      return item.active === true && item.has_outrights !== true && typeof item.key === "string"
+        ? [{ key: item.key, title: String(item.title ?? item.key), group: String(item.group ?? item.title ?? item.key) }]
+        : []
+    })
+    activeOddsSportsCache = { expiresAt: Date.now() + ACTIVE_SPORTS_CACHE_MS, sports }
+    return sports
+  })()
+
+  try {
+    return await activeOddsSportsLoad
+  } finally {
+    activeOddsSportsLoad = null
+  }
 }
 
 const PANDASCORE_GAMES: Record<string, string> = {
@@ -456,6 +501,7 @@ function buildFallbackDailySlate(args: {
 
   return {
     ...provenance("TheSportsDB"),
+    forecastEvidenceSource: FIXTURE_IDENTITY_EVIDENCE_SOURCE,
     date,
     timezone,
     totalFixtures: fallback.matches.length,
@@ -484,6 +530,30 @@ function buildFallbackDailySlate(args: {
 }
 
 export const sportsTools = {
+  calculateAiCarryForecast: tool({
+    description:
+      `Calculate AiCarry's own independent probabilities from verified sporting evidence. This deterministic model rejects bookmaker/market language and server-caps each factor's score gap and quality by its number of unique grounded refs. Call it only for an exact isUpcoming=true fixture returned by a non-market schedule tool. Every factor requires evidenceRefs with an exact provider/evidence-source/URL and a scalar leaf evidencePath from the cited structured output. For structured evidence, detail MUST be exactly "evidencePath=value" with no extra claim. For public web research use evidencePath "webResearch" and copy a short exact factual phrase from the research summary into detail. ${FIXTURE_IDENTITY_EVIDENCE_SOURCE} is identity-only: it may support only the context factor, and its path must identify the exact event; never claim it supplies form, strength or statistics. Then quote the probabilities exactly and identify them as your own AiCarry model estimate.`,
+    inputSchema: z.object({
+      eventId: z.string().min(1).max(120).describe("Exact event/fixture ID copied from a prior non-market schedule result"),
+      format: z.enum(["two_way", "football_1x2"]),
+      home: z.string().min(1).describe("First participant exactly as named in the verified fixture"),
+      away: z.string().min(1).describe("Second participant exactly as named in the verified fixture"),
+      factors: z.array(z.object({
+        key: z.enum(Object.keys(FORECAST_FACTOR_WEIGHTS) as [keyof typeof FORECAST_FACTOR_WEIGHTS, ...(keyof typeof FORECAST_FACTOR_WEIGHTS)[]]),
+        home: z.number().min(0).max(1).describe("Verified evidence score for the first participant"),
+        away: z.number().min(0).max(1).describe("Verified evidence score for the second participant"),
+        quality: z.number().min(0).max(1).describe("Coverage and reliability of this factor's evidence"),
+        note: z.string().min(3).max(240).describe("Short factual evidence note; bookmaker data is forbidden"),
+        evidenceRefs: z.array(z.object({
+          source: z.string().min(3).max(160).describe("Exact provider, evidence-source label or source URL already present in evidence"),
+          detail: z.string().min(6).max(240).describe("For structured evidence exactly evidencePath=value; for webResearch an exact factual phrase copied from its summary"),
+          evidencePath: z.string().min(1).max(180).describe("Exact leaf path in structured tool output, e.g. recentResults[0].score; use webResearch for an exact phrase copied from public research"),
+        })).min(1).max(5),
+      })).min(1).max(6),
+    }),
+    execute: async (input) => calculateAiCarryForecast(input),
+  }),
+
   searchEsportsMatches: tool({
     description:
       "Search upcoming and recent esports matches (CS2, Dota 2, LoL, Valorant) for one or two teams via PandaScore, with kickoff rendered in the user's timezone. Use this FIRST for any esports query to find the exact match.",
@@ -504,18 +574,31 @@ export const sportsTools = {
         "PANDASCORE_KEY",
       )
       if (Array.isArray(data)) {
-        return data.map((m: Record<string, unknown>) => ({
-          ...provenance("PandaScore"),
-          name: m.name,
-          status: m.status,
-          localStart: formatKickoffForTimeZone(m.begin_at, timezone),
-          league: (m.league as Record<string, unknown>)?.name,
-          tournament: (m.tournament as Record<string, unknown>)?.name,
-          results: m.results,
-          opponents: (m.opponents as Array<{ opponent?: { name?: string; acronym?: string } }> | undefined)?.map(
-            (o) => o.opponent?.name,
-          ),
-        }))
+        return data.map((m: Record<string, unknown>) => {
+          const startTime = typeof m.begin_at === "string" ? m.begin_at : null
+          const status = String(m.status ?? "").toLocaleLowerCase("en")
+          const startsAt = startTime ? Date.parse(startTime) : Number.NaN
+          const isUpcoming =
+            ["not_started", "not started", "scheduled", "pending"].includes(status) &&
+            Number.isFinite(startsAt) &&
+            startsAt > Date.now()
+          return {
+            ...provenance("PandaScore"),
+            forecastEvidenceSource: FIXTURE_IDENTITY_EVIDENCE_SOURCE,
+            id: m.id,
+            name: m.name,
+            status: m.status,
+            startTime,
+            isUpcoming,
+            localStart: formatKickoffForTimeZone(m.begin_at, timezone),
+            league: (m.league as Record<string, unknown>)?.name,
+            tournament: (m.tournament as Record<string, unknown>)?.name,
+            results: m.results,
+            opponents: (m.opponents as Array<{ opponent?: { name?: string; acronym?: string } }> | undefined)?.map(
+              (o) => o.opponent?.name,
+            ),
+          }
+        })
       }
       return data
     },
@@ -601,7 +684,7 @@ export const sportsTools = {
         ),
       ])
 
-      const simplify = (data: unknown) => {
+      const simplify = (data: unknown, expectedUpcoming: boolean) => {
         return apiFootballResponse(data).map((f) => {
           const fixture = f.fixture as Record<string, unknown> | undefined
           const league = f.league as Record<string, unknown> | undefined
@@ -609,10 +692,20 @@ export const sportsTools = {
             | Record<string, { id?: number; name?: string; winner?: boolean | null }>
             | undefined
           const goals = f.goals as Record<string, unknown> | undefined
+          const startTime = typeof fixture?.date === "string" ? fixture.date : null
+          const status = String((fixture?.status as Record<string, unknown>)?.short ?? "")
+          const startsAt = startTime ? Date.parse(startTime) : Number.NaN
+          const isUpcoming =
+            expectedUpcoming &&
+            ["NS", "TBD"].includes(status) &&
+            Number.isFinite(startsAt) &&
+            startsAt > Date.now()
           return {
             id: fixture?.id,
+            startTime,
             localStart: formatKickoffForTimeZone(fixture?.date, timezone),
-            status: (fixture?.status as Record<string, unknown>)?.short,
+            status,
+            isUpcoming,
             tournament: league?.name,
             round: league?.round,
             homeId: teamsObj?.home?.id,
@@ -627,13 +720,69 @@ export const sportsTools = {
 
       return {
         ...provenance("API-Football"),
+        forecastEvidenceSource: FIXTURE_IDENTITY_EVIDENCE_SOURCE,
         team: { id: found.id, name: found.name, national: found.national },
-        upcomingFixtures: simplify(next),
-        recentResults: simplify(last),
+        upcomingFixtures: simplify(next, true),
+        recentResults: simplify(last, false),
         availability: {
           upcoming: apiFootballError(next, "Upcoming fixtures") ?? "available",
           recent: apiFootballError(last, "Recent results") ?? "available",
         },
+      }
+    },
+  }),
+
+  getFootballDailySchedule: tool({
+    description:
+      "Get football fixtures for one local calendar date across all competitions without fetching or exposing bookmaker odds. Use this first for broad today/tomorrow/watch questions so match selection and the AiCarry forecast remain market-independent.",
+    inputSchema: z.object({
+      date: isoDateSchema.describe("Local calendar date in YYYY-MM-DD format"),
+      timezone: timeZoneSchema.describe("User's IANA timezone"),
+    }),
+    execute: async ({ date, timezone }) => {
+      const encodedDate = encodeURIComponent(date)
+      const encodedTimeZone = encodeURIComponent(timezone)
+      const fixturesData = await fetchWithKeyRotation(
+        (key) => ({
+          url: `https://v3.football.api-sports.io/fixtures?date=${encodedDate}&timezone=${encodedTimeZone}`,
+          headers: { "x-apisports-key": key },
+        }),
+        "API_SPORTS_KEY",
+      )
+      const fixturesError = apiFootballError(fixturesData, "Daily football fixtures unavailable")
+      const daily = fixturesError
+        ? { total: 0, leagueCount: 0, leagues: [] as string[], fixtures: [] as DailyFixture[] }
+        : normalizeDailyFixtures(fixturesData, { timeZone: timezone })
+      if (daily.total === 0) {
+        const fallback = await fetchTheSportsDbDailyFootball(date, timezone)
+        return buildFallbackDailySlate({ date, timezone, primaryError: fixturesError, fallback })
+      }
+      const allMatches = daily.fixtures.map((fixture) => ({
+        fixtureId: fixture.id,
+        startTime: fixture.date,
+        localTime: fixture.localTime,
+        status: fixture.status,
+        isUpcoming: fixture.status === "NS" || fixture.status === "TBD",
+        leagueId: fixture.leagueId,
+        tournament: fixture.tournament,
+        country: fixture.country,
+        round: fixture.round,
+        home: fixture.home,
+        away: fixture.away,
+      }))
+      const matches = rankDailySlateMatches(allMatches)
+      return {
+        ...provenance("API-Football"),
+        forecastEvidenceSource: FIXTURE_IDENTITY_EVIDENCE_SOURCE,
+        date,
+        timezone,
+        marketIndependent: true,
+        totalFixtures: daily.total,
+        leagueCount: daily.leagueCount,
+        upcomingFixtures: allMatches.filter((match) => match.isUpcoming).length,
+        returnedFixtures: matches.length,
+        matchesTruncated: matches.length < allMatches.length,
+        matches,
       }
     },
   }),
@@ -921,6 +1070,95 @@ export const sportsTools = {
         return data.map((s: Record<string, unknown>) => ({ key: s.key, title: s.title, group: s.group }))
       }
       return data
+    },
+  }),
+
+  searchUpcomingEvents: tool({
+    description:
+      "Search scheduled events up to 30 days ahead without using bookmaker prices. Covers every currently active sport/competition from The Odds API, or one supplied sportKey. Use this before asking the user to clarify sport/tournament when two participants are already named, and for requests about future schedules.",
+    inputSchema: z.object({
+      teamFilter: z.string().min(2).max(80).optional().describe("Optional participant/team name"),
+      sportKey: z.string().min(2).max(120).optional().describe("Optional active sport key from listOddsSports"),
+      daysAhead: z.number().int().min(1).max(30).default(30),
+      timezone: timeZoneSchema.describe("User's IANA timezone"),
+    }),
+    execute: async ({ teamFilter, sportKey, daysAhead, timezone }) => {
+      const cacheKey = `${teamFilter?.trim().toLocaleLowerCase("en") ?? ""}|${sportKey ?? ""}|${daysAhead}|${timezone}`
+      const cached = upcomingSearchCache.get(cacheKey)
+      if (cached && cached.expiresAt > Date.now()) return cached.value
+      const existingLoad = upcomingSearchLoads.get(cacheKey)
+      if (existingLoad) return existingLoad
+
+      const load = (async (): Promise<UnknownRecord> => {
+        const deadline = Date.now() + 15_000
+        const activeSports = (await loadActiveOddsSports(deadline))
+          .filter((sport) => !sportKey || sport.key === sportKey)
+          .slice(0, 80)
+
+        if (activeSports.length === 0) {
+          return { error: sportKey ? "Active sport key not found" : "No active sports found" }
+        }
+
+        const now = new Date()
+        const end = new Date(now.getTime() + daysAhead * 86_400_000)
+        const commenceTimeFrom = formatOddsApiTimestamp(now)
+        const commenceTimeTo = formatOddsApiTimestamp(end)
+        const pages: Array<{ sport: UpcomingSport; data: unknown }> = []
+        const batchSize = 20
+        for (let offset = 0; offset < activeSports.length && Date.now() < deadline; offset += batchSize) {
+          pages.push(...await Promise.all(activeSports.slice(offset, offset + batchSize).map(async (sport) => ({
+            sport,
+            data: await fetchWithKeyRotation(
+              (key) => ({
+                url: `https://api.the-odds-api.com/v4/sports/${encodeURIComponent(sport.key)}/events?apiKey=${key}&dateFormat=iso&commenceTimeFrom=${encodeURIComponent(commenceTimeFrom)}&commenceTimeTo=${encodeURIComponent(commenceTimeTo)}`,
+              }),
+              "ODDS_API_KEY",
+              { deadline },
+            ),
+          }))))
+        }
+
+        const failedSports = pages.filter(({ data }) => !Array.isArray(data)).map(({ sport }) => sport.key)
+        const allEvents = pages.flatMap(({ sport, data }) =>
+          normalizeUpcomingEvents(data, sport, { now, daysAhead, teamFilter }))
+        const events = allEvents.slice(0, 160).map((event) => ({
+          ...event,
+          localStart: formatKickoffForTimeZone(event.startTime, timezone),
+          isUpcoming: true,
+        }))
+        return {
+          ...provenance("The Odds API"),
+          forecastEvidenceSource: FIXTURE_IDENTITY_EVIDENCE_SOURCE,
+          window: { from: now.toISOString(), to: end.toISOString(), daysAhead },
+          coverage: {
+            sportsAvailable: activeSports.length,
+            sportsQueried: pages.length,
+            sportsFailed: failedSports.length,
+            failedSports,
+            deadlineReached: pages.length < activeSports.length,
+            totalEvents: allEvents.length,
+            returnedEvents: events.length,
+            truncated: events.length < allEvents.length,
+          },
+          events,
+        }
+      })()
+      upcomingSearchLoads.set(cacheKey, load)
+      try {
+        const value = await load
+        if (upcomingSearchCache.size >= 100) {
+          for (const [key, entry] of upcomingSearchCache) {
+            if (entry.expiresAt <= Date.now()) upcomingSearchCache.delete(key)
+          }
+          if (upcomingSearchCache.size >= 100) {
+            upcomingSearchCache.delete(upcomingSearchCache.keys().next().value as string)
+          }
+        }
+        upcomingSearchCache.set(cacheKey, { expiresAt: Date.now() + UPCOMING_SEARCH_CACHE_MS, value })
+        return value
+      } finally {
+        upcomingSearchLoads.delete(cacheKey)
+      }
     },
   }),
 

@@ -2,6 +2,7 @@
 
 import Link from "next/link"
 import { useI18n } from "@/lib/i18n"
+import { SupportLink } from "@/components/support-link"
 
 export function SiteFooter() {
   const { t } = useI18n()
@@ -13,7 +14,7 @@ export function SiteFooter() {
           <Link className="transition-colors hover:text-foreground" href="/privacy">Privacy Policy</Link>
           <Link className="transition-colors hover:text-foreground" href="/terms">Terms of Service</Link>
           <Link className="transition-colors hover:text-foreground" href="/refund">Refund Policy</Link>
-          <a className="transition-colors hover:text-foreground" href="mailto:support@aicarry.online?subject=AiCarry%20support">support@aicarry.online</a>
+          <SupportLink context={{ kind: "general" }} className="transition-colors hover:text-foreground" feedbackClassName="basis-full text-[11px] text-muted-foreground">support@aicarry.online</SupportLink>
         </nav>
       </div>
     </footer>

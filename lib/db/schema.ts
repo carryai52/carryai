@@ -157,6 +157,8 @@ export const billingOrder = pgTable(
     requestId: text("requestId").notNull(),
     productId: text("productId").notNull(),
     checkoutMode: text("checkoutMode").notNull().default("local"),
+    locale: text("locale").notNull().default("en"),
+    checkoutPolicyVersion: integer("checkoutPolicyVersion").notNull().default(2),
     autoRenew: boolean("autoRenew").notNull().default(false),
     currency: text("currency").notNull(),
     amount: integer("amount").notNull(),

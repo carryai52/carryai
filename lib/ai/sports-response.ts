@@ -1,3 +1,5 @@
+import { evidenceAuthorizesUpcomingForecast } from "./sports-tool-policy"
+
 export interface SportsAnalysisIntent {
   isSportsQuery: boolean
   isSportsAnalysis: boolean
@@ -5,12 +7,22 @@ export interface SportsAnalysisIntent {
   contract: SportsAnalysisContract
 }
 
-export type SportsAnalysisIssue = "available-matches" | "probabilities" | "reasoning" | "uncertainty"
+export type SportsAnalysisIssue =
+  | "available-matches"
+  | "forecast-evidence"
+  | "independent-model"
+  | "market-derived-probabilities"
+  | "model-attribution"
+  | "probability-mismatch"
+  | "probabilities"
+  | "reasoning"
+  | "uncertainty"
 
 export interface SportsAnalysisContract {
   requiresProbabilities: boolean
   requiresReasoning: boolean
   requiresUncertainty: boolean
+  requiresIndependentModel?: boolean
 }
 
 export function createSportsAnalysisContract(required: boolean): SportsAnalysisContract {
@@ -18,6 +30,7 @@ export function createSportsAnalysisContract(required: boolean): SportsAnalysisC
     requiresProbabilities: required,
     requiresReasoning: required,
     requiresUncertainty: required,
+    requiresIndependentModel: required,
   }
 }
 
@@ -95,6 +108,140 @@ function containsUncertainty(answer: string): boolean {
   )
 }
 
+function containsOwnModelAttribution(answer: string): boolean {
+  return /(?:по\s+мо(?:ей|ей\s+собственной)\s+модел|моя\s+(?:собственная\s+)?оценк|модель\s+aicarry|my\s+(?:own\s+)?(?:aicarry\s+)?(?:model\s+)?estimate|my\s+(?:own\s+)?model|mi\s+(?:propia\s+)?estimaci[oó]n|mi\s+modelo|meine\s+(?:eigene\s+)?einsch[aä]tzung|mein\s+modell|mon\s+(?:propre\s+)?mod[eè]le|mon\s+estimation|meu\s+(?:pr[oó]prio\s+)?modelo|minha\s+estimativa|benim\s+(?:kendi\s+)?modelim|benim\s+tahminim)/iu.test(answer)
+}
+
+function claimsMarketIsProbabilityBasis(answer: string): boolean {
+  return /(?:рыночн\w*\s+оценк\w*[^.!?]{0,80}(?:баз|основ)|(?:баз|основ)\w*[^.!?]{0,80}рыночн\w*\s+оценк|по\s+данным\s+букмекер\w*[^.!?]{0,80}(?:вероят|оценк|процент)|market[^.!?]{0,80}(?:base|baseline|basis)|(?:base|baseline|basis)[^.!?]{0,80}market|based\s+on\s+(?:the\s+)?(?:bookmaker|betting\s+market)|mercado[^.!?]{0,80}(?:base|referencia\s+principal)|markt[^.!?]{0,80}(?:basis|grundlage)|march[eé][^.!?]{0,80}(?:base|r[eé]f[eé]rence\s+principale)|mercado[^.!?]{0,80}(?:base|refer[eê]ncia\s+principal)|piyasa[^.!?]{0,80}(?:temel|baz))/iu.test(answer)
+}
+
+function evidenceHasIndependentForecast(value: unknown, seen = new Set<object>()): boolean {
+  if (!value || typeof value !== "object") return false
+  if (seen.has(value)) return false
+  seen.add(value)
+  if (Array.isArray(value)) return value.some((item) => evidenceHasIndependentForecast(item, seen))
+  const record = value as Record<string, unknown>
+  if (
+    record.formulaVersion === "AiCarry Independent Model v1" &&
+    record.marketUsed === false &&
+    typeof record.eventId === "string" &&
+    typeof record.home === "string" &&
+    typeof record.away === "string" &&
+    record.probabilities &&
+    typeof record.probabilities === "object"
+  ) return true
+  return Object.values(record).some((item) => evidenceHasIndependentForecast(item, seen))
+}
+
+interface IndependentForecastIdentity {
+  eventId: string
+  home: string
+  away: string
+}
+
+function independentForecastIdentity(
+  value: unknown,
+  seen = new Set<object>(),
+): IndependentForecastIdentity | null {
+  if (!value || typeof value !== "object" || seen.has(value)) return null
+  seen.add(value)
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const identity = independentForecastIdentity(item, seen)
+      if (identity) return identity
+    }
+    return null
+  }
+  const record = value as Record<string, unknown>
+  if (
+    record.formulaVersion === "AiCarry Independent Model v1" &&
+    record.marketUsed === false &&
+    typeof record.eventId === "string" &&
+    typeof record.home === "string" &&
+    typeof record.away === "string"
+  ) return { eventId: record.eventId, home: record.home, away: record.away }
+  for (const item of Object.values(record)) {
+    const identity = independentForecastIdentity(item, seen)
+    if (identity) return identity
+  }
+  return null
+}
+
+function independentForecastProbabilities(
+  value: unknown,
+  seen = new Set<object>(),
+): Record<string, number> | null {
+  if (!value || typeof value !== "object") return null
+  if (seen.has(value)) return null
+  seen.add(value)
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const result = independentForecastProbabilities(item, seen)
+      if (result) return result
+    }
+    return null
+  }
+  const record = value as Record<string, unknown>
+  if (record.formulaVersion === "AiCarry Independent Model v1" && record.marketUsed === false) {
+    const probabilities = record.probabilities
+    if (probabilities && typeof probabilities === "object") {
+      const entries = Object.entries(probabilities as Record<string, unknown>)
+        .filter((entry): entry is [string, number] =>
+          Boolean(entry[0].trim()) && typeof entry[1] === "number" && Number.isFinite(entry[1]),
+        )
+      if (entries.length >= 2) return Object.fromEntries(entries)
+    }
+  }
+  for (const item of Object.values(record)) {
+    const result = independentForecastProbabilities(item, seen)
+    if (result) return result
+  }
+  return null
+}
+
+function normalizedOutcomeText(value: string): string {
+  return value
+    .normalize("NFKD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLocaleLowerCase("en")
+    .replace(/\s+/gu, " ")
+    .trim()
+}
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&").replace(/\s+/gu, "\\s+")
+}
+
+function outcomeAliases(label: string): string[] {
+  if (normalizedOutcomeText(label) !== "draw") return [label]
+  return [
+    "Draw",
+    "Ничья",
+    "Empate",
+    "Unentschieden",
+    "Match nul",
+    "Nul",
+    "Beraberlik",
+  ]
+}
+
+function answerContainsForecastProbabilities(answer: string, probabilities: Record<string, number>): boolean {
+  const normalizedAnswer = normalizedOutcomeText(answer)
+  return Object.entries(probabilities).every(([label, value]) => {
+    const labelPattern =
+      `(?<![\\p{L}\\p{N}])(?:${outcomeAliases(label)
+        .map((alias) => escapeRegex(normalizedOutcomeText(alias)))
+        .join("|")})(?![\\p{L}\\p{N}])`
+    const numeric = String(value).replace(".", "[.,]")
+    const valuePattern = `(?:^|[^\\d.,])${numeric}(?:[.,]0+)?\\s*%`
+    return new RegExp(
+      `(?:${labelPattern}[^%\\n.!?;]{0,32}${valuePattern}|${valuePattern}[^%\\n.!?;]{0,32}${labelPattern})`,
+      "u",
+    ).test(normalizedAnswer)
+  })
+}
+
 function claimsNoMatches(answer: string): boolean {
   return /(?:нет\s+(?:запланированных\s+|предстоящих\s+)?(?:футбольных\s+)?матч|матч(?:ей|и)\s+(?:нет|отсутств)|не\s+(?:наш(?:[её]л|лось)|вижу)\s+(?:предстоящих\s+)?матч|there\s+(?:are|is)\s+no\s+(?:scheduled\s+|upcoming\s+)?(?:football\s+)?(?:matches|games)|no\s+(?:scheduled\s+|upcoming\s+)?(?:football\s+)?(?:matches|games)|no\s+hay\s+partidos?|ning[uú]n\s+partido|no\s+se\s+encontraron\s+partidos?|keine\s+(?:spiele|partien)|es\s+gibt\s+keine\s+(?:spiele|partien)|aucun\s+match|il\s+n['’]\s*y\s+a\s+pas\s+de\s+matchs?|n[aã]o\s+h[aá]\s+(?:jogos|partidas)|nenhum\s+(?:jogo|partida)|ma[çc]\s+yok|ma[çc]\s+bulunamad[ıi]|planlanm[ıi][şs]\s+ma[çc]\s+yok)/iu.test(
     answer,
@@ -131,12 +278,36 @@ export function inspectSportsAnalysisAnswer(
   evidence: unknown[] = [],
 ): SportsAnalysisIssue[] {
   const issues: SportsAnalysisIssue[] = []
+  const requiresIndependentModel = contract.requiresIndependentModel ?? contract.requiresProbabilities
   const noMatchClaimIsUnsupported = evidence.some(
     (value) => evidenceHasUpcomingMatches(value) || evidenceLeavesAbsenceUnconfirmed(value),
   )
   if (noMatchClaimIsUnsupported && claimsNoMatches(answer)) {
     issues.push("available-matches")
   }
+  if (requiresIndependentModel && !evidence.some((value) => evidenceHasIndependentForecast(value))) {
+    issues.push("independent-model")
+  }
+  const forecastEvidence = evidence
+    .map((value) => independentForecastIdentity(value))
+    .find((item): item is IndependentForecastIdentity => item !== null)
+  if (
+    requiresIndependentModel &&
+    forecastEvidence &&
+    !evidenceAuthorizesUpcomingForecast(evidence, forecastEvidence)
+  ) {
+    issues.push("forecast-evidence")
+  }
+  const expectedProbabilities = requiresIndependentModel
+    ? evidence
+        .map((value) => independentForecastProbabilities(value))
+        .find((value): value is Record<string, number> => value !== null)
+    : undefined
+  if (expectedProbabilities && !answerContainsForecastProbabilities(answer, expectedProbabilities)) {
+    issues.push("probability-mismatch")
+  }
+  if (requiresIndependentModel && claimsMarketIsProbabilityBasis(answer)) issues.push("market-derived-probabilities")
+  if (requiresIndependentModel && !containsOwnModelAttribution(answer)) issues.push("model-attribution")
   if (contract.requiresProbabilities && !containsProbabilitySet(answer)) issues.push("probabilities")
   if (contract.requiresReasoning && !containsReasoning(answer)) issues.push("reasoning")
   if (contract.requiresUncertainty && !containsUncertainty(answer)) issues.push("uncertainty")
@@ -147,10 +318,20 @@ export function sportsAnalysisRepairInstructions(issues: SportsAnalysisIssue[]):
   const requirements: Record<SportsAnalysisIssue, string> = {
     "available-matches":
       "The evidence either contains upcoming matches or does not confirm that the schedule is empty. Use an eligible upcoming match when present; otherwise state that schedule coverage is currently incomplete, never that no matches exist.",
+    "forecast-evidence":
+      "The independent forecast must reference the exact event ID returned by an earlier non-market fixture or schedule result. Do not forecast a hypothetical or invented event.",
+    "independent-model":
+      "A prediction is valid only when verified evidence contains an AiCarry Independent Model v1 result. Use its probabilities exactly; never substitute bookmaker-implied numbers.",
+    "market-derived-probabilities":
+      "Never describe bookmaker odds or market consensus as the basis, baseline or source of your probabilities. AiCarry's forecast is calculated first from non-market sporting evidence; odds may only be mentioned afterward as a separate comparison.",
+    "model-attribution":
+      "Explicitly say in the user's language that the displayed percentages are your own AiCarry model estimate (for example: 'По моей модели AiCarry я оцениваю...').",
+    "probability-mismatch":
+      "Copy every displayed percentage exactly from the AiCarry Independent Model v1 result. Do not recalculate, round differently or swap in market-implied percentages.",
     probabilities:
-      "Give vig-free or explicitly calibrated probabilities for every mutually exclusive outcome; the displayed percentages must sum to 100%.",
+      "Give the independent AiCarry model probabilities for every mutually exclusive outcome; copy them exactly from the formula result and make the displayed percentages sum to 100%.",
     reasoning:
-      "Explain the estimate using the supplied market, form, lineup/injury, head-to-head and match-context evidence when each is available; do not merely list odds.",
+      "Explain the estimate using verified strength, form, efficiency, lineup/injury, rest/venue and matchup evidence when available; do not use bookmaker prices as sporting evidence.",
     uncertainty: "Name the main risk or uncertainty and state briefly that the estimate is not guaranteed and odds can move.",
   }
   return issues.map((issue) => requirements[issue]).join("\n")
