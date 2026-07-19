@@ -79,6 +79,7 @@ export function getModelCandidates(task: ModelTask): ModelCandidate[] {
 export async function withModelFallback<T>(
   task: ModelTask,
   fn: (model: LanguageModel, label: string) => Promise<T>,
+  options: { abortSignal?: AbortSignal } = {},
 ): Promise<T> {
   const candidates = getModelCandidates(task)
   if (candidates.length === 0) {
@@ -87,6 +88,9 @@ export async function withModelFallback<T>(
 
   let lastError: unknown
   for (const candidate of candidates) {
+    if (options.abortSignal?.aborted) {
+      throw options.abortSignal.reason ?? new Error("model_fallback_aborted")
+    }
     const provider = candidate.label.split("-key")[0]
     try {
       const result = await fn(candidate.model, candidate.label)
@@ -98,6 +102,7 @@ export async function withModelFallback<T>(
       const rateLimited = /429|rate.?limit|quota|exhausted/i.test(message)
       trackApiUsage({ provider, keyLabel: candidate.label, error: true, rateLimited })
       console.error(`[aicarry] Model candidate ${candidate.label} failed:`, message)
+      if (options.abortSignal?.aborted) throw error
     }
   }
   throw lastError

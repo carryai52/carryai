@@ -72,7 +72,7 @@ idempotency `requestId`, the plan-only `autoRenew` choice, and the optional
 `checkoutMode` (`local` by default or `crypto`).
 
 - Paid plans default to a recurring 30-day subscription when `autoRenew=true`:
-  Pro grants 50 tokens and High grants 100 tokens after every successful
+  Pro grants 50 tokens and High grants 150 tokens after every successful
   payment. A buyer can clear the checkout checkbox to make the plan a one-time
   30-day purchase. Token packs are always one-time and grant 10, 50 or 100
   tokens.

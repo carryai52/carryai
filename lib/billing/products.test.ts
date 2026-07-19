@@ -20,7 +20,7 @@ describe("paid billing products", () => {
 
   it("grants the configured tokens and 30-day access only for plans", () => {
     expect(BILLING_PRODUCTS["plan-pro"]).toMatchObject({ kind: "plan", plan: "pro", tokenGrant: 50, accessDays: 30, whopProductId: "prod_Vwg4bhar7Mwjl" })
-    expect(BILLING_PRODUCTS["plan-high"]).toMatchObject({ kind: "plan", plan: "high", tokenGrant: 100, accessDays: 30, whopProductId: "prod_NsStFm9HFWhCI" })
+    expect(BILLING_PRODUCTS["plan-high"]).toMatchObject({ kind: "plan", plan: "high", tokenGrant: 150, accessDays: 30, whopProductId: "prod_NsStFm9HFWhCI" })
     expect(BILLING_PRODUCTS["tokens-10"]).toMatchObject({ kind: "tokens", tokenGrant: 10, accessDays: null, whopProductId: "prod_c6h5h5hlw6Uiv" })
     expect(BILLING_PRODUCTS["tokens-50"]).toMatchObject({ kind: "tokens", tokenGrant: 50, accessDays: null, whopProductId: "prod_QgfGik1mZ2MJ3" })
     expect(BILLING_PRODUCTS["tokens-100"]).toMatchObject({ kind: "tokens", tokenGrant: 100, accessDays: null, whopProductId: "prod_60ppBW7haqZFz" })

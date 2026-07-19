@@ -26,4 +26,10 @@ describe("profile menu", () => {
     expect(source).not.toContain("savePreferredAnalysisMode")
     expect(source).not.toContain("settings-sidebar")
   })
+
+  it("shows each plan token allowance without wrapping the billing period", () => {
+    expect(source).toContain("tokens: formatPlanTokenAllowance(plan, t)")
+    expect(source).toContain("{plan.tokens}")
+    expect(source).toContain("whitespace-nowrap")
+  })
 })

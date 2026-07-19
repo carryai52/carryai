@@ -12,6 +12,11 @@ import { z } from "zod"
 import { and, eq } from "drizzle-orm"
 import { headers } from "next/headers"
 import { getModelCandidates, withModelFallback } from "@/lib/ai/providers"
+import {
+  CLASSIFICATION_STAGE_BUDGET_MS,
+  MODEL_CANDIDATE_BUDGET_MS,
+  createAnalysisAbortSignal,
+} from "@/lib/ai/analysis-deadline"
 import { trackApiUsage } from "@/lib/ai/usage"
 import { getModeCost, normalizeAnalysisMode } from "@/lib/ai/chat-policy"
 import {
@@ -48,6 +53,12 @@ import {
 export const maxDuration = 60
 
 const maxToolSteps = Math.min(Math.max(Number(process.env.CARRY_MAX_TOOL_STEPS) || 10, 2), 15)
+const MODE_TOOL_STEP_LIMIT: Record<AnalysisMode, number> = {
+  instant: 4,
+  medium: 6,
+  high: 8,
+  full: 10,
+}
 
 const SOURCE_LINKS: Record<string, string> = {
   PandaScore: "https://www.pandascore.co/",
@@ -228,6 +239,7 @@ function lastUserMessageId(messages: CarryUIMessage[]): string | null {
 }
 
 export async function POST(req: Request) {
+  const analysisSignal = createAnalysisAbortSignal(req.signal)
   const session = await auth.api.getSession({ headers: await headers() })
   if (!session?.user) {
     return Response.json({ error: "unauthorized" }, { status: 401 })
@@ -296,6 +308,9 @@ export async function POST(req: Request) {
   const modelMessages = await convertToModelMessages(messages)
 
   // Step 1: classify the query (intent + entities + clarification check)
+  // The entire fallback chain shares one small budget so a bad classifier key
+  // cannot consume the time reserved for the user-facing answer.
+  const classificationSignal = createAnalysisAbortSignal(analysisSignal, CLASSIFICATION_STAGE_BUDGET_MS)
   let classification: z.infer<typeof classificationSchema> | null = null
   try {
     classification = await withModelFallback("structured", async (model) => {
@@ -304,12 +319,13 @@ export async function POST(req: Request) {
         output: Output.object({ schema: classificationSchema }),
         system: `${CLASSIFIER_PROMPT}\n\n${languageRule(requestContext.locale)}\nThe user's local date is ${requestContext.localDate}; their IANA timezone is ${requestContext.timeZone}.`,
         messages: modelMessages,
-        abortSignal: req.signal,
+        abortSignal: classificationSignal,
       })
       return output
-    })
+    }, { abortSignal: classificationSignal })
   } catch (error) {
     if (req.signal.aborted) return new Response(null, { status: 499 })
+    if (analysisSignal.aborted) return Response.json({ error: "analysis_timeout" }, { status: 504 })
     console.error("[aicarry] Classification failed entirely, proceeding without it:", error)
   }
 
@@ -362,6 +378,7 @@ export async function POST(req: Request) {
     execute: async ({ writer }) => {
       let finalized = false
       try {
+        if (analysisSignal.aborted) throw analysisSignal.reason
         const candidates = getModelCandidates("tools")
         if (candidates.length === 0) throw new Error("No AI provider keys configured")
 
@@ -398,6 +415,7 @@ export async function POST(req: Request) {
           : ""
 
         for (const candidate of candidates) {
+          const candidateSignal = createAnalysisAbortSignal(analysisSignal, MODEL_CANDIDATE_BUDGET_MS)
           const provider = candidate.label.split("-key")[0]
           const buffered: Array<ReturnType<typeof toUIMessageChunk<typeof sportsTools, CarryUIMessage>>> = []
           const validationBuffer: Array<ReturnType<typeof toUIMessageChunk<typeof sportsTools, CarryUIMessage>>> = []
@@ -414,7 +432,7 @@ export async function POST(req: Request) {
               system: `${analystPrompt(mode, requestContext, queryKind)}${researchPrompt}`,
               messages: modelMessages,
               tools: sportsTools,
-              stopWhen: isStepCount(maxToolSteps),
+              stopWhen: isStepCount(Math.min(maxToolSteps, MODE_TOOL_STEP_LIMIT[mode])),
               prepareStep: ({ stepNumber, steps }) => {
                 if (sportsIntent.forceDailyFootballSlate && stepNumber === 0) {
                   return {
@@ -455,7 +473,7 @@ export async function POST(req: Request) {
                 if (queryKind !== "general" && stepNumber === 0) return { toolChoice: "required" as const }
                 return { toolChoice: "auto" as const }
               },
-              abortSignal: req.signal,
+              abortSignal: candidateSignal,
             })
 
             for await (const part of result.fullStream) {
@@ -512,7 +530,7 @@ export async function POST(req: Request) {
                   model: candidate.model,
                   system: `You are the final quality gate for AiCarry sports answers. Rewrite the draft in the user's language using ONLY the supplied verified evidence. Never invent a fixture, tournament, statistic, lineup, injury or bookmaker price. For a prediction or betting analysis, select only a match marked isUpcoming=true; for a factual schedule, score or result question, use the status the user actually asked for. Return only the corrected user-facing answer.\n\n${languageRule(requestContext.locale)}`,
                   prompt: `USER REQUEST:\n${userText}\n\nUSER DATE/TIME CONTEXT:\n${requestContext.localDate} ${requestContext.localTime}, ${requestContext.timeZone}\n\nDRAFT THAT FAILED QUALITY CHECK:\n${answer}\n\nVERIFIED TOOL EVIDENCE (arrays may be truncated, metadata totals remain authoritative):\n${JSON.stringify(toolEvidence.map((value) => compactSportsEvidence(value)))}\n\nMANDATORY CORRECTIONS:\n${sportsAnalysisRepairInstructions(issues)}`,
-                  abortSignal: req.signal,
+                  abortSignal: candidateSignal,
                 })
                 answer = repairResult.text.trim()
                 issues = inspectSportsAnalysisAnswer(answer, responseContract, toolEvidence)
@@ -541,6 +559,7 @@ export async function POST(req: Request) {
             const rateLimited = /429|rate.?limit|quota|exhausted/i.test(message)
             trackApiUsage({ provider, keyLabel: candidate.label, error: true, rateLimited })
             console.error(`[aicarry] Model candidate ${candidate.label} failed:`, message)
+            if (analysisSignal.aborted) throw error
             if (visibleStarted) throw error
           }
         }

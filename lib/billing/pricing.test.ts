@@ -39,6 +39,8 @@ describe("regional pricing", () => {
     expect(getChargeAmount("plan-pro", "USD")).toBe(19)
     expect(getChargeAmount("tokens-100", "EUR")).toBe(84)
     expect(getChargeAmount("plan-high", "KZT")).toBe(24_990)
+    expect(getChargeAmount("tokens-50", "KZT")).toBe(19_990)
+    expect(getChargeAmount("tokens-100", "KZT")).toBe(37_990)
     expect(getChargeAmount("plan-pro", "PLN")).toBe(79)
   })
 

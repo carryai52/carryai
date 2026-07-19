@@ -53,11 +53,11 @@ export const BILLING_PRODUCTS: Record<PaidProductId, BillingProduct> = {
     id: "plan-high",
     kind: "plan",
     plan: "high",
-    tokenGrant: 100,
+    tokenGrant: 150,
     accessDays: 30,
     whopProductId: "prod_NsStFm9HFWhCI",
     title: "aicarry High — 30 days",
-    description: "30 days of High access with 100 analysis tokens.",
+    description: "30 days of High access with 150 analysis tokens.",
   },
   "tokens-10": {
     id: "tokens-10",

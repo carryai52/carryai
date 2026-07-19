@@ -1,4 +1,5 @@
 import type { TranslationKey } from "@/lib/i18n"
+import { BILLING_PRODUCTS } from "./products"
 
 export type PlanId = "free" | "pro" | "high"
 
@@ -7,7 +8,7 @@ export interface PlanDefinition {
   nameKey: TranslationKey
   pricingDescriptionKey: TranslationKey
   welcomeDescriptionKey: TranslationKey
-  welcomeTokensKey: TranslationKey
+  tokenGrant: number
   highlighted?: boolean
   purchasable: boolean
 }
@@ -18,7 +19,7 @@ export const PLAN_CATALOG: readonly PlanDefinition[] = [
     nameKey: "free",
     pricingDescriptionKey: "freeDesc",
     welcomeDescriptionKey: "welcomePlanFreeDesc",
-    welcomeTokensKey: "welcomePlanFreeTokens",
+    tokenGrant: 5,
     purchasable: false,
   },
   {
@@ -26,7 +27,7 @@ export const PLAN_CATALOG: readonly PlanDefinition[] = [
     nameKey: "pro",
     pricingDescriptionKey: "proDesc",
     welcomeDescriptionKey: "welcomePlanProDesc",
-    welcomeTokensKey: "welcomePlanProTokens",
+    tokenGrant: BILLING_PRODUCTS["plan-pro"].tokenGrant,
     highlighted: true,
     purchasable: true,
   },
@@ -35,10 +36,18 @@ export const PLAN_CATALOG: readonly PlanDefinition[] = [
     nameKey: "high",
     pricingDescriptionKey: "highDesc",
     welcomeDescriptionKey: "welcomePlanHighDesc",
-    welcomeTokensKey: "welcomePlanHighTokens",
+    tokenGrant: BILLING_PRODUCTS["plan-high"].tokenGrant,
     purchasable: true,
   },
 ]
+
+export function formatPlanTokenAllowance(
+  plan: PlanDefinition,
+  translate: (key: TranslationKey) => string,
+): string {
+  if (plan.id === "free") return translate("welcomePlanFreeTokens")
+  return translate("planTokenAllowance").replace("{tokens}", String(plan.tokenGrant))
+}
 
 export const TOKEN_PACKS = [
   { id: "tokens-10", amountKey: "tokens10" as TranslationKey },
@@ -53,7 +62,7 @@ export const CATALOG_PRICES: Record<Currency, Record<CatalogProductId, number>> 
   USD: { "plan-free": 0, "plan-pro": 19.99, "plan-high": 49.99, "tokens-10": 9.99, "tokens-50": 49.99, "tokens-100": 89.99 },
   EUR: { "plan-free": 0, "plan-pro": 18.99, "plan-high": 46.99, "tokens-10": 8.99, "tokens-50": 46.99, "tokens-100": 84.99 },
   GBP: { "plan-free": 0, "plan-pro": 16.99, "plan-high": 39.99, "tokens-10": 7.99, "tokens-50": 39.99, "tokens-100": 74.99 },
-  KZT: { "plan-free": 0, "plan-pro": 9_990, "plan-high": 24_990, "tokens-10": 4_990, "tokens-50": 24_990, "tokens-100": 44_990 },
+  KZT: { "plan-free": 0, "plan-pro": 9_990, "plan-high": 24_990, "tokens-10": 4_990, "tokens-50": 19_990, "tokens-100": 37_990 },
   RUB: { "plan-free": 0, "plan-pro": 1_990, "plan-high": 4_990, "tokens-10": 990, "tokens-50": 4_990, "tokens-100": 8_990 },
   BRL: { "plan-free": 0, "plan-pro": 99.9, "plan-high": 249.9, "tokens-10": 49.9, "tokens-50": 249.9, "tokens-100": 449.9 },
   TRY: { "plan-free": 0, "plan-pro": 799, "plan-high": 1_999, "tokens-10": 399, "tokens-50": 1_999, "tokens-100": 3_599 },

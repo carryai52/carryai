@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import Image from "next/image"
-import { ArrowLeft, User, Settings, CreditCard, X, MessageSquare, Check, Loader2, Phone, Shield, LifeBuoy, ChevronRight, FileText, Mail, LogIn, UserPlus, Camera, Trash2, Clock3, Languages, SunMoon } from "lucide-react"
+import { ArrowLeft, User, Settings, CreditCard, X, MessageSquare, Check, Loader2, Phone, Shield, LifeBuoy, ChevronRight, FileText, Mail, LogIn, UserPlus, Camera, Trash2, Clock3, Languages, SunMoon, Coins } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useI18n, type Lang, type Theme } from "@/lib/i18n"
 import { formatTimeZoneLabel, LANGUAGE_OPTIONS, readTimeZonePreference, saveTimeZonePreference, TIME_ZONE_OPTIONS, TIME_ZONE_PREFERENCE_EVENT } from "@/lib/preferences"
@@ -11,7 +11,7 @@ import { formatCatalogPrice } from "@/lib/billing/pricing"
 import { useRegionalCurrency } from "@/lib/billing/use-regional-currency"
 import { PaymentDialog, type PurchaseItem } from "@/components/payment-dialog"
 import { SupportLink } from "@/components/support-link"
-import { canPurchasePlan, PLAN_CATALOG, TOKEN_PACKS, type CatalogProductId } from "@/lib/billing/catalog"
+import { canPurchasePlan, formatPlanTokenAllowance, PLAN_CATALOG, TOKEN_PACKS, type CatalogProductId } from "@/lib/billing/catalog"
 
 type ModalType = "settings" | "pricing" | "profile" | null
 
@@ -296,6 +296,7 @@ function PricingContent({
     productId: `plan-${plan.id}` as CatalogProductId,
     name: t(plan.nameKey),
     desc: t(plan.pricingDescriptionKey),
+    tokens: formatPlanTokenAllowance(plan, t),
     displayPrice: formatCatalogPrice(`plan-${plan.id}`, currency, lang),
   }))
 
@@ -310,11 +311,12 @@ function PricingContent({
               <h3 className="text-lg font-semibold text-secondary-foreground font-[var(--font-heading)]">
                 {plan.name}
               </h3>
-              <p className="text-2xl font-bold text-secondary-foreground mt-1">
-                {plan.displayPrice}
-                <span className="text-sm font-normal text-muted-foreground">{t("perMonth")}</span>
-              </p>
+              <div className="mt-1 flex items-baseline gap-x-1 whitespace-nowrap">
+                <span className="shrink-0 text-xl font-bold leading-none text-secondary-foreground">{plan.displayPrice}</span>
+                <span className="shrink-0 whitespace-nowrap text-xs font-normal text-muted-foreground">{t("perMonth")}</span>
+              </div>
             </div>
+            <p className="flex items-center gap-1.5 text-xs font-medium text-secondary-foreground"><Coins className="h-3.5 w-3.5 shrink-0" />{plan.tokens}</p>
             <p className="text-xs text-muted-foreground leading-relaxed flex-1">{plan.desc}</p>
             <Button
               className="btn-3d w-full bg-primary text-primary-foreground hover:bg-primary/90"

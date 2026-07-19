@@ -7,7 +7,7 @@ import { AicarryLogo } from "@/components/aicarry-logo"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { useI18n } from "@/lib/i18n"
-import { PLAN_CATALOG } from "@/lib/billing/catalog"
+import { PLAN_CATALOG, formatPlanTokenAllowance } from "@/lib/billing/catalog"
 import { formatCatalogPrice } from "@/lib/billing/pricing"
 import { useRegionalCurrency } from "@/lib/billing/use-regional-currency"
 import { CURRENT_LEGAL_VERSION } from "@/lib/legal-consent"
@@ -33,7 +33,7 @@ export function WelcomeModal({ authenticated, countryCode }: { authenticated: bo
     ...plan,
     name: t(plan.nameKey),
     desc: t(plan.welcomeDescriptionKey),
-    tokens: t(plan.welcomeTokensKey),
+    tokens: formatPlanTokenAllowance(plan, t),
     displayPrice: formatCatalogPrice(`plan-${plan.id}`, currency, lang),
   }))
   const modes = [
