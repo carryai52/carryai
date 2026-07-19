@@ -179,36 +179,99 @@ export function selectFeaturedMatch(
     })[0] ?? null
 }
 
+const RUSSIAN_FEATURED_MATCH_NAMES = new Map<string, string>([
+  ["fifa world cup", "Чемпионат мира"],
+  ["fifa club world cup", "Клубный чемпионат мира"],
+  ["fiba world cup", "Чемпионат мира ФИБА"],
+  ["uefa euro", "Чемпионат Европы"],
+  ["uefa european championship", "Чемпионат Европы"],
+  ["copa america", "Кубок Америки"],
+  ["final", "финал"],
+  ["semi-final", "полуфинал"],
+  ["semifinal", "полуфинал"],
+  ["quarter-final", "четвертьфинал"],
+  ["quarterfinal", "четвертьфинал"],
+  ["argentina", "Аргентина"],
+  ["australia", "Австралия"],
+  ["belgium", "Бельгия"],
+  ["brazil", "Бразилия"],
+  ["canada", "Канада"],
+  ["china", "Китай"],
+  ["colombia", "Колумбия"],
+  ["croatia", "Хорватия"],
+  ["denmark", "Дания"],
+  ["england", "Англия"],
+  ["france", "Франция"],
+  ["germany", "Германия"],
+  ["india", "Индия"],
+  ["italy", "Италия"],
+  ["japan", "Япония"],
+  ["kazakhstan", "Казахстан"],
+  ["mexico", "Мексика"],
+  ["morocco", "Марокко"],
+  ["netherlands", "Нидерланды"],
+  ["new zealand", "Новая Зеландия"],
+  ["norway", "Норвегия"],
+  ["poland", "Польша"],
+  ["portugal", "Португалия"],
+  ["qatar", "Катар"],
+  ["russia", "Россия"],
+  ["saudi arabia", "Саудовская Аравия"],
+  ["scotland", "Шотландия"],
+  ["senegal", "Сенегал"],
+  ["serbia", "Сербия"],
+  ["south africa", "Южная Африка"],
+  ["south korea", "Южная Корея"],
+  ["spain", "Испания"],
+  ["sweden", "Швеция"],
+  ["switzerland", "Швейцария"],
+  ["turkey", "Турция"],
+  ["ukraine", "Украина"],
+  ["united states", "США"],
+  ["usa", "США"],
+  ["uruguay", "Уругвай"],
+  ["wales", "Уэльс"],
+])
+
+function localizeFeaturedMatchName(value: string, locale: Lang): string {
+  if (locale !== "ru") return value
+  return RUSSIAN_FEATURED_MATCH_NAMES.get(value.toLocaleLowerCase("en")) ?? value
+}
+
 export function buildFeaturedMatchCopy(candidate: FeaturedMatchCandidate, locale: Lang, localStart: string) {
-  const tournament = candidate.stage ? `${candidate.tournament}, ${candidate.stage}` : candidate.tournament
+  const tournamentName = localizeFeaturedMatchName(candidate.tournament, locale)
+  const stageName = candidate.stage ? localizeFeaturedMatchName(candidate.stage, locale) : null
+  const tournament = stageName ? `${tournamentName}, ${stageName}` : tournamentName
+  const home = localizeFeaturedMatchName(candidate.home, locale)
+  const away = localizeFeaturedMatchName(candidate.away, locale)
   const copy: Record<Lang, { label: string; prompt: string }> = {
     ru: {
-      label: `Кто выиграет «${tournament}»: ${candidate.home} — ${candidate.away}?`,
-      prompt: `Кто выиграет «${tournament}»: ${candidate.home} или ${candidate.away}? Матч начнётся ${localStart}. Сразу проанализируй именно этот матч и дай собственную оценку AiCarry без уточняющих вопросов.`,
+      label: `Кто выиграет «${tournament}»: ${home} — ${away}?`,
+      prompt: `Кто выиграет «${tournament}»: ${home} или ${away}? Матч начнётся ${localStart}.`,
     },
     en: {
-      label: `Who wins “${tournament}”: ${candidate.home} vs ${candidate.away}?`,
-      prompt: `Who wins “${tournament}”: ${candidate.home} or ${candidate.away}? Kickoff is ${localStart}. Analyze this exact match now and give AiCarry’s own assessment without follow-up questions.`,
+      label: `Who wins “${tournament}”: ${home} vs ${away}?`,
+      prompt: `Who wins “${tournament}”: ${home} or ${away}? Kickoff is ${localStart}.`,
     },
     es: {
-      label: `¿Quién gana “${tournament}”: ${candidate.home} vs ${candidate.away}?`,
-      prompt: `¿Quién gana “${tournament}”: ${candidate.home} o ${candidate.away}? El partido empieza ${localStart}. Analiza ahora este partido exacto y da la valoración propia de AiCarry sin preguntas adicionales.`,
+      label: `¿Quién gana “${tournament}”: ${home} vs ${away}?`,
+      prompt: `¿Quién gana “${tournament}”: ${home} o ${away}? El partido empieza ${localStart}.`,
     },
     de: {
-      label: `Wer gewinnt „${tournament}“: ${candidate.home} gegen ${candidate.away}?`,
-      prompt: `Wer gewinnt „${tournament}“: ${candidate.home} oder ${candidate.away}? Beginn: ${localStart}. Analysiere jetzt genau dieses Spiel und gib AiCarrys eigene Einschätzung ohne Rückfragen ab.`,
+      label: `Wer gewinnt „${tournament}“: ${home} gegen ${away}?`,
+      prompt: `Wer gewinnt „${tournament}“: ${home} oder ${away}? Beginn: ${localStart}.`,
     },
     fr: {
-      label: `Qui gagne « ${tournament} » : ${candidate.home} – ${candidate.away} ?`,
-      prompt: `Qui gagne « ${tournament} » : ${candidate.home} ou ${candidate.away} ? Début : ${localStart}. Analyse maintenant ce match précis et donne l’évaluation propre d’AiCarry sans question supplémentaire.`,
+      label: `Qui gagne « ${tournament} » : ${home} – ${away} ?`,
+      prompt: `Qui gagne « ${tournament} » : ${home} ou ${away} ? Début : ${localStart}.`,
     },
     pt: {
-      label: `Quem vence “${tournament}”: ${candidate.home} x ${candidate.away}?`,
-      prompt: `Quem vence “${tournament}”: ${candidate.home} ou ${candidate.away}? Início: ${localStart}. Analise agora este jogo exato e dê a avaliação própria da AiCarry sem perguntas adicionais.`,
+      label: `Quem vence “${tournament}”: ${home} x ${away}?`,
+      prompt: `Quem vence “${tournament}”: ${home} ou ${away}? Início: ${localStart}.`,
     },
     tr: {
-      label: `“${tournament}” maçını kim kazanır: ${candidate.home} - ${candidate.away}?`,
-      prompt: `“${tournament}” maçını kim kazanır: ${candidate.home} mi ${candidate.away} mı? Başlangıç: ${localStart}. Bu maçı şimdi doğrudan analiz et ve ek soru sormadan AiCarry’nin kendi değerlendirmesini ver.`,
+      label: `“${tournament}” maçını kim kazanır: ${home} - ${away}?`,
+      prompt: `“${tournament}” maçını kim kazanır: ${home} mi ${away} mı? Başlangıç: ${localStart}.`,
     },
   }
   return copy[locale]

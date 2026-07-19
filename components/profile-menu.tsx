@@ -6,7 +6,7 @@ import Image from "next/image"
 import { ArrowLeft, User, Settings, CreditCard, X, MessageSquare, Check, Loader2, Phone, Shield, LifeBuoy, ChevronRight, FileText, Mail, LogIn, UserPlus, Camera, Trash2, Clock3, Languages, SunMoon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useI18n, type Lang, type Theme } from "@/lib/i18n"
-import { LANGUAGE_OPTIONS, readTimeZonePreference, saveTimeZonePreference, TIME_ZONE_OPTIONS, TIME_ZONE_PREFERENCE_EVENT } from "@/lib/preferences"
+import { formatTimeZoneLabel, LANGUAGE_OPTIONS, readTimeZonePreference, saveTimeZonePreference, TIME_ZONE_OPTIONS, TIME_ZONE_PREFERENCE_EVENT } from "@/lib/preferences"
 import { formatCatalogPrice } from "@/lib/billing/pricing"
 import { useRegionalCurrency } from "@/lib/billing/use-regional-currency"
 import { PaymentDialog, type PurchaseItem } from "@/components/payment-dialog"
@@ -254,8 +254,8 @@ function SettingsContent({
       <section className="rounded-xl border border-border bg-secondary/35 p-4">
         <label htmlFor="settings-time-zone" className="mb-3 flex items-center gap-2 text-sm font-medium text-muted-foreground"><Clock3 className="h-4 w-4" />{timeZoneCopy.label}</label>
         <select id="settings-time-zone" value={timeZonePreference} onChange={(event) => chooseTimeZone(event.target.value)} className="h-10 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground outline-none transition focus:ring-2 focus:ring-ring">
-          <option value="auto">{timeZoneCopy.auto} ({browserTimeZone})</option>
-          {TIME_ZONE_OPTIONS.map((option) => <option key={option} value={option}>{option}</option>)}
+          <option value="auto">{timeZoneCopy.auto} — {formatTimeZoneLabel(browserTimeZone)}</option>
+          {TIME_ZONE_OPTIONS.map((option) => <option key={option} value={option}>{formatTimeZoneLabel(option)}</option>)}
         </select>
       </section>
     </div>

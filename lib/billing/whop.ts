@@ -14,8 +14,6 @@ export const WHOP_METADATA_KEYS = {
   checkoutPolicyVersion: "aicarry_checkout_policy_version",
 } as const
 
-const WHOP_BRAND_LOGO_FILE_ID = "file_vYNBmcZlrqR7V"
-
 export function buildWhopRequestOptions(orderId: string): Whop.RequestOptions {
   return {
     idempotencyKey: orderId,
@@ -97,7 +95,6 @@ export function buildWhopCheckoutParams({
       // Checkout configurations are reusable. A unique, one-unit plan makes
       // each generated purchase URL single-use at Whop's own payment boundary.
       force_create_new_plan: true,
-      image: { id: WHOP_BRAND_LOGO_FILE_ID },
       stock: 1,
       ...(autoRenew
         ? { billing_period: product.accessDays, renewal_price: amount }

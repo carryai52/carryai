@@ -8,7 +8,7 @@ export { detectPreferredLang, detectPreferredTheme, type Lang, type Theme } from
 
 const ru = {
   paymentAutoRenew: "Автопродление каждые 30 дней",
-  paymentPay: "Оплатить",
+  paymentPay: "Перейти к оплате",
   title: "Готов сегодня побеждать?",
   chatSubtitle: "Интеллектуальная платформа анализа спортивных матчей",
   quickWhoWins: "Кто выиграет?",
@@ -160,7 +160,7 @@ const ru = {
 
 const en: Record<keyof typeof ru, string> = {
   paymentAutoRenew: "Renew automatically every 30 days",
-  paymentPay: "Pay",
+  paymentPay: "Continue to payment",
   title: "Ready to win today?",
   chatSubtitle: "An intelligent platform for sports match analysis",
   quickWhoWins: "Who will win?",
@@ -313,6 +313,10 @@ const en: Record<keyof typeof ru, string> = {
 export type TranslationKey = keyof typeof ru
 const translations: Record<Lang, Record<TranslationKey, string>> = { ru, en, ...extraTranslations }
 
+export function getTranslation(lang: Lang, key: TranslationKey): string {
+  return translations[lang][key]
+}
+
 interface I18nContextValue {
   lang: Lang
   setLang: (lang: Lang) => void
@@ -357,7 +361,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     localStorage.setItem(THEME_STORAGE_KEY, next)
   }
 
-  return <I18nContext.Provider value={{ lang, setLang, theme, setTheme, t: (key) => translations[lang][key] }}>{children}</I18nContext.Provider>
+  return <I18nContext.Provider value={{ lang, setLang, theme, setTheme, t: (key) => getTranslation(lang, key) }}>{children}</I18nContext.Provider>
 }
 
 export function useI18n() {

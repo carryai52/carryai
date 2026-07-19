@@ -10,7 +10,7 @@ describe("Whop checkout configuration", () => {
     })
   })
 
-  it("creates a branded local-currency checkout and explicitly removes crypto", () => {
+  it("creates a provider-safe local-currency checkout", () => {
     const params = buildWhopCheckoutParams({
       amount: 19,
       appBaseUrl: "https://aicarry.online",
@@ -46,7 +46,6 @@ describe("Whop checkout configuration", () => {
         plan_type: "one_time",
         override_tax_type: "inclusive",
         force_create_new_plan: true,
-        image: { id: "file_vYNBmcZlrqR7V" },
         stock: 1,
         expiration_days: 30,
         product_id: "prod_Vwg4bhar7Mwjl",
@@ -57,6 +56,7 @@ describe("Whop checkout configuration", () => {
         },
       },
     })
+    expect(params.plan.image).toBeUndefined()
   })
 
   it("shows the selected interface language in the hosted order summary", () => {

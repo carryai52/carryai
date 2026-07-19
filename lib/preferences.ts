@@ -22,9 +22,21 @@ export const TIME_ZONE_OPTIONS = [
   "UTC",
   "Asia/Qyzylorda",
   "Asia/Almaty",
+  "Asia/Tashkent",
+  "Asia/Bishkek",
+  "Asia/Dubai",
+  "Asia/Kolkata",
+  "Asia/Shanghai",
+  "Asia/Tokyo",
   "Europe/Moscow",
+  "Europe/Istanbul",
+  "Europe/Berlin",
   "Europe/London",
   "America/New_York",
+  "America/Chicago",
+  "America/Los_Angeles",
+  "America/Sao_Paulo",
+  "Australia/Sydney",
 ] as const
 
 type ReadableStorage = { getItem: (key: string) => string | null }
@@ -42,6 +54,24 @@ function isIanaTimeZone(value: unknown): value is string {
   } catch {
     return false
   }
+}
+
+export function formatTimeZoneOffset(timeZone: string, at = new Date()): string {
+  if (!isIanaTimeZone(timeZone) || !Number.isFinite(at.getTime())) return "UTC+00:00"
+  const formatter = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    timeZoneName: "longOffset",
+  })
+  const rawOffset = formatter.formatToParts(at).find((part) => part.type === "timeZoneName")?.value
+  if (!rawOffset || rawOffset === "GMT" || rawOffset === "UTC") return "UTC+00:00"
+  const match = /^(?:GMT|UTC)([+-])(\d{1,2})(?::(\d{2}))?$/u.exec(rawOffset)
+  if (!match) return rawOffset.replace(/^(?:GMT|UTC)/u, "UTC")
+  const [, sign, hours, minutes = "00"] = match
+  return `UTC${sign}${hours.padStart(2, "0")}:${minutes}`
+}
+
+export function formatTimeZoneLabel(timeZone: string, at = new Date()): string {
+  return `${timeZone} (${formatTimeZoneOffset(timeZone, at)})`
 }
 
 export function readTimeZonePreference(storage: ReadableStorage | null = browserStorage()): string {

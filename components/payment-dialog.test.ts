@@ -3,6 +3,7 @@ import { join } from "node:path"
 import { runInNewContext } from "node:vm"
 import * as ts from "typescript"
 import { describe, expect, it, vi } from "vitest"
+import { getTranslation } from "../lib/i18n"
 
 const source = readFileSync(join(process.cwd(), "components/payment-dialog.tsx"), "utf8")
 const sourceFile = ts.createSourceFile("payment-dialog.tsx", source, ts.ScriptTarget.ESNext, true, ts.ScriptKind.TSX)
@@ -56,12 +57,26 @@ describe("Whop checkout handoff", () => {
     expect(createRequestId).toHaveBeenCalledTimes(4)
   })
 
-  it("renders one checkout button and an opt-in renewal control only for plans", () => {
+  it("redirects the checkout button directly without rendering a manual payment link", () => {
     expect(source).toContain('startCheckout("local")')
     expect(source).not.toContain('startCheckout("crypto")')
+    expect(source).toContain("window.location.assign(payload.purchaseUrl)")
+    expect(source).not.toContain("navigator.clipboard")
+    expect(source).not.toContain("href={payload.purchaseUrl}")
     expect(source).toContain('item.kind === "plan"')
     expect(source).toContain('checked={autoRenew}')
     expect(source).toContain("item.price")
+    expect(Object.fromEntries(
+      (["ru", "en", "es", "de", "fr", "pt", "tr"] as const).map((lang) => [lang, getTranslation(lang, "paymentPay")]),
+    )).toEqual({
+      ru: "Перейти к оплате",
+      en: "Continue to payment",
+      es: "Continuar al pago",
+      de: "Weiter zur Zahlung",
+      fr: "Passer au paiement",
+      pt: "Continuar para o pagamento",
+      tr: "Ödemeye geç",
+    })
   })
 
   it("does not render the removed Whop, currency, or payment-method copy", () => {

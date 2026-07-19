@@ -1,6 +1,7 @@
 import { getAdminStats, getApiUsageToday } from "@/app/actions/admin"
 import { Users, Wifi, UserPlus, MessageSquare, Coins, KeyRound } from "lucide-react"
 import Link from "next/link"
+import { getApiUsageStatus } from "@/lib/ai/usage-status"
 
 export const dynamic = "force-dynamic"
 
@@ -17,7 +18,10 @@ export default async function AdminDashboardPage() {
   ]
 
   const totalRequestsToday = apiUsage.reduce((s, r) => s + r.requests, 0)
-  const rateLimitedKeys = apiUsage.filter((r) => r.rateLimited).length
+  const usageStatuses = apiUsage.map((row) => getApiUsageStatus(row))
+  const estimatedExhaustedKeys = usageStatuses.filter((status) => status === "estimated_daily_exhausted").length
+  const providerLimitRecords = usageStatuses.filter((status) => status === "provider_limit_recorded").length
+  const activeKeys = usageStatuses.filter((status) => status === "active").length
 
   return (
     <div className="flex flex-col gap-6">
@@ -54,14 +58,20 @@ export default async function AdminDashboardPage() {
             <span className="font-semibold text-card-foreground">{totalRequestsToday}</span>
           </div>
           <div>
-            <span className="text-muted-foreground">Ключей в лимите: </span>
-            <span className={`font-semibold ${rateLimitedKeys > 0 ? "text-destructive" : "text-card-foreground"}`}>
-              {rateLimitedKeys}
+            <span className="text-muted-foreground">Расчётно исчерпано: </span>
+            <span className={`font-semibold ${estimatedExhaustedKeys > 0 ? "text-destructive" : "text-card-foreground"}`}>
+              {estimatedExhaustedKeys}
+            </span>
+          </div>
+          <div>
+            <span className="text-muted-foreground">Провайдер сообщал об ограничении: </span>
+            <span className={`font-semibold ${providerLimitRecords > 0 ? "text-amber-700 dark:text-amber-300" : "text-card-foreground"}`}>
+              {providerLimitRecords}
             </span>
           </div>
           <div>
             <span className="text-muted-foreground">Активных ключей: </span>
-            <span className="font-semibold text-card-foreground">{apiUsage.length}</span>
+            <span className="font-semibold text-card-foreground">{activeKeys}</span>
           </div>
         </div>
       </section>

@@ -3,6 +3,7 @@ import { createRequestContext } from "@/lib/ai/request-context"
 import { featuredMatchSource } from "@/lib/featured-match-source"
 import { buildFeaturedMatchCopy, featuredMatchExpiresAt, selectFeaturedMatch } from "@/lib/featured-match"
 import { LOCALE_TAGS } from "@/lib/localization"
+import { formatTimeZoneOffset } from "@/lib/preferences"
 
 export const runtime = "nodejs"
 export const maxDuration = 30
@@ -70,11 +71,13 @@ export async function GET(request: Request) {
     )
   }
 
-  const localStart = new Intl.DateTimeFormat(LOCALE_TAGS[context.locale], {
+  const startTime = new Date(selected.startTime)
+  const formattedStart = new Intl.DateTimeFormat(LOCALE_TAGS[context.locale], {
     dateStyle: "medium",
     timeStyle: "short",
     timeZone: context.timeZone,
-  }).format(new Date(selected.startTime))
+  }).format(startTime)
+  const localStart = `${formattedStart} (${formatTimeZoneOffset(context.timeZone, startTime)})`
   const copy = buildFeaturedMatchCopy(selected, context.locale, localStart)
 
   return NextResponse.json(

@@ -2,7 +2,7 @@ import type { TranslationKey } from "./i18n"
 
 const es: Record<TranslationKey, string> = {
   paymentAutoRenew: "Renovar automáticamente cada 30 días",
-  paymentPay: "Pagar",
+  paymentPay: "Continuar al pago",
   title: "¿Listo para ganar hoy?",
   chatSubtitle: "Una plataforma inteligente para analizar partidos deportivos",
   quickWhoWins: "¿Quién ganará?",
@@ -154,7 +154,7 @@ const es: Record<TranslationKey, string> = {
 
 const de: Record<TranslationKey, string> = {
   paymentAutoRenew: "Alle 30 Tage automatisch verlängern",
-  paymentPay: "Bezahlen",
+  paymentPay: "Weiter zur Zahlung",
   title: "Bereit, heute zu gewinnen?",
   chatSubtitle: "Eine intelligente Plattform zur Analyse von Sportspielen",
   quickWhoWins: "Wer gewinnt?",
@@ -306,7 +306,7 @@ const de: Record<TranslationKey, string> = {
 
 const fr: Record<TranslationKey, string> = {
   paymentAutoRenew: "Renouveler automatiquement tous les 30 jours",
-  paymentPay: "Payer",
+  paymentPay: "Passer au paiement",
   title: "Prêt à gagner aujourd’hui ?",
   chatSubtitle: "Une plateforme intelligente d’analyse des rencontres sportives",
   quickWhoWins: "Qui va gagner ?",
@@ -458,7 +458,7 @@ const fr: Record<TranslationKey, string> = {
 
 const pt: Record<TranslationKey, string> = {
   paymentAutoRenew: "Renovar automaticamente a cada 30 dias",
-  paymentPay: "Pagar",
+  paymentPay: "Continuar para o pagamento",
   title: "Pronto para vencer hoje?",
   chatSubtitle: "Uma plataforma inteligente para análise de partidas esportivas",
   quickWhoWins: "Quem vai ganhar?",
@@ -610,7 +610,7 @@ const pt: Record<TranslationKey, string> = {
 
 const tr: Record<TranslationKey, string> = {
   paymentAutoRenew: "Her 30 günde otomatik yenile",
-  paymentPay: "Öde",
+  paymentPay: "Ödemeye geç",
   title: "Bugün kazanmaya hazır mısın?",
   chatSubtitle: "Spor karşılaşmalarını analiz eden akıllı platform",
   quickWhoWins: "Kim kazanır?",

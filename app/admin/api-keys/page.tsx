@@ -1,6 +1,32 @@
 import { getApiUsageToday } from "@/app/actions/admin"
+import { getApiUsageStatus } from "@/lib/ai/usage-status"
 
 export const dynamic = "force-dynamic"
+
+function ApiUsageStatusBadge({ remaining, rateLimited }: Readonly<{ remaining: number | null; rateLimited: boolean }>) {
+  const status = getApiUsageStatus({ remaining, rateLimited })
+
+  if (status === "estimated_daily_exhausted") {
+    return (
+      <span className="whitespace-nowrap rounded-full bg-destructive/15 px-2 py-0.5 text-xs text-destructive">
+        Расчётный дневной лимит исчерпан
+      </span>
+    )
+  }
+
+  if (status === "provider_limit_recorded") {
+    return (
+      <span
+        className="whitespace-nowrap rounded-full bg-amber-500/15 px-2 py-0.5 text-xs text-amber-700 dark:text-amber-300"
+        title="Провайдер вернул ошибку ограничения ранее сегодня; расчётный дневной остаток всё ещё положительный."
+      >
+        Провайдер сообщал об ограничении
+      </span>
+    )
+  }
+
+  return <span className="rounded-full bg-primary/10 px-2 py-0.5 text-xs text-primary">Активен</span>
+}
 
 export default async function AdminApiKeysPage() {
   const usage = await getApiUsageToday()
@@ -54,13 +80,7 @@ export default async function AdminApiKeysPage() {
                     </td>
                     <td className="px-4 py-2 text-card-foreground">{row.remaining ?? "—"}</td>
                     <td className="px-4 py-2">
-                      {row.rateLimited ? (
-                        <span className="rounded-full bg-destructive/15 px-2 py-0.5 text-xs text-destructive">
-                          Лимит исчерпан
-                        </span>
-                      ) : (
-                        <span className="rounded-full bg-primary/10 px-2 py-0.5 text-xs text-primary">Активен</span>
-                      )}
+                      <ApiUsageStatusBadge remaining={row.remaining} rateLimited={row.rateLimited} />
                     </td>
                   </tr>
                 ))}

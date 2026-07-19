@@ -176,30 +176,29 @@ describe("featured match", () => {
     expect(selectFeaturedMatch([generic, rivalry], new Date("2026-07-16T10:00:00Z"))?.id).toBe("rivalry")
   })
 
-  it("normalizes a cross-sport schedule event and builds a complete no-clarification prompt", () => {
+  it("localizes the featured World Cup question without an instructional prompt tail", () => {
     const match = normalizeTheSportsDbFeaturedEvent({
       idEvent: "event-1",
-      strSport: "Basketball",
-      strLeague: "FIBA World Cup",
-      intRound: "Final",
-      strHomeTeam: "USA",
-      strAwayTeam: "Serbia",
-      strTimestamp: "2026-07-18T12:00:00Z",
+      strSport: "Soccer",
+      strLeague: "FIFA World Cup",
+      strHomeTeam: "Spain",
+      strAwayTeam: "Argentina",
+      strTimestamp: "2026-07-20T00:00:00Z",
       strStatus: "NS",
     })
 
     expect(match).toMatchObject({
       id: "event-1",
-      sport: "Basketball",
-      tournament: "FIBA World Cup",
-      home: "USA",
-      away: "Serbia",
+      sport: "Soccer",
+      tournament: "FIFA World Cup",
+      home: "Spain",
+      away: "Argentina",
     })
-    const copy = buildFeaturedMatchCopy(match!, "ru", "18 июля, 17:00")
-    expect(copy.label).toContain("FIBA World Cup")
-    expect(copy.label).toContain("USA")
-    expect(copy.label).toContain("Serbia")
-    expect(copy.prompt).toContain("без уточняющих вопросов")
+    const copy = buildFeaturedMatchCopy(match!, "ru", "20 июля 2026 г., 05:00 (UTC+05:00)")
+    expect(copy).toEqual({
+      label: "Кто выиграет «Чемпионат мира»: Испания — Аргентина?",
+      prompt: "Кто выиграет «Чемпионат мира»: Испания или Аргентина? Матч начнётся 20 июля 2026 г., 05:00 (UTC+05:00).",
+    })
   })
 
   it("normalizes a price-free The Odds API event with its cross-sport competition metadata", () => {
