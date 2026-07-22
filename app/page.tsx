@@ -1,3 +1,4 @@
+import type { Metadata } from "next"
 import { headers } from "next/headers"
 import { desc, eq } from "drizzle-orm"
 import { auth } from "@/lib/auth"
@@ -9,6 +10,14 @@ import { GuestMenu, ProfileMenu } from "@/components/profile-menu"
 import { WelcomeModal } from "@/components/welcome-modal"
 import { reconcileExpiredPlan } from "@/lib/billing/entitlements"
 import { hasCurrentLegalConsent } from "@/lib/legal-consent"
+import { createPageMetadata } from "@/lib/seo"
+
+export const metadata: Metadata = createPageMetadata({
+  title: "AiCarry — ИИ-анализ спортивных матчей и прогнозы",
+  description: "AiCarry анализирует форму команд, составы, очные встречи, коэффициенты и новости, чтобы объяснить вероятный исход матча и ключевые риски.",
+  path: "/",
+  absoluteTitle: true,
+})
 
 export default async function Home() {
   const requestHeaders = await headers()

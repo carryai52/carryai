@@ -1,3 +1,4 @@
+import type { Metadata } from "next"
 import type { ReactNode } from "react"
 import { auth } from "@/lib/auth"
 import { db } from "@/lib/db"
@@ -6,6 +7,19 @@ import { eq } from "drizzle-orm"
 import { headers } from "next/headers"
 import { redirect } from "next/navigation"
 import { AdminNav } from "@/components/admin/admin-nav"
+import { NO_INDEX_ROBOTS } from "@/lib/seo"
+
+export const metadata: Metadata = {
+  title: "Администрирование",
+  robots: {
+    ...NO_INDEX_ROBOTS,
+    googleBot: {
+      index: false,
+      follow: false,
+      noimageindex: true,
+    },
+  },
+}
 
 export default async function AdminLayout({ children }: { children: ReactNode }) {
   const session = await auth.api.getSession({ headers: await headers() })

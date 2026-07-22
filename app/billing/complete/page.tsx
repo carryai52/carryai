@@ -1,10 +1,17 @@
+import type { Metadata } from "next"
 import Link from "next/link"
 import { headers } from "next/headers"
 import { redirect } from "next/navigation"
 import { auth } from "@/lib/auth"
 import { getBillingOrderStatus } from "@/lib/billing/orders"
 import { AicarryLogo } from "@/components/aicarry-logo"
+import { NO_INDEX_ROBOTS } from "@/lib/seo"
 import { BillingCompletion } from "./billing-completion"
+
+export const metadata: Metadata = {
+  title: "Статус оплаты",
+  robots: NO_INDEX_ROBOTS,
+}
 
 export default async function BillingCompletePage({
   searchParams,

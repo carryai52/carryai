@@ -1,7 +1,12 @@
-import type { Metadata } from "next"
+import { createPageMetadata } from "@/lib/seo"
 import { LegalPage } from "@/components/legal-page"
 
-export const metadata: Metadata = { title: "Privacy Policy" }
+export const metadata = createPageMetadata({
+  title: "Политика конфиденциальности",
+  description: "Политика конфиденциальности AiCarry: какие данные обрабатываются, зачем они нужны, как защищаются и какие права есть у пользователя.",
+  path: "/privacy",
+  type: "article",
+})
 
 export default function PrivacyPage() {
   const english = <>

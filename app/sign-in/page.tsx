@@ -1,9 +1,16 @@
+import type { Metadata } from "next"
 import { auth } from "@/lib/auth"
 import { headers } from "next/headers"
 import { redirect } from "next/navigation"
 import { PhoneAuthForm } from "@/components/phone-auth-form"
 import { AicarryLogo } from "@/components/aicarry-logo"
+import { NO_INDEX_ROBOTS } from "@/lib/seo"
 import Link from "next/link"
+
+export const metadata: Metadata = {
+  title: "Вход и регистрация",
+  robots: NO_INDEX_ROBOTS,
+}
 
 export default async function SignInPage({ searchParams }: { searchParams: Promise<{ mode?: string }> }) {
   const session = await auth.api.getSession({ headers: await headers() })

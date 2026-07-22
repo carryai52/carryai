@@ -1,7 +1,12 @@
-import type { Metadata } from "next"
+import { createPageMetadata } from "@/lib/seo"
 import { LegalPage } from "@/components/legal-page"
 
-export const metadata: Metadata = { title: "Terms of Service" }
+export const metadata = createPageMetadata({
+  title: "Условия использования",
+  description: "Условия использования AiCarry: назначение сервиса, правила аккаунта, токены, тарифы, оплата и допустимое использование.",
+  path: "/terms",
+  type: "article",
+})
 
 export default function TermsPage() {
   const english = <>

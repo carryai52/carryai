@@ -1,7 +1,12 @@
-import type { Metadata } from "next"
+import { createPageMetadata } from "@/lib/seo"
 import { LegalPage } from "@/components/legal-page"
 
-export const metadata: Metadata = { title: "Refund Policy" }
+export const metadata = createPageMetadata({
+  title: "Политика возврата",
+  description: "Политика возврата AiCarry для платных тарифов и пакетов токенов: условия, сроки обращения и порядок обработки возврата.",
+  path: "/refund",
+  type: "article",
+})
 
 export default function RefundPage() {
   const english = <>
