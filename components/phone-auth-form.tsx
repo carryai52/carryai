@@ -24,6 +24,7 @@ export function PhoneAuthForm({ mode = "login" }: { mode?: "login" | "signup" })
   const [localNumber, setLocalNumber] = useState("")
   const [code, setCode] = useState("")
   const [loading, setLoading] = useState(false)
+  const [otpVerified, setOtpVerified] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [telegramBotUrl, setTelegramBotUrl] = useState(DEFAULT_TELEGRAM_BOT_URL)
   const codeInputRef = useRef<HTMLInputElement>(null)
@@ -61,6 +62,7 @@ export function PhoneAuthForm({ mode = "login" }: { mode?: "login" | "signup" })
             setTelegramBotUrl(buildTelegramLoginUrl(TELEGRAM_BOT_USERNAME, link.startToken))
           }
         }
+        setOtpVerified(false)
         setStep("code")
         requestAnimationFrame(() => codeInputRef.current?.focus())
       }
@@ -73,23 +75,31 @@ export function PhoneAuthForm({ mode = "login" }: { mode?: "login" | "signup" })
 
   const verifyCode = async () => {
     setError(null)
-    if (code.trim().length < 4) {
+    if (!otpVerified && code.trim().length < 4) {
       setError(t("enterTelegramCode"))
       return
     }
     setLoading(true)
     try {
-      const { error: err } = await authClient.phoneNumber.verify({
-        phoneNumber: fullPhone,
-        code: code.trim(),
-      })
-      if (err) {
-        setError(err.message === "Invalid OTP" ? t("invalidCode") : (err.message ?? t("codeVerifyError")))
-      } else {
-        await fetch("/api/telegram/confirm", { method: "POST" }).catch(() => null)
-        router.push("/")
-        router.refresh()
+      if (!otpVerified) {
+        const { error: err } = await authClient.phoneNumber.verify({
+          phoneNumber: fullPhone,
+          code: code.trim(),
+        })
+        if (err) {
+          setError(err.message === "Invalid OTP" ? t("invalidCode") : (err.message ?? t("codeVerifyError")))
+          return
+        }
+        setOtpVerified(true)
       }
+
+      const confirmation = await fetch("/api/telegram/confirm", { method: "POST" })
+      if (!confirmation.ok) {
+        setError(t("codeVerifyError"))
+        return
+      }
+      router.push("/")
+      router.refresh()
     } catch {
       setError(t("codeVerifyError"))
     } finally {

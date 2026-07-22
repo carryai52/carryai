@@ -71,6 +71,13 @@
       "when": 1784227711791,
       "tag": "0009_whop_checkout_policy",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1784702667767,
+      "tag": "0010_normal_goblin_queen",
+      "breakpoints": true
     }
   ]
 }

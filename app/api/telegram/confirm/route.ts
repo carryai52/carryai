@@ -1,11 +1,13 @@
 import { and, desc, eq, gt, isNotNull } from "drizzle-orm"
 import { headers } from "next/headers"
+import { NextResponse } from "next/server"
 import { auth } from "@/lib/auth"
 import { db } from "@/lib/db"
 import { phoneVerification, user } from "@/lib/db/schema"
 import { normalizePhone } from "@/lib/telegram"
 import { telegramProfileName } from "@/lib/telegram-profile"
 import { shouldSyncTelegramName } from "@/lib/profile-settings"
+import { completeReferralSignupInTransaction, REFERRAL_COOKIE_NAME } from "@/lib/referrals"
 
 /** Promote a Telegram chat binding only after Better Auth verified the OTP. */
 export async function POST() {
@@ -56,6 +58,7 @@ export async function POST() {
       .update(phoneVerification)
       .set({ verified: true })
       .where(eq(phoneVerification.id, verification.id))
+    await completeReferralSignupInTransaction(tx, session.user.id, verification.id)
     await tx
       .update(user)
       .set({
@@ -66,5 +69,7 @@ export async function POST() {
       .where(eq(user.id, session.user.id))
   })
 
-  return Response.json({ promoted: true })
+  const response = NextResponse.json({ promoted: true })
+  response.cookies.delete(REFERRAL_COOKIE_NAME)
+  return response
 }

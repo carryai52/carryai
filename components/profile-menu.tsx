@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import Image from "next/image"
-import { ArrowLeft, User, Settings, CreditCard, X, MessageSquare, Check, Loader2, Phone, Shield, LifeBuoy, ChevronRight, FileText, Mail, LogIn, UserPlus, Camera, Trash2, Clock3, Languages, SunMoon, Coins } from "lucide-react"
+import { ArrowLeft, User, Settings, CreditCard, X, MessageSquare, Check, Loader2, Phone, Shield, LifeBuoy, ChevronRight, FileText, Mail, LogIn, UserPlus, Camera, Trash2, Clock3, Languages, SunMoon, Coins, Gift } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useI18n, type Lang, type Theme } from "@/lib/i18n"
 import { formatTimeZoneLabel, LANGUAGE_OPTIONS, readTimeZonePreference, saveTimeZonePreference, TIME_ZONE_OPTIONS, TIME_ZONE_PREFERENCE_EVENT } from "@/lib/preferences"
@@ -11,9 +11,10 @@ import { formatCatalogPrice } from "@/lib/billing/pricing"
 import { useRegionalCurrency } from "@/lib/billing/use-regional-currency"
 import { PaymentDialog, type PurchaseItem } from "@/components/payment-dialog"
 import { SupportLink } from "@/components/support-link"
+import { ReferralContent } from "@/components/referral-content"
 import { canPurchasePlan, formatPlanTokenAllowance, PLAN_CATALOG, TOKEN_PACKS, type CatalogProductId } from "@/lib/billing/catalog"
 
-type ModalType = "settings" | "pricing" | "profile" | null
+type ModalType = "settings" | "pricing" | "profile" | "referral" | null
 
 const MAX_AVATAR_SOURCE_BYTES = 5 * 1024 * 1024
 const AVATAR_SIZE = 256
@@ -112,6 +113,13 @@ export function ProfileMenu({ profile, countryCode }: { profile: ProfileData; co
               <CreditCard className="w-4 h-4" />
               {t("pricing")}
             </button>
+            <button
+              className="dropdown-item flex items-center gap-3"
+              onClick={() => openModal("referral")}
+            >
+              <Gift className="w-4 h-4" />
+              {lang === "ru" ? "\u041f\u0440\u0438\u0433\u043b\u0430\u0441\u0438\u0442\u044c \u0434\u0440\u0443\u0437\u0435\u0439" : "Invite friends"}
+            </button>
             {currentProfile.isAdmin && (
               <Link href="/admin" className="dropdown-item flex items-center gap-3">
                 <Shield className="w-4 h-4" />
@@ -153,6 +161,7 @@ export function ProfileMenu({ profile, countryCode }: { profile: ProfileData; co
                 {modal === "settings" && t("settings")}
                 {modal === "pricing" && t("pricing")}
                 {modal === "profile" && t("profile")}
+                {modal === "referral" && (lang === "ru" ? "\u041f\u0440\u0438\u0433\u043b\u0430\u0441\u0438\u0442\u044c \u0434\u0440\u0443\u0437\u0435\u0439" : "Invite friends")}
               </h2>
               <Button
                 variant="ghost"
@@ -168,6 +177,7 @@ export function ProfileMenu({ profile, countryCode }: { profile: ProfileData; co
             {modal === "settings" && <SettingsContent lang={lang} setLang={setLang} theme={theme} setTheme={setTheme} />}
             {modal === "pricing" && <PricingContent currentPlan={currentProfile.plan} onPurchase={setPurchase} countryCode={countryCode} />}
             {modal === "profile" && <ProfileContent profile={currentProfile} onSaved={setProfileOverride} />}
+            {modal === "referral" && <ReferralContent lang={lang} />}
           </div>
         </div>
       )}

@@ -1,4 +1,5 @@
-import { boolean, date, index, integer, jsonb, pgTable, serial, text, timestamp, unique, uniqueIndex } from "drizzle-orm/pg-core"
+import { sql } from "drizzle-orm"
+import { boolean, check, date, index, integer, jsonb, pgTable, serial, text, timestamp, unique, uniqueIndex } from "drizzle-orm/pg-core"
 
 // --- Better Auth required tables -------------------------------------------
 // Column names are camelCase to match Better Auth's defaults. Do not rename.
@@ -29,8 +30,13 @@ export const user = pgTable(
     termsAcceptedAt: timestamp("termsAcceptedAt"),
     termsAcceptedVersion: text("termsAcceptedVersion"),
     profileCustomizedAt: timestamp("profileCustomizedAt"),
+    referralCode: text("referralCode"),
+    referralSignupProcessedAt: timestamp("referralSignupProcessedAt"),
   },
-  (t) => [index("user_plan_expires_idx").on(t.planExpiresAt)],
+  (t) => [
+    index("user_plan_expires_idx").on(t.planExpiresAt),
+    uniqueIndex("user_referral_code_uidx").on(t.referralCode),
+  ],
 )
 
 export const session = pgTable("session", {
@@ -87,6 +93,7 @@ export const phoneVerification = pgTable("phone_verification", {
   telegramUsername: text("telegramUsername"),
   telegramFirstName: text("telegramFirstName"),
   telegramLastName: text("telegramLastName"),
+  referrerUserId: text("referrerUserId").references(() => user.id, { onDelete: "set null" }),
   loginToken: text("loginToken").unique(),
   createdAt: timestamp("createdAt").notNull().defaultNow(),
 })
@@ -204,6 +211,30 @@ export const billingWebhookEvent = pgTable(
   ],
 )
 
+export const referral = pgTable(
+  "referral",
+  {
+    id: text("id").primaryKey(),
+    inviterUserId: text("inviterUserId")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    inviteeUserId: text("inviteeUserId")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    sourceVerificationId: integer("sourceVerificationId").references(() => phoneVerification.id, { onDelete: "set null" }),
+    firstPlanBillingOrderId: text("firstPlanBillingOrderId").references(() => billingOrder.id, { onDelete: "restrict" }),
+    planRewardTokens: integer("planRewardTokens").notNull().default(0),
+    createdAt: timestamp("createdAt").notNull().defaultNow(),
+    planRewardedAt: timestamp("planRewardedAt"),
+  },
+  (t) => [
+    uniqueIndex("referral_invitee_uidx").on(t.inviteeUserId),
+    uniqueIndex("referral_source_verification_uidx").on(t.sourceVerificationId),
+    uniqueIndex("referral_first_plan_order_uidx").on(t.firstPlanBillingOrderId),
+    index("referral_inviter_created_idx").on(t.inviterUserId, t.createdAt),
+    check("referral_not_self_chk", sql`${t.inviterUserId} <> ${t.inviteeUserId}`),
+  ],
+)
 export const tokenLedger = pgTable(
   "token_ledger",
   {
@@ -211,9 +242,7 @@ export const tokenLedger = pgTable(
     userId: text("userId")
       .notNull()
       .references(() => user.id, { onDelete: "cascade" }),
-    billingOrderId: text("billingOrderId")
-      .notNull()
-      .references(() => billingOrder.id, { onDelete: "restrict" }),
+    billingOrderId: text("billingOrderId").references(() => billingOrder.id, { onDelete: "restrict" }),
     delta: integer("delta").notNull(),
     balanceAfter: integer("balanceAfter").notNull(),
     reason: text("reason").notNull(),

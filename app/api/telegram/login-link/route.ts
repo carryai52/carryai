@@ -1,7 +1,9 @@
 import { and, desc, eq, gt } from "drizzle-orm"
+import { cookies } from "next/headers"
 import { db } from "@/lib/db"
 import { phoneVerification } from "@/lib/db/schema"
 import { normalizePhone } from "@/lib/telegram"
+import { capturePendingReferral, REFERRAL_COOKIE_NAME } from "@/lib/referrals"
 
 export async function POST(req: Request) {
   const body = (await req.json().catch(() => null)) as { phone?: unknown } | null
@@ -11,7 +13,7 @@ export async function POST(req: Request) {
 
   const phone = normalizePhone(body.phone)
   const [pending] = await db
-    .select({ loginToken: phoneVerification.loginToken })
+    .select({ id: phoneVerification.id, loginToken: phoneVerification.loginToken })
     .from(phoneVerification)
     .where(
       and(
@@ -25,6 +27,11 @@ export async function POST(req: Request) {
 
   if (!pending?.loginToken) {
     return Response.json({ error: "pending_login_not_found" }, { status: 404 })
+  }
+
+  const referralCode = (await cookies()).get(REFERRAL_COOKIE_NAME)?.value
+  if (referralCode) {
+    await capturePendingReferral({ code: referralCode, verificationId: pending.id })
   }
 
   return Response.json({ startToken: pending.loginToken })

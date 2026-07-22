@@ -4,6 +4,7 @@ import { billingOrder, billingWebhookEvent, tokenLedger, user } from "@/lib/db/s
 import { classifyOrderPayment, isExactLedgerDuplicate, resolvePlanEntitlementAfterPurchase } from "./fulfillment-policy"
 import { BILLING_PRODUCTS } from "./products"
 import { isCryptoPaymentMethodType, parsePaymentSucceeded } from "./webhook"
+import { rewardFirstPlanReferralPurchase } from "@/lib/referrals"
 
 export class InvalidSignedWebhookError extends Error {}
 export class RetryableWebhookError extends Error {}
@@ -223,6 +224,14 @@ export async function processVerifiedWebhook(event: unknown): Promise<WebhookPro
     if (!updatedUser) throw new RetryableWebhookError("billing_user_missing")
 
     await tx.update(tokenLedger).set({ balanceAfter: updatedUser.tokens }).where(eq(tokenLedger.id, ledgerId))
+    if (product.kind === "plan") {
+      await rewardFirstPlanReferralPurchase(tx, {
+        billingOrderId: order.id,
+        buyerUserId: order.userId,
+        now: fulfilledAt,
+        productId: payment.productId,
+      })
+    }
     await tx
       .update(billingOrder)
       .set({
