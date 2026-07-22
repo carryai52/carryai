@@ -2,13 +2,14 @@
 
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import { LayoutDashboard, Users, MessageSquare, KeyRound, ArrowLeft } from "lucide-react"
+import { LayoutDashboard, Users, MessageSquare, KeyRound, ArrowLeft, Bot } from "lucide-react"
 
 const links = [
   { href: "/admin", label: "Обзор", icon: LayoutDashboard },
   { href: "/admin/users", label: "Пользователи", icon: Users },
   { href: "/admin/chats", label: "Чаты", icon: MessageSquare },
   { href: "/admin/api-keys", label: "API-ключи", icon: KeyRound },
+  { href: "/admin/social-agent", label: "Социальный агент", icon: Bot },
 ]
 
 export function AdminNav() {
