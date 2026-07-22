@@ -15,6 +15,13 @@ export interface FeaturedMatchCandidate {
   status: string | null
   scheduleKey?: string
 }
+export function canAnalyzeFeaturedMatch(
+  candidate: FeaturedMatchCandidate,
+): boolean {
+  return typeof candidate.scheduleKey === "string" && candidate.scheduleKey.trim().length > 0
+}
+
+
 
 export interface FeaturedSportDescriptor {
   group: string

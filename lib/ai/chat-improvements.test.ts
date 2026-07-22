@@ -1,0 +1,69 @@
+import { describe, expect, it } from "vitest"
+import { canAnalyzeFeaturedMatch, type FeaturedMatchCandidate } from "../featured-match"
+import { buildFollowUpsData, buildMatchSummaryData } from "./chat-presentation"
+import { resolveOpenRouterModel } from "./provider-model"
+
+describe("chat reliability improvements", () => {
+  it("never promotes a fallback-only featured event to the analyzer", () => {
+    const fallbackOnly: FeaturedMatchCandidate = {
+      id: "sportsdb-1",
+      sport: "American Football",
+      tournament: "NFL",
+      stage: null,
+      home: "New England Patriots",
+      away: "Indianapolis Colts",
+      startTime: "2026-08-01T18:00:00Z",
+      status: null,
+    }
+    expect(canAnalyzeFeaturedMatch(fallbackOnly)).toBe(false)
+    expect(canAnalyzeFeaturedMatch({ ...fallbackOnly, scheduleKey: "americanfootball_nfl" })).toBe(true)
+  })
+
+  it("builds a trusted match card and three sendable football follow-ups", () => {
+    const evidence = [{
+      toolName: "searchUpcomingEvents",
+      output: {
+        events: [{
+          id: "fixture-1",
+          sport: "Soccer",
+          tournament: "FIFA World Cup",
+          startTime: "2026-07-25T18:00:00Z",
+          localStart: "25 \u0438\u044e\u043b. 2026 \u0433., 23:00 (GMT+5)",
+          isUpcoming: true,
+          home: "Spain",
+          away: "Argentina",
+        }],
+      },
+    }]
+    const summary = buildMatchSummaryData({
+      eventId: "fixture-1",
+      home: "Spain",
+      away: "Argentina",
+      formulaVersion: "AiCarry Independent Model v1",
+      marketUsed: false,
+      probabilities: { Spain: 46, Draw: 28, Argentina: 26 },
+      confidence: "medium",
+      coverage: 0.5,
+      contributions: [],
+    }, evidence)
+
+    expect(summary).toMatchObject({
+      eventId: "fixture-1",
+      tournament: "FIFA World Cup",
+      home: { name: "Spain", probability: 46 },
+      away: { name: "Argentina", probability: 26 },
+      drawProbability: 28,
+    })
+    const followUps = buildFollowUpsData(summary!, "ru")
+    expect(followUps.items).toHaveLength(3)
+    expect(followUps.items.map((item) => item.id)).toEqual(["goals", "penalties", "scorers"])
+    expect(followUps.items.every((item) => item.prompt.includes("Spain") && item.prompt.includes("Argentina"))).toBe(true)
+  })
+
+  it("replaces the retired OpenRouter slug without overriding a custom model", () => {
+    expect(resolveOpenRouterModel(undefined)).toBe("openrouter/free")
+    expect(resolveOpenRouterModel("meta-llama/llama-3.3-70b-instruct:free")).toBe("openrouter/free")
+    expect(resolveOpenRouterModel("anthropic/claude-sonnet-4")).toBe("anthropic/claude-sonnet-4")
+  })
+})
+

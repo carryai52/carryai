@@ -1,10 +1,10 @@
 "use client"
 
 import { useEffect, useRef, useState } from "react"
-import { Check, ChevronDown, ChevronRight, Copy, Loader2, RefreshCcw, RotateCcw, Sparkles } from "lucide-react"
+import { ArrowUpRight, Check, ChevronDown, ChevronRight, Copy, Loader2, RefreshCcw, RotateCcw, Sparkles } from "lucide-react"
 import { AicarryLogo } from "@/components/aicarry-logo"
 import { useI18n } from "@/lib/i18n"
-import type { CarryUIMessage, ClarificationData, ClarificationOption, SourceData } from "@/lib/ai/types"
+import type { CarryUIMessage, ClarificationData, ClarificationOption, FollowUpsData, MatchSummaryData, ProgressData, SourceData } from "@/lib/ai/types"
 import type { Lang } from "@/lib/preferences"
 
 function renderInline(text: string) {
@@ -35,6 +35,102 @@ function ClarificationCard({ data, disabled, onSelect }: { data: ClarificationDa
   return <div className="rounded-2xl border border-border bg-secondary/40 p-4"><div className="flex items-start gap-2"><Sparkles className="mt-0.5 h-4 w-4 text-muted-foreground" /><p className="text-sm font-medium leading-6 text-foreground">{data.question}</p></div><div className="mt-3 flex flex-wrap gap-2">{data.options.map((option) => <button key={`${option.kind}-${option.label}`} type="button" disabled={disabled} className="btn-3d rounded-full border border-border bg-secondary px-4 py-2 text-sm text-secondary-foreground transition hover:bg-accent disabled:opacity-40" onClick={() => onSelect(option)}>{option.label}</button>)}</div></div>
 }
 
+const COUNTRY_FLAGS: Array<{ aliases: string[]; flag: string }> = [
+  { aliases: ["spain", "espana", "ispaniya", "\u0438\u0441\u043f\u0430\u043d\u0438\u044f"], flag: "\u{1F1EA}\u{1F1F8}" },
+  { aliases: ["argentina", "\u0430\u0440\u0433\u0435\u043d\u0442\u0438\u043d\u0430"], flag: "\u{1F1E6}\u{1F1F7}" },
+  { aliases: ["france", "francia", "frankreich", "\u0444\u0440\u0430\u043d\u0446\u0438\u044f"], flag: "\u{1F1EB}\u{1F1F7}" },
+  { aliases: ["england", "\u0430\u043d\u0433\u043b\u0438\u044f"], flag: "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}" },
+  { aliases: ["germany", "deutschland", "alemania", "\u0433\u0435\u0440\u043c\u0430\u043d\u0438\u044f"], flag: "\u{1F1E9}\u{1F1EA}" },
+  { aliases: ["portugal", "\u043f\u043e\u0440\u0442\u0443\u0433\u0430\u043b\u0438\u044f"], flag: "\u{1F1F5}\u{1F1F9}" },
+  { aliases: ["brazil", "brasil", "\u0431\u0440\u0430\u0437\u0438\u043b\u0438\u044f"], flag: "\u{1F1E7}\u{1F1F7}" },
+  { aliases: ["italy", "italia", "\u0438\u0442\u0430\u043b\u0438\u044f"], flag: "\u{1F1EE}\u{1F1F9}" },
+  { aliases: ["netherlands", "holland", "\u043d\u0438\u0434\u0435\u0440\u043b\u0430\u043d\u0434\u044b"], flag: "\u{1F1F3}\u{1F1F1}" },
+  { aliases: ["belgium", "\u0431\u0435\u043b\u044c\u0433\u0438\u044f"], flag: "\u{1F1E7}\u{1F1EA}" },
+  { aliases: ["croatia", "\u0445\u043e\u0440\u0432\u0430\u0442\u0438\u044f"], flag: "\u{1F1ED}\u{1F1F7}" },
+  { aliases: ["turkey", "turkiye", "\u0442\u0443\u0440\u0446\u0438\u044f"], flag: "\u{1F1F9}\u{1F1F7}" },
+  { aliases: ["kazakhstan", "\u043a\u0430\u0437\u0430\u0445\u0441\u0442\u0430\u043d"], flag: "\u{1F1F0}\u{1F1FF}" },
+  { aliases: ["united states", "usa", "\u0441\u0448\u0430"], flag: "\u{1F1FA}\u{1F1F8}" },
+  { aliases: ["canada", "\u043a\u0430\u043d\u0430\u0434\u0430"], flag: "\u{1F1E8}\u{1F1E6}" },
+  { aliases: ["mexico", "\u043c\u0435\u043a\u0441\u0438\u043a\u0430"], flag: "\u{1F1F2}\u{1F1FD}" },
+  { aliases: ["uruguay", "\u0443\u0440\u0443\u0433\u0432\u0430\u0439"], flag: "\u{1F1FA}\u{1F1FE}" },
+  { aliases: ["colombia", "\u043a\u043e\u043b\u0443\u043c\u0431\u0438\u044f"], flag: "\u{1F1E8}\u{1F1F4}" },
+  { aliases: ["morocco", "\u043c\u0430\u0440\u043e\u043a\u043a\u043e"], flag: "\u{1F1F2}\u{1F1E6}" },
+  { aliases: ["japan", "\u044f\u043f\u043e\u043d\u0438\u044f"], flag: "\u{1F1EF}\u{1F1F5}" },
+  { aliases: ["south korea", "korea republic", "\u044e\u0436\u043d\u0430\u044f \u043a\u043e\u0440\u0435\u044f"], flag: "\u{1F1F0}\u{1F1F7}" },
+]
+
+function normalizeTeamName(value: string) {
+  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim()
+}
+
+function countryFlag(name: string) {
+  const normalized = normalizeTeamName(name)
+  return COUNTRY_FLAGS.find(({ aliases }) => aliases.some((alias) => normalized === alias || normalized.startsWith(`${alias} `)))?.flag
+}
+
+function teamInitials(name: string) {
+  const words = name.split(/[\s\-_]+/).filter(Boolean)
+  if (words.length > 1) return words.slice(0, 2).map((word) => word[0]).join("").toLocaleUpperCase()
+  return Array.from(words[0] ?? "?").slice(0, 2).join("").toLocaleUpperCase()
+}
+
+function TeamBadge({ name }: { name: string }) {
+  const flag = countryFlag(name)
+  return <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-border/80 bg-background/80 text-xl font-semibold shadow-sm" role="img" aria-label={name}>{flag ?? <span className="text-sm tracking-tight text-foreground/80">{teamInitials(name)}</span>}</div>
+}
+
+function toPercent(value: number) {
+  const percent = value <= 1 ? value * 100 : value
+  return Math.min(100, Math.max(0, Math.round(percent)))
+}
+
+function formatMatchTime(data: MatchSummaryData, lang: Lang) {
+  if (data.localStart) return data.localStart
+  if (!data.startTime) return null
+  const date = new Date(data.startTime)
+  if (Number.isNaN(date.getTime())) return data.startTime
+  const locales: Record<Lang, string> = { ru: "ru-RU", en: "en-US", es: "es-ES", de: "de-DE", fr: "fr-FR", pt: "pt-PT", tr: "tr-TR" }
+  return new Intl.DateTimeFormat(locales[lang], { dateStyle: "medium", timeStyle: "short" }).format(date)
+}
+
+function MatchSummaryCard({ data }: { data: MatchSummaryData }) {
+  const { lang } = useI18n()
+  const home = toPercent(data.home.probability)
+  const away = toPercent(data.away.probability)
+  const draw = data.drawProbability === undefined ? null : toPercent(data.drawProbability)
+  const matchTime = formatMatchTime(data, lang)
+  const confidence = lang === "ru"
+    ? { low: "\u041d\u0438\u0437\u043a\u0430\u044f", medium: "\u0421\u0440\u0435\u0434\u043d\u044f\u044f", high: "\u0412\u044b\u0441\u043e\u043a\u0430\u044f" }[data.confidence]
+    : { low: "Low", medium: "Medium", high: "High" }[data.confidence]
+  const confidenceTitle = lang === "ru" ? "\u0423\u0432\u0435\u0440\u0435\u043d\u043d\u043e\u0441\u0442\u044c" : "Confidence"
+  const drawLabel = lang === "ru" ? "\u041d\u0438\u0447\u044c\u044f" : "Draw"
+
+  return <section aria-label={`${data.home.name} - ${data.away.name}`} className="overflow-hidden rounded-2xl border border-border bg-gradient-to-br from-card via-card to-secondary/45 shadow-sm">
+    <div className="flex flex-wrap items-start justify-between gap-2 border-b border-border/70 px-4 py-3 sm:px-5">
+      <div className="min-w-0"><p className="truncate text-sm font-semibold text-foreground">{data.tournament ?? data.sport ?? (lang === "ru" ? "\u041f\u0440\u043e\u0433\u043d\u043e\u0437 \u043c\u0430\u0442\u0447\u0430" : "Match forecast")}</p>{data.sport && data.tournament && <p className="mt-0.5 text-xs text-muted-foreground">{data.sport}</p>}</div>
+      {matchTime && <time dateTime={data.startTime} className="shrink-0 text-xs leading-5 text-muted-foreground">{matchTime}</time>}
+    </div>
+    <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 px-4 py-5 sm:gap-6 sm:px-6">
+      <div className="flex min-w-0 flex-col items-center gap-2 text-center"><TeamBadge name={data.home.name} /><p className="line-clamp-2 text-sm font-medium leading-5 text-foreground">{data.home.name}</p><p className="text-2xl font-semibold tabular-nums text-foreground">{home}%</p></div>
+      <div className="flex flex-col items-center gap-1"><span className="text-[11px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">VS</span>{draw !== null && <span className="rounded-full bg-secondary px-2 py-1 text-[11px] tabular-nums text-secondary-foreground">{drawLabel} {draw}%</span>}</div>
+      <div className="flex min-w-0 flex-col items-center gap-2 text-center"><TeamBadge name={data.away.name} /><p className="line-clamp-2 text-sm font-medium leading-5 text-foreground">{data.away.name}</p><p className="text-2xl font-semibold tabular-nums text-foreground">{away}%</p></div>
+    </div>
+    <div className="px-4 pb-4 sm:px-6">
+      <div className="flex h-2 overflow-hidden rounded-full bg-muted" role="img" aria-label={`${data.home.name} ${home}%, ${draw === null ? "" : `${drawLabel} ${draw}%, `}${data.away.name} ${away}%`}><span className="bg-foreground" style={{ width: `${home}%` }} />{draw !== null && <span className="bg-muted-foreground/45" style={{ width: `${draw}%` }} />}<span className="bg-foreground/35" style={{ width: `${away}%` }} /></div>
+      <p className="mt-3 text-right text-[11px] text-muted-foreground">{confidenceTitle}: <span className="font-medium text-foreground/80">{confidence}</span></p>
+    </div>
+  </section>
+}
+
+function FollowUpSuggestions({ data, disabled, onSelect }: { data: FollowUpsData; disabled: boolean; onSelect: (prompt: string) => void }) {
+  if (data.items.length === 0) return null
+  return <section className="space-y-2.5" aria-label={data.heading}>
+    <p className="text-sm leading-6 text-muted-foreground">{data.heading}</p>
+    <div className="grid gap-2 sm:grid-cols-2">
+      {data.items.map((item) => <button key={item.id} type="button" disabled={disabled} onClick={() => onSelect(item.prompt)} className="group/suggestion flex min-h-11 items-center justify-between gap-3 rounded-xl border border-border bg-secondary/45 px-3.5 py-2.5 text-left text-sm font-medium leading-5 text-foreground transition hover:border-foreground/20 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-40"><span>{item.label}</span><ArrowUpRight className="h-4 w-4 shrink-0 text-muted-foreground transition group-hover/suggestion:-translate-y-0.5 group-hover/suggestion:translate-x-0.5" /></button>)}
+    </div>
+  </section>
+}
 function CopyButton({ text }: { text: string }) {
   const { t } = useI18n()
   const [copied, setCopied] = useState(false)
@@ -145,7 +241,13 @@ function SourcesBlock({ sources }: { sources: Array<{ title: string; url: string
   return <details className="card-3d group overflow-hidden rounded-xl border border-border bg-secondary/40 px-3 py-2"><summary className="flex cursor-pointer list-none items-center gap-1.5 rounded-lg text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40">{t("sources")} · {sources.length}<ChevronDown className="h-3.5 w-3.5 transition group-open:rotate-180" /></summary><div className="mt-2 flex flex-wrap gap-2 border-t border-border pt-2">{sources.map((source) => <a key={`${source.url}-${source.title}`} href={source.url} target="_blank" rel="noreferrer" className="btn-3d max-w-full truncate rounded-full border border-border bg-secondary/70 px-3 py-1.5 text-xs text-muted-foreground transition hover:bg-accent hover:text-foreground">{source.title}</a>)}</div></details>
 }
 
-export function ChatMessages({ messages, status, onClarify, onRegenerate }: { messages: CarryUIMessage[]; status: string; onClarify: (option: ClarificationOption) => void; onRegenerate: () => void }) {
+export function ChatMessages({ messages, status, onClarify, onRegenerate, onFollowUp }: {
+  messages: CarryUIMessage[]
+  status: string
+  onClarify: (option: ClarificationOption) => void
+  onRegenerate: () => void
+  onFollowUp: (prompt: string) => void
+}) {
   const { t } = useI18n()
   const scrollRef = useRef<HTMLDivElement>(null)
   const followRef = useRef(true)
@@ -178,13 +280,21 @@ export function ChatMessages({ messages, status, onClarify, onRegenerate }: { me
           const sources = [...nativeSources, ...dataSources].filter((source, index, all) => all.findIndex((candidate) => candidate.url === source.url) === index)
           const clarifications = message.parts.filter((part) => part.type === "data-clarification")
           const isStreaming = isLast && status === "streaming"
+          const matchSummaries = message.parts.filter((part) => part.type === "data-matchSummary").map((part) => part.data as MatchSummaryData)
+          const followUps = message.parts.filter((part) => part.type === "data-followUps").map((part) => part.data as FollowUpsData)
+          const progressParts = message.parts.filter((part) => part.type === "data-progress")
+          const progress = progressParts.length > 0 ? progressParts[progressParts.length - 1].data as ProgressData : null
+          const showInlineThinking = isLast && isBusy && !text && !reasoning && tools.length === 0 && matchSummaries.length === 0 && clarifications.length === 0
 
           return <div key={message.id} className="group flex items-start gap-3 sm:gap-4">
             <div className="mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-border bg-secondary"><AicarryLogo mark className="h-4" /></div>
             <div className="min-w-0 flex-1 space-y-3">
+              {showInlineThinking && <div className="flex items-center gap-2 pt-1 text-sm text-muted-foreground" role="status" aria-live="polite"><Loader2 className="h-4 w-4 animate-spin" />{progress?.label || t("chatThinking")}</div>}
+              {matchSummaries.map((summary) => <MatchSummaryCard key={summary.eventId} data={summary} />)}
               <ReasoningBlock reasoning={reasoning} tools={tools} busy={isStreaming} />
               {text && <MessageText text={text} streaming={isStreaming} />}
               {clarifications.map((part, index) => <ClarificationCard key={index} data={part.data as ClarificationData} disabled={!isLast || isBusy} onSelect={onClarify} />)}
+              {!isStreaming && followUps.map((data, index) => <FollowUpSuggestions key={`${message.id}-${index}`} data={data} disabled={isBusy} onSelect={onFollowUp} />)}
               {!isStreaming && <SourcesBlock sources={sources} />}
               {text && !isStreaming && <div className="flex flex-wrap items-center gap-1 opacity-70 transition group-hover:opacity-100"><CopyButton text={text} />{isLast && <button type="button" className="inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-xs text-muted-foreground transition hover:bg-secondary hover:text-foreground" onClick={onRegenerate}><RefreshCcw className="h-3.5 w-3.5" />{t("repeatAnswer")}</button>}</div>}
             </div>

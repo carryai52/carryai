@@ -3,6 +3,7 @@ import { createGoogleGenerativeAI } from "@ai-sdk/google"
 import { createOpenRouter } from "@openrouter/ai-sdk-provider"
 import type { LanguageModel } from "ai"
 import { trackApiUsage } from "@/lib/ai/usage"
+import { resolveOpenRouterModel } from "./provider-model"
 
 /**
  * Collects all rotation keys for a given env prefix:
@@ -63,7 +64,7 @@ export function getModelCandidates(task: ModelTask): ModelCandidate[] {
     const openrouter = createOpenRouter({ apiKey: key })
     return {
       label: `openrouter-key${i + 1}`,
-      model: openrouter.chat(process.env.OPENROUTER_MODEL ?? "meta-llama/llama-3.3-70b-instruct:free"),
+      model: openrouter.chat(resolveOpenRouterModel()),
     }
   })
 

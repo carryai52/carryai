@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server"
 import { createRequestContext } from "@/lib/ai/request-context"
 import { featuredMatchSource } from "@/lib/featured-match-source"
-import { buildFeaturedMatchCopy, featuredMatchExpiresAt, selectFeaturedMatch } from "@/lib/featured-match"
+import { buildFeaturedMatchCopy, canAnalyzeFeaturedMatch, featuredMatchExpiresAt, selectFeaturedMatch } from "@/lib/featured-match"
 import { LOCALE_TAGS } from "@/lib/localization"
 import { formatTimeZoneOffset } from "@/lib/preferences"
 
@@ -49,7 +49,9 @@ export async function GET(request: Request) {
     timeZone: url.searchParams.get("timeZone"),
   }, now)
   const source = await featuredMatchSource.load(now)
-  let candidates = source.candidates
+  // Only promote events that the analysis route can re-resolve by sport key.
+  // Fallback-only events previously caused a 30-second silent failure.
+  let candidates = source.candidates.filter(canAnalyzeFeaturedMatch)
   let selected = selectFeaturedMatch(candidates, now)
 
   for (let inspectionCount = 0; selected && inspectionCount < 2; inspectionCount += 1) {
@@ -86,6 +88,7 @@ export async function GET(request: Request) {
         id: selected.id,
         sport: selected.sport,
         tournament: selected.tournament,
+        sportKey: selected.scheduleKey,
         stage: selected.stage,
         home: selected.home,
         away: selected.away,

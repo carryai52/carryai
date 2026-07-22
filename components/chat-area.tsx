@@ -19,6 +19,7 @@ const chatTransport = new DefaultChatTransport({ api: "/api/chat" })
 
 interface FeaturedMatch {
   id: string
+  sportKey?: string
   sport: string
   tournament: string
   home: string
@@ -45,10 +46,12 @@ export function ChatArea({ initialTokens, guest = false }: { initialTokens: numb
   const [tokensError, setTokensError] = useState(false)
   const [clarificationPlaceholder, setClarificationPlaceholder] = useState<string | null>(null)
   const [featuredMatch, setFeaturedMatch] = useState<FeaturedMatch | null>(null)
+  const [featuredMatchHint, setFeaturedMatchHint] = useState<Pick<FeaturedMatch, "id" | "sportKey"> | null>(null)
   const [timeZone, setTimeZone] = useState<string | null>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const modeMenuRef = useRef<HTMLDivElement>(null)
   const chatIdRef = useRef<number | null>(null)
+  const lastSubmittedFeaturedMatchRef = useRef<Pick<FeaturedMatch, "id" | "sportKey"> | null>(null)
 
   const { messages, sendMessage, regenerate, stop, status, setMessages } = useChat<CarryUIMessage>({
     transport: chatTransport,
@@ -142,9 +145,12 @@ export function ChatArea({ initialTokens, guest = false }: { initialTokens: numb
       setTokensError(true)
       return
     }
+    const submittedFeaturedMatch = featuredMatchHint ?? undefined
+    lastSubmittedFeaturedMatchRef.current = submittedFeaturedMatch ?? null
     setTokensError(false)
-    sendMessage({ text: trimmed }, { body: { mode: analysisMode, chatId: chatIdRef.current ?? undefined, locale: lang, timeZone: timeZone ?? resolveClientTimeZone() } })
+    sendMessage({ text: trimmed }, { body: { mode: analysisMode, chatId: chatIdRef.current ?? undefined, locale: lang, timeZone: timeZone ?? resolveClientTimeZone(), featuredMatch: submittedFeaturedMatch } })
     setInputValue("")
+    setFeaturedMatchHint(null)
     setClarificationPlaceholder(null)
     requestAnimationFrame(resizeInput)
   }
@@ -154,18 +160,21 @@ export function ChatArea({ initialTokens, guest = false }: { initialTokens: numb
       setTokensError(!canSend)
       return
     }
-    regenerate({ body: { mode: analysisMode, chatId: chatIdRef.current ?? undefined, regenerate: true, locale: lang, timeZone: timeZone ?? resolveClientTimeZone() } })
+    regenerate({ body: { mode: analysisMode, chatId: chatIdRef.current ?? undefined, regenerate: true, locale: lang, timeZone: timeZone ?? resolveClientTimeZone(), featuredMatch: lastSubmittedFeaturedMatchRef.current ?? undefined } })
   }
 
   const startNewChat = () => {
     chatIdRef.current = null
+    lastSubmittedFeaturedMatchRef.current = null
+    setFeaturedMatchHint(null)
     setTokensError(false)
     setMessages([])
     requestAnimationFrame(() => inputRef.current?.focus())
   }
 
-  const insertPrompt = (text: string) => {
+  const insertPrompt = (text: string, matchHint: Pick<FeaturedMatch, "id" | "sportKey"> | null = null) => {
     setInputValue(text)
+    setFeaturedMatchHint(matchHint)
     requestAnimationFrame(() => {
       inputRef.current?.focus()
       resizeInput()
@@ -210,14 +219,14 @@ export function ChatArea({ initialTokens, guest = false }: { initialTokens: numb
 
       <div className="relative z-10 flex min-h-0 flex-1 flex-col pt-14">
         {hasMessages ? (
-          <ChatMessages messages={messages} status={status} onClarify={handleClarification} onRegenerate={repeatLastAnswer} />
+          <ChatMessages messages={messages} status={status} onClarify={handleClarification} onRegenerate={repeatLastAnswer} onFollowUp={submitMessage} />
         ) : (
           <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-5 py-5 text-center sm:py-8">
             <div className="relative"><ParticleOrb /></div>
             <h1 className="mt-1 text-3xl font-semibold tracking-tight text-foreground sm:text-4xl">{t("title")}</h1>
             <p className="mt-3 max-w-lg text-sm leading-6 text-muted-foreground">{t("chatSubtitle")}</p>
             <div className="mt-7 flex max-w-2xl flex-wrap justify-center gap-2.5">
-              <button title={featuredMatch?.label} className="btn-3d btn-glow max-w-full rounded-full border border-border/70 bg-gradient-to-br from-secondary/95 to-secondary/70 px-4 py-2 text-sm font-medium text-secondary-foreground shadow-lg backdrop-blur-sm hover:from-secondary/80 hover:to-accent" onClick={() => insertPrompt(featuredMatch?.prompt ?? t("quickWhoWins"))}><Trophy className="mr-2 inline h-4 w-4" />{featuredMatch?.label ?? t("quickWhoWins")}</button>
+              <button title={featuredMatch?.label} className="btn-3d btn-glow max-w-full rounded-full border border-border/70 bg-gradient-to-br from-secondary/95 to-secondary/70 px-4 py-2 text-sm font-medium text-secondary-foreground shadow-lg backdrop-blur-sm hover:from-secondary/80 hover:to-accent" onClick={() => insertPrompt(featuredMatch?.prompt ?? t("quickWhoWins"), featuredMatch ? { id: featuredMatch.id, sportKey: featuredMatch.sportKey } : null)}><Trophy className="mr-2 inline h-4 w-4" />{featuredMatch?.label ?? t("quickWhoWins")}</button>
               <button className="btn-3d btn-glow rounded-full border border-border/70 bg-gradient-to-br from-secondary/95 to-secondary/70 px-4 py-2 text-sm font-medium text-secondary-foreground shadow-lg backdrop-blur-sm hover:from-secondary/80 hover:to-accent" onClick={() => insertPrompt(t("quickBestBet"))}><TrendingUp className="mr-2 inline h-4 w-4" />{t("quickBestBetShort")}</button>
               <button className="btn-3d btn-glow rounded-full border border-border/70 bg-gradient-to-br from-secondary/95 to-secondary/70 px-4 py-2 text-sm font-medium text-secondary-foreground shadow-lg backdrop-blur-sm hover:from-secondary/80 hover:to-accent" onClick={() => insertPrompt(t("quickAnalysis"))}><BarChart3 className="mr-2 inline h-4 w-4" />{t("quickAnalysisShort")}</button>
             </div>
@@ -233,7 +242,7 @@ export function ChatArea({ initialTokens, guest = false }: { initialTokens: numb
               </div>
             )}
             <div className="input-3d rounded-[24px] border border-border bg-card/95 p-2 shadow-2xl backdrop-blur-xl focus-within:border-ring/40">
-              <textarea ref={inputRef} rows={1} value={inputValue} onChange={(event) => { setInputValue(event.target.value); resizeInput() }} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); submitMessage(inputValue) } }} placeholder={clarificationPlaceholder ?? t("placeholder")} className="no-scrollbar max-h-[180px] min-h-11 w-full resize-none bg-transparent px-3 py-2 text-[15px] leading-6 text-foreground outline-none placeholder:text-muted-foreground" />
+              <textarea ref={inputRef} rows={1} value={inputValue} onChange={(event) => { setInputValue(event.target.value); setFeaturedMatchHint(null); resizeInput() }} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); submitMessage(inputValue) } }} placeholder={clarificationPlaceholder ?? t("placeholder")} className="no-scrollbar max-h-[180px] min-h-11 w-full resize-none bg-transparent px-3 py-2 text-[15px] leading-6 text-foreground outline-none placeholder:text-muted-foreground" />
               <div className="flex items-center justify-between gap-2 px-1">
                 <div ref={modeMenuRef} className="relative">
                   <button type="button" aria-label={t("analysisMode")} className="btn-3d flex h-9 items-center gap-1.5 rounded-full border border-border bg-secondary/80 px-3 text-xs font-medium text-secondary-foreground hover:bg-accent" onClick={() => setModeMenuOpen((open) => !open)}><Gauge className="h-3.5 w-3.5" />{t(currentMode.labelKey)} · {selectedCost}<ChevronDown className="h-3 w-3" /></button>

@@ -20,6 +20,37 @@ export interface SourceData {
   items: Array<{ title: string; url: string }>
 }
 
+export interface ProgressData {
+  label: string
+}
+
+export interface MatchSummaryData {
+  eventId: string
+  sport?: string
+  tournament?: string
+  startTime?: string
+  localStart?: string
+  home: {
+    name: string
+    probability: number
+  }
+  away: {
+    name: string
+    probability: number
+  }
+  drawProbability?: number
+  confidence: "low" | "medium" | "high"
+}
+
+export interface FollowUpsData {
+  heading: string
+  items: Array<{
+    id: string
+    label: string
+    prompt: string
+  }>
+}
+
 export type CarryUIMessage = UIMessage<
   never,
   {
@@ -27,5 +58,8 @@ export type CarryUIMessage = UIMessage<
     chatId: { chatId: number }
     usage: UsageData
     sources: SourceData
+    progress: ProgressData
+    matchSummary: MatchSummaryData
+    followUps: FollowUpsData
   }
 >

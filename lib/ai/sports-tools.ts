@@ -235,6 +235,12 @@ let activeOddsSportsLoad: Promise<UpcomingSport[]> | null = null
 const UPCOMING_SEARCH_CACHE_MS = 60_000
 const upcomingSearchCache = new Map<string, { expiresAt: number; value: UnknownRecord }>()
 const upcomingSearchLoads = new Map<string, Promise<UnknownRecord>>()
+export interface UpcomingEventsSearchInput {
+  teamFilter?: string
+  sportKey?: string
+  daysAhead: number
+  timezone: string
+}
 
 async function loadActiveOddsSports(deadline: number): Promise<UpcomingSport[]> {
   if (activeOddsSportsCache && activeOddsSportsCache.expiresAt > Date.now()) return activeOddsSportsCache.sports
@@ -264,6 +270,102 @@ async function loadActiveOddsSports(deadline: number): Promise<UpcomingSport[]> 
   }
 }
 
+/**
+ * Shared server-side resolver used both by the model tool and by the featured
+ * match fast path. Keeping one implementation prevents the homepage from
+ * suggesting an event that the analysis route then has to rediscover blindly.
+ */
+export async function searchUpcomingEventsData({
+  teamFilter,
+  sportKey,
+  daysAhead,
+  timezone,
+}: UpcomingEventsSearchInput): Promise<UnknownRecord> {
+  const cacheKey = [
+    teamFilter?.trim().toLocaleLowerCase("en") ?? "",
+    sportKey ?? "",
+    String(daysAhead),
+    timezone,
+  ].join("|")
+  const cached = upcomingSearchCache.get(cacheKey)
+  if (cached && cached.expiresAt > Date.now()) return cached.value
+  const existingLoad = upcomingSearchLoads.get(cacheKey)
+  if (existingLoad) return existingLoad
+
+  const load = (async (): Promise<UnknownRecord> => {
+    const deadline = Date.now() + 15_000
+    const activeSports = (await loadActiveOddsSports(deadline))
+      .filter((sport) => !sportKey || sport.key === sportKey)
+      .slice(0, 80)
+
+    if (activeSports.length === 0) {
+      return { error: sportKey ? "Active sport key not found" : "No active sports found" }
+    }
+
+    const now = new Date()
+    const end = new Date(now.getTime() + daysAhead * 86_400_000)
+    const commenceTimeFrom = formatOddsApiTimestamp(now)
+    const commenceTimeTo = formatOddsApiTimestamp(end)
+    const pages: Array<{ sport: UpcomingSport; data: unknown }> = []
+    const batchSize = 20
+    for (let offset = 0; offset < activeSports.length && Date.now() < deadline; offset += batchSize) {
+      pages.push(...await Promise.all(activeSports.slice(offset, offset + batchSize).map(async (sport) => ({
+        sport,
+        data: await fetchWithKeyRotation(
+          (key) => ({
+            url: "https://api.the-odds-api.com/v4/sports/" + encodeURIComponent(sport.key)
+              + "/events?apiKey=" + key
+              + "&dateFormat=iso&commenceTimeFrom=" + encodeURIComponent(commenceTimeFrom)
+              + "&commenceTimeTo=" + encodeURIComponent(commenceTimeTo),
+          }),
+          "ODDS_API_KEY",
+          { deadline },
+        ),
+      }))))
+    }
+
+    const failedSports = pages.filter(({ data }) => !Array.isArray(data)).map(({ sport }) => sport.key)
+    const allEvents = pages.flatMap(({ sport, data }) =>
+      normalizeUpcomingEvents(data, sport, { now, daysAhead, teamFilter }))
+    const events = allEvents.slice(0, 160).map((event) => ({
+      ...event,
+      localStart: formatKickoffForTimeZone(event.startTime, timezone),
+      isUpcoming: true,
+    }))
+    return {
+      ...provenance("The Odds API"),
+      forecastEvidenceSource: FIXTURE_IDENTITY_EVIDENCE_SOURCE,
+      window: { from: now.toISOString(), to: end.toISOString(), daysAhead },
+      coverage: {
+        sportsAvailable: activeSports.length,
+        sportsQueried: pages.length,
+        sportsFailed: failedSports.length,
+        failedSports,
+        deadlineReached: pages.length < activeSports.length,
+        totalEvents: allEvents.length,
+        returnedEvents: events.length,
+        truncated: events.length < allEvents.length,
+      },
+      events,
+    }
+  })()
+  upcomingSearchLoads.set(cacheKey, load)
+  try {
+    const value = await load
+    if (upcomingSearchCache.size >= 100) {
+      for (const [key, entry] of upcomingSearchCache) {
+        if (entry.expiresAt <= Date.now()) upcomingSearchCache.delete(key)
+      }
+      if (upcomingSearchCache.size >= 100) {
+        upcomingSearchCache.delete(upcomingSearchCache.keys().next().value as string)
+      }
+    }
+    upcomingSearchCache.set(cacheKey, { expiresAt: Date.now() + UPCOMING_SEARCH_CACHE_MS, value })
+    return value
+  } finally {
+    upcomingSearchLoads.delete(cacheKey)
+  }
+}
 const PANDASCORE_GAMES: Record<string, string> = {
   cs2: "csgo",
   csgo: "csgo",
@@ -1082,84 +1184,7 @@ export const sportsTools = {
       daysAhead: z.number().int().min(1).max(30).default(30),
       timezone: timeZoneSchema.describe("User's IANA timezone"),
     }),
-    execute: async ({ teamFilter, sportKey, daysAhead, timezone }) => {
-      const cacheKey = `${teamFilter?.trim().toLocaleLowerCase("en") ?? ""}|${sportKey ?? ""}|${daysAhead}|${timezone}`
-      const cached = upcomingSearchCache.get(cacheKey)
-      if (cached && cached.expiresAt > Date.now()) return cached.value
-      const existingLoad = upcomingSearchLoads.get(cacheKey)
-      if (existingLoad) return existingLoad
-
-      const load = (async (): Promise<UnknownRecord> => {
-        const deadline = Date.now() + 15_000
-        const activeSports = (await loadActiveOddsSports(deadline))
-          .filter((sport) => !sportKey || sport.key === sportKey)
-          .slice(0, 80)
-
-        if (activeSports.length === 0) {
-          return { error: sportKey ? "Active sport key not found" : "No active sports found" }
-        }
-
-        const now = new Date()
-        const end = new Date(now.getTime() + daysAhead * 86_400_000)
-        const commenceTimeFrom = formatOddsApiTimestamp(now)
-        const commenceTimeTo = formatOddsApiTimestamp(end)
-        const pages: Array<{ sport: UpcomingSport; data: unknown }> = []
-        const batchSize = 20
-        for (let offset = 0; offset < activeSports.length && Date.now() < deadline; offset += batchSize) {
-          pages.push(...await Promise.all(activeSports.slice(offset, offset + batchSize).map(async (sport) => ({
-            sport,
-            data: await fetchWithKeyRotation(
-              (key) => ({
-                url: `https://api.the-odds-api.com/v4/sports/${encodeURIComponent(sport.key)}/events?apiKey=${key}&dateFormat=iso&commenceTimeFrom=${encodeURIComponent(commenceTimeFrom)}&commenceTimeTo=${encodeURIComponent(commenceTimeTo)}`,
-              }),
-              "ODDS_API_KEY",
-              { deadline },
-            ),
-          }))))
-        }
-
-        const failedSports = pages.filter(({ data }) => !Array.isArray(data)).map(({ sport }) => sport.key)
-        const allEvents = pages.flatMap(({ sport, data }) =>
-          normalizeUpcomingEvents(data, sport, { now, daysAhead, teamFilter }))
-        const events = allEvents.slice(0, 160).map((event) => ({
-          ...event,
-          localStart: formatKickoffForTimeZone(event.startTime, timezone),
-          isUpcoming: true,
-        }))
-        return {
-          ...provenance("The Odds API"),
-          forecastEvidenceSource: FIXTURE_IDENTITY_EVIDENCE_SOURCE,
-          window: { from: now.toISOString(), to: end.toISOString(), daysAhead },
-          coverage: {
-            sportsAvailable: activeSports.length,
-            sportsQueried: pages.length,
-            sportsFailed: failedSports.length,
-            failedSports,
-            deadlineReached: pages.length < activeSports.length,
-            totalEvents: allEvents.length,
-            returnedEvents: events.length,
-            truncated: events.length < allEvents.length,
-          },
-          events,
-        }
-      })()
-      upcomingSearchLoads.set(cacheKey, load)
-      try {
-        const value = await load
-        if (upcomingSearchCache.size >= 100) {
-          for (const [key, entry] of upcomingSearchCache) {
-            if (entry.expiresAt <= Date.now()) upcomingSearchCache.delete(key)
-          }
-          if (upcomingSearchCache.size >= 100) {
-            upcomingSearchCache.delete(upcomingSearchCache.keys().next().value as string)
-          }
-        }
-        upcomingSearchCache.set(cacheKey, { expiresAt: Date.now() + UPCOMING_SEARCH_CACHE_MS, value })
-        return value
-      } finally {
-        upcomingSearchLoads.delete(cacheKey)
-      }
-    },
+    execute: searchUpcomingEventsData,
   }),
 
   getMatchOdds: tool({
