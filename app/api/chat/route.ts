@@ -26,6 +26,7 @@ import {
   inspectSportsAnalysisAnswer,
   sportsAnalysisRepairInstructions,
 } from "@/lib/ai/sports-response"
+import { buildDegradedAnalysisAnswer, type DegradedTeamContext } from "@/lib/ai/degraded-analysis-answer"
 import { forecastEvidenceReferencesAreGrounded } from "@/lib/ai/forecast-engine"
 import { searchAnyTeamData, searchUpcomingEventsData, sportsTools } from "@/lib/ai/sports-tools"
 import { buildFollowUpsData, buildMatchSummaryData } from "@/lib/ai/chat-presentation"
@@ -147,7 +148,7 @@ function findClassifiedUpcomingEvent(resolved: unknown, teams: string[]) {
 }
 async function prefetchTeamContextEvidence(event: unknown) {
   const teams = eventParticipantNames(event).slice(0, 2)
-  if (teams.length < 2) return [] as Array<{ teamName: string; evidence: unknown }>
+  if (teams.length < 2) return [] as DegradedTeamContext[]
 
   const settled = await Promise.allSettled(
     teams.map(async (teamName) => ({
@@ -163,93 +164,6 @@ async function prefetchTeamContextEvidence(event: unknown) {
     if (record.error || record.info) return []
     return [result.value]
   })
-}
-type PrefetchedTeamContext = { teamName: string; evidence: unknown }
-
-function numberField(value: unknown) {
-  const number = typeof value === "number" ? value : Number(value)
-  return Number.isFinite(number) ? number : null
-}
-
-function recentForm(context: PrefetchedTeamContext) {
-  const record = context.evidence && typeof context.evidence === "object" && !Array.isArray(context.evidence)
-    ? context.evidence as Record<string, unknown>
-    : {}
-  const events = Array.isArray(record.recentEvents) ? record.recentEvents : []
-  const team = normalizeParticipantSearchText(context.teamName)
-  let played = 0
-  let wins = 0
-  let losses = 0
-  for (const value of events.slice(0, 8)) {
-    if (!value || typeof value !== "object" || Array.isArray(value)) continue
-    const event = value as Record<string, unknown>
-    const home = textField(event.strHomeTeam ?? event.home)
-    const away = textField(event.strAwayTeam ?? event.away)
-    const homeScore = numberField(event.intHomeScore)
-    const awayScore = numberField(event.intAwayScore)
-    if (homeScore === null || awayScore === null) continue
-    const homeKey = normalizeParticipantSearchText(home)
-    const awayKey = normalizeParticipantSearchText(away)
-    const isHome = Boolean(homeKey) && (homeKey.includes(team) || team.includes(homeKey))
-    const isAway = Boolean(awayKey) && (awayKey.includes(team) || team.includes(awayKey))
-    if (!isHome && !isAway) continue
-    played += 1
-    const teamScore = isHome ? homeScore : awayScore
-    const opponentScore = isHome ? awayScore : homeScore
-    if (teamScore > opponentScore) wins += 1
-    if (teamScore < opponentScore) losses += 1
-  }
-  return { teamName: context.teamName, played, wins, losses, winRate: played > 0 ? wins / played : 0.5 }
-}
-
-function eventLocalStartText(event: unknown) {
-  if (!event || typeof event !== "object" || Array.isArray(event)) return ""
-  const record = event as Record<string, unknown>
-  const localStart = record.localStart
-  if (localStart && typeof localStart === "object" && !Array.isArray(localStart)) {
-    const item = localStart as Record<string, unknown>
-    return [textField(item.dateTime), textField(item.timeZone)].filter(Boolean).join(" ")
-  }
-  return textField(record.startTime)
-}
-
-function buildDegradedAnalysisAnswer(locale: string, event: unknown, contexts: PrefetchedTeamContext[]) {
-  const names = eventParticipantNames(event).slice(0, 2)
-  if (names.length < 2) return null
-  const [home, away] = names
-  const forms = contexts.map(recentForm)
-  const homeForm = forms.find((form) => normalizeParticipantSearchText(home).includes(normalizeParticipantSearchText(form.teamName)) || normalizeParticipantSearchText(form.teamName).includes(normalizeParticipantSearchText(home)))
-  const awayForm = forms.find((form) => normalizeParticipantSearchText(away).includes(normalizeParticipantSearchText(form.teamName)) || normalizeParticipantSearchText(form.teamName).includes(normalizeParticipantSearchText(away)))
-  const homeRate = homeForm?.winRate ?? 0.5
-  const awayRate = awayForm?.winRate ?? 0.5
-  const edge = Math.max(-0.12, Math.min(0.12, (homeRate - awayRate) * 0.18 + 0.03))
-  const homeProbability = Math.round((0.5 + edge) * 100)
-  const awayProbability = 100 - homeProbability
-  const favorite = homeProbability >= awayProbability ? home : away
-  const start = eventLocalStartText(event)
-  const record = event && typeof event === "object" && !Array.isArray(event) ? event as Record<string, unknown> : {}
-  const tournament = textField(record.tournament)
-  const formLine = homeForm && awayForm
-    ? `${home}: ${homeForm.wins}/${homeForm.played || 0} побед в последних найденных матчах; ${away}: ${awayForm.wins}/${awayForm.played || 0}.`
-    : "По форме команд данных мало, поэтому оценка сильно сжата к 50/50."
-
-  if (locale === "ru") {
-    return [
-      `Матч подтвердил: ${home} — ${away}${tournament ? `, ${tournament}` : ""}${start ? `, ${start}` : ""}.`,
-      "Полный расчёт не успел пройти, поэтому токены возвращены. Ниже — быстрый fallback AiCarry по подтверждённому матчу и доступной форме, без заявлений о гарантии.",
-      `\nПо быстрой оценке AiCarry: **${home} ${homeProbability}% — ${away} ${awayProbability}%**.`,
-      `\nПочему так:\n- матч найден в расписании The Odds API;\n- ${formLine}\n- без подтверждённых составов/травм уверенность низкая, поэтому перевес небольшой.`,
-      `\nМой предварительный выбор: ${favorite}.`,
-    ].join("\n")
-  }
-
-  return [
-    `Verified match: ${home} vs ${away}${tournament ? `, ${tournament}` : ""}${start ? `, ${start}` : ""}.`,
-    "The full calculation did not finish in time, so tokens were returned. Below is a quick AiCarry fallback from the verified fixture and available recent form, not a guarantee.",
-    `\nQuick AiCarry estimate: **${home} ${homeProbability}% — ${away} ${awayProbability}%**.`,
-    `\nWhy:\n- the fixture was found in The Odds API schedule;\n- ${formLine}\n- no confirmed lineup/injury context was available, so confidence is low and the edge stays small.`,
-    `\nPreliminary pick: ${favorite}.`,
-  ].join("\n")
 }
 const classificationSchema = z.object({
   teams: z.array(z.string()).describe("Normalized full team names mentioned in the query"),
