@@ -101,20 +101,13 @@ export async function createPostizDrafts(drafts: SocialDraft[], mode: "draft" | 
   const apiUrl = getPostizApiUrl()
   const apiKey = requiredEnvironmentValue("POSTIZ_API_KEY")
   const integrations: Record<SocialPlatform, string> = {
-    x: requiredEnvironmentValue("POSTIZ_X_INTEGRATION_ID"),
     threads: requiredEnvironmentValue("POSTIZ_THREADS_INTEGRATION_ID"),
-  }
-  if (integrations.x === integrations.threads) {
-    throw new SocialAgentError("postiz_invalid_configuration")
   }
 
   const posts = normalizedDrafts.map((draft) => ({
     integration: { id: integrations[draft.platform] },
     value: [{ content: draft.content, image: [] }],
-    settings:
-      draft.platform === "x"
-        ? { __type: "x", who_can_reply_post: "everyone", made_with_ai: true }
-        : { __type: "threads" },
+    settings: { __type: "threads" },
   }))
 
   const signal = AbortSignal.timeout(getPostizTimeoutMs())
@@ -153,7 +146,6 @@ export async function createPostizDrafts(drafts: SocialDraft[], mode: "draft" | 
   }
 
   const platformByIntegration = new Map<string, SocialPlatform>([
-    [integrations.x, "x"],
     [integrations.threads, "threads"],
   ])
   const seenPostIds = new Set<string>()

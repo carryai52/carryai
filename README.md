@@ -126,6 +126,35 @@ https://aicarry.online/api/billing/webhooks/whop
 Use the signing secret returned by Whop as `WHOP_WEBHOOK_SECRET`, then apply the
 database migration with `pnpm db:migrate` before enabling checkout in production.
 
+## Social Agent
+
+The admin social agent is currently configured for Threads only through Postiz. It creates one editable Threads post, can save it as a Postiz draft, and can publish immediately only after an admin confirms the action.
+
+Required production environment variables in AICarry:
+
+```text
+SOCIAL_AGENT_ENABLED=true
+SOCIAL_PUBLISH_ENABLED=false
+POSTIZ_API_KEY=<postiz-public-api-key>
+POSTIZ_THREADS_INTEGRATION_ID=<postiz-threads-integration-id>
+```
+
+Set `SOCIAL_PUBLISH_ENABLED=true` only after the connected Threads account has been tested in Postiz.
+
+If you are configuring a Meta Threads app for Postiz, set the Threads OAuth redirect URI in Meta to the Postiz frontend URL, not to AICarry:
+
+```text
+https://<your-postiz-domain>/integrations/social/threads
+```
+
+For Postiz Cloud, this is typically:
+
+```text
+https://platform.postiz.com/integrations/social/threads
+```
+
+Postiz documentation allows using the same URL for uninstall and data deletion callbacks if Meta requires those fields. Threads webhooks are not required for the current Postiz-based publishing flow.
+
 ## Deployment
 
 The production application is deployed at [aicarry.online](https://aicarry.online). Changes merged into `main` are deployed through the connected Vercel project.

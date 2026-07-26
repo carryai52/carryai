@@ -13,18 +13,16 @@ const prediction = {
 }
 
 describe("generateSocialDrafts", () => {
-  it("creates editable drafts for X and Threads", () => {
+  it("creates an editable Threads draft", () => {
     const drafts = generateSocialDrafts(prediction)
-    expect(drafts.map((draft) => draft.platform)).toEqual(["x", "threads"])
-    expect(drafts[0].content.length).toBeLessThanOrEqual(280)
-    expect(drafts[1].content).toContain("Chelsea allows chances away")
-    expect(drafts.every((draft) => draft.content.includes("не гарантирует результат"))).toBe(true)
+    expect(drafts.map((draft) => draft.platform)).toEqual(["threads"])
+    expect(drafts[0].content).toContain("Chelsea allows chances away")
+    expect(drafts[0].content).toContain("не гарантирует результат")
   })
 
-  it("preserves the disclaimer and platform limits for long Unicode input", () => {
+  it("preserves the disclaimer and platform limit for long Unicode input", () => {
     const drafts = generateSocialDrafts({ ...prediction, reasons: ["⚽".repeat(500)] })
-    expect(drafts[0].content.length).toBeLessThanOrEqual(280)
-    expect(drafts[1].content.length).toBeLessThanOrEqual(500)
-    expect(drafts.every((draft) => draft.content.endsWith("не гарантирует результат."))).toBe(true)
+    expect(drafts[0].content.length).toBeLessThanOrEqual(500)
+    expect(drafts[0].content.endsWith("не гарантирует результат.")).toBe(true)
   })
 })

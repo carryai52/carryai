@@ -1,6 +1,6 @@
 import type { SocialDraft, SocialPrediction } from "./types"
 
-export const SOCIAL_CHARACTER_LIMITS = { x: 280, threads: 500 } as const
+export const SOCIAL_CHARACTER_LIMITS = { threads: 500 } as const
 const disclaimer = "Прогноз основан на данных и не гарантирует результат."
 
 function truncateWithoutSplittingUnicode(input: string, maxLength: number) {
@@ -22,11 +22,7 @@ export function generateSocialDrafts(prediction: SocialPrediction): SocialDraft[
   const probability = prediction.probability === undefined ? "" : ` · ${Math.round(prediction.probability * 100)}%`
   const match = `${prediction.homeTeam} — ${prediction.awayTeam}`
   const reasons = prediction.reasons.filter(Boolean)
-  const xBody = `${match}\nПрогноз AICarry: ${prediction.prediction}${probability}${reasons[0] ? `\n${reasons[0]}` : ""}`
   const details = reasons.length ? `\n\nПочему модель так считает:\n${reasons.map((reason) => `• ${reason}`).join("\n")}` : ""
   const threadsBody = `${match}\n${prediction.league}\n\nПрогноз AICarry: ${prediction.prediction}${probability}${details}`
-  return [
-    { platform: "x", content: addDisclaimer(xBody, SOCIAL_CHARACTER_LIMITS.x) },
-    { platform: "threads", content: addDisclaimer(threadsBody, SOCIAL_CHARACTER_LIMITS.threads) },
-  ]
+  return [{ platform: "threads", content: addDisclaimer(threadsBody, SOCIAL_CHARACTER_LIMITS.threads) }]
 }

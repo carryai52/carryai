@@ -6,7 +6,7 @@ import { SocialAgentError } from "./errors"
 import type { SocialDraft, SocialPlatform } from "./types"
 
 export const REQUIRED_SOCIAL_DISCLAIMER =
-  "\u041f\u0440\u043e\u0433\u043d\u043e\u0437 \u043e\u0441\u043d\u043e\u0432\u0430\u043d \u043d\u0430 \u0434\u0430\u043d\u043d\u044b\u0445 \u0438 \u043d\u0435 \u0433\u0430\u0440\u0430\u043d\u0442\u0438\u0440\u0443\u0435\u0442 \u0440\u0435\u0437\u0443\u043b\u044c\u0442\u0430\u0442."
+  "Прогноз основан на данных и не гарантирует результат."
 
 const MAX_EXTERNAL_COMMENT_LENGTH = 1_000
 const MAX_AI_REPLY_LENGTH = SOCIAL_CHARACTER_LIMITS.threads
@@ -17,44 +17,36 @@ const EMAIL_PATTERN = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/iu
 const PHONE_PATTERN = /(?:\+?\d[\d\s().-]{5,}\d)/gu
 const GUARANTEE_PATTERNS = [
   /\b(?:guaranteed|sure[- ]?win|cannot lose|can't lose|risk[- ]?free)\b/iu,
-  /(?:\u0433\u0430\u0440\u0430\u043d\u0442\u0438\u0440\u043e\u0432\u0430\u043d\u043d(?:\u0430\u044f|\u044b\u0439|\u043e\u0435|\u043e)?|\u0431\u0435\u0437\s+\u0440\u0438\u0441\u043a\u0430)/iu,
-  /(?:\u0442\u043e\u0447\u043d\u043e|\u043e\u0434\u043d\u043e\u0437\u043d\u0430\u0447\u043d\u043e)\s+(?:\u0432\u044b\u0438\u0433\u0440\u0430\u0435\u0442|\u043f\u043e\u0431\u0435\u0434\u0438\u0442|\u0437\u0430\u0439\u0434\u0435\u0442)/iu,
+  /(?:гарантированн(?:ая|ый|ое|о)?|без\s+риска)/iu,
+  /(?:точно|однозначно)\s+(?:выиграет|победит|зайдет)/iu,
 ]
 const ABUSE_ROOTS = [
   "fuck",
   "idiot",
   "moron",
   "shit",
-  "\u0431\u043b\u044f\u0434",
-  "\u0434\u0435\u0431\u0438\u043b",
-  "\u0435\u0431\u0430\u043d",
-  "\u0438\u0434\u0438\u043e\u0442",
-  "\u043c\u0443\u0434\u0430\u043a",
-  "\u043d\u0430\u0445\u0443\u0439",
+  "бляд",
+  "дебил",
+  "ебан",
+  "идиот",
+  "мудак",
+  "нахуй",
 ]
 
 const draftInputSchema = z
   .array(
-    z.discriminatedUnion("platform", [
-      z
-        .object({
-          platform: z.literal("x"),
-          content: z.string().trim().min(1).max(SOCIAL_CHARACTER_LIMITS.x),
-        })
-        .strict(),
-      z
-        .object({
-          platform: z.literal("threads"),
-          content: z.string().trim().min(1).max(SOCIAL_CHARACTER_LIMITS.threads),
-        })
-        .strict(),
-    ]),
+    z
+      .object({
+        platform: z.literal("threads"),
+        content: z.string().trim().min(1).max(SOCIAL_CHARACTER_LIMITS.threads),
+      })
+      .strict(),
   )
-  .length(2)
+  .length(1)
 
 const replyRequestSchema = z
   .object({
-    platform: z.enum(["x", "threads"]),
+    platform: z.literal("threads"),
     externalComment: z.string().trim().min(1).max(MAX_EXTERNAL_COMMENT_LENGTH),
   })
   .strict()
@@ -114,7 +106,7 @@ function truncateWithoutSplittingUnicode(input: string, maxLength: number) {
     if ((result + character).length > maxLength - 1) break
     result += character
   }
-  return result.trimEnd() + "\u2026"
+  return result.trimEnd() + "…"
 }
 
 export function normalizeSocialDraftContent(input: string, platform: SocialPlatform) {
@@ -127,7 +119,7 @@ export function normalizeSocialDraftContent(input: string, platform: SocialPlatf
 
 export function normalizeSocialDrafts(input: unknown): SocialDraft[] {
   const parsed = draftInputSchema.safeParse(input)
-  if (!parsed.success || new Set(parsed.data.map((draft) => draft.platform)).size !== 2) {
+  if (!parsed.success) {
     throw new SocialAgentError("social_invalid_input")
   }
 
