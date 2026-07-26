@@ -631,6 +631,33 @@ function buildFallbackDailySlate(args: {
   }
 }
 
+export async function searchAnyTeamData({ teamName, timeoutMs = toolTimeoutMs }: { teamName: string; timeoutMs?: number }) {
+  const deadline = Date.now() + Math.min(Math.max(timeoutMs, 1_000), toolTimeoutMs)
+  const signal = () => AbortSignal.timeout(Math.max(500, deadline - Date.now()))
+  try {
+    const res = await fetch(
+      `https://www.thesportsdb.com/api/v1/json/3/searchteams.php?t=${encodeURIComponent(teamName)}`,
+      { cache: "no-store", signal: signal() },
+    )
+    if (!res.ok) return { error: `TheSportsDB status ${res.status}` }
+    const data = (await res.json()) as { teams?: Array<Record<string, unknown>> | null }
+    if (!data.teams) return { info: "Team not found in TheSportsDB" }
+    const team = data.teams[0]
+    const eventsRes = await fetch(`https://www.thesportsdb.com/api/v1/json/3/eventslast.php?id=${team.idTeam}`, {
+      cache: "no-store",
+      signal: signal(),
+    })
+    const events = eventsRes.ok ? ((await eventsRes.json()) as { results?: unknown }) : null
+    return {
+      ...provenance("TheSportsDB"),
+      team: { name: team.strTeam, sport: team.strSport, league: team.strLeague },
+      recentEvents: events?.results ?? [],
+    }
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : "fetch failed" }
+  }
+}
+
 export const sportsTools = {
   calculateAiCarryForecast: tool({
     description:
@@ -1133,30 +1160,7 @@ export const sportsTools = {
     inputSchema: z.object({
       teamName: z.string().describe("Any team name"),
     }),
-    execute: async ({ teamName }) => {
-      try {
-        const res = await fetch(
-          `https://www.thesportsdb.com/api/v1/json/3/searchteams.php?t=${encodeURIComponent(teamName)}`,
-          { cache: "no-store", signal: AbortSignal.timeout(toolTimeoutMs) },
-        )
-        if (!res.ok) return { error: `TheSportsDB status ${res.status}` }
-        const data = (await res.json()) as { teams?: Array<Record<string, unknown>> | null }
-        if (!data.teams) return { info: "Team not found in TheSportsDB" }
-        const team = data.teams[0]
-        const eventsRes = await fetch(`https://www.thesportsdb.com/api/v1/json/3/eventslast.php?id=${team.idTeam}`, {
-          cache: "no-store",
-          signal: AbortSignal.timeout(toolTimeoutMs),
-        })
-        const events = eventsRes.ok ? ((await eventsRes.json()) as { results?: unknown }) : null
-        return {
-          ...provenance("TheSportsDB"),
-          team: { name: team.strTeam, sport: team.strSport, league: team.strLeague },
-          recentEvents: events?.results ?? [],
-        }
-      } catch (e) {
-        return { error: e instanceof Error ? e.message : "fetch failed" }
-      }
-    },
+    execute: searchAnyTeamData,
   }),
 
   listOddsSports: tool({

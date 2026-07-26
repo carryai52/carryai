@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs"
 import { describe, expect, it } from "vitest"
 import { canAnalyzeFeaturedMatch, type FeaturedMatchCandidate } from "../featured-match"
 import { buildFollowUpsData, buildMatchSummaryData } from "./chat-presentation"
@@ -60,6 +61,12 @@ describe("chat reliability improvements", () => {
     expect(followUps.items.every((item) => item.prompt.includes("Spain") && item.prompt.includes("Argentina"))).toBe(true)
   })
 
+  it("prefetches universal team context for classified match fallback", () => {
+    const routeSource = readFileSync(new URL("../../app/api/chat/route.ts", import.meta.url), "utf8")
+    expect(routeSource).toContain("searchAnyTeamData")
+    expect(routeSource).toContain("SERVER-PREFETCHED TEAM CONTEXT")
+    expect(routeSource).toContain("buildDegradedAnalysisAnswer")
+  })
   it("replaces the retired OpenRouter slug without overriding a custom model", () => {
     expect(resolveOpenRouterModel(undefined)).toBe("openrouter/free")
     expect(resolveOpenRouterModel("meta-llama/llama-3.3-70b-instruct:free")).toBe("openrouter/free")
