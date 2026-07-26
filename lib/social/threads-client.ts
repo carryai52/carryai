@@ -163,18 +163,14 @@ async function parseJson<T>(response: Response, schema: z.ZodType<T>) {
 }
 
 export async function exchangeThreadsCode(code: string) {
-  const body = new URLSearchParams({
-    client_id: requiredEnvironmentValue("THREADS_APP_ID"),
-    client_secret: requiredEnvironmentValue("THREADS_APP_SECRET"),
-    grant_type: "authorization_code",
-    redirect_uri: getThreadsRedirectUri(),
-    code,
-  })
-  const response = await threadsFetch("https://graph.threads.net/oauth/access_token", {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body,
-  })
+  const url = new URL("https://graph.threads.net/oauth/access_token")
+  url.searchParams.set("client_id", requiredEnvironmentValue("THREADS_APP_ID"))
+  url.searchParams.set("client_secret", requiredEnvironmentValue("THREADS_APP_SECRET"))
+  url.searchParams.set("code", code)
+  url.searchParams.set("grant_type", "authorization_code")
+  url.searchParams.set("redirect_uri", getThreadsRedirectUri())
+
+  const response = await threadsFetch(url.toString(), { method: "POST" })
   return parseJson(response, shortTokenSchema)
 }
 

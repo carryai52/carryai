@@ -25,6 +25,11 @@ function socialErrorMessage(code: string) {
   if (code === "threads_auth_required") return "Сначала подключите аккаунт Threads. Для поиска тоже нужен OAuth-доступ."
   if (code === "threads_auth_failed") return "Threads отклонил авторизацию. Подключите аккаунт заново и проверьте scopes."
   if (code === "threads_rate_limited") return "Threads ограничил частоту запросов. Повторите позже."
+  if (code === "threads_request_rejected") return "Threads отклонил обмен кода на токен. Проверьте Threads App ID/Secret и Redirect URI."
+  if (code === "threads_state_mismatch") return "Сессия подключения истекла или не совпал OAuth state. Нажмите подключить Threads ещё раз из этой же вкладки."
+  if (code === "threads_connect_failed") return "Threads разрешение есть, но сайт не смог сохранить токен. Повторите подключение; если ошибка останется, смотрите код ошибки в URL."
+  if (code === "unauthorized") return "Админ-сессия истекла. Войдите в админку заново и повторите подключение."
+  if (code === "forbidden") return "Текущий пользователь не админ. Подключение Threads доступно только админу."
   if (code === "threads_search_failed") return "Не удалось выполнить keyword search в Threads. Проверьте permission threads_keyword_search и переподключите аккаунт."
   if (code === "social_invalid_input") return "Проверьте текст и ID поста. Для ответа нужен числовой Threads post ID, не ссылка."
   if (code === "threads_timeout") return "Threads не ответил вовремя. Проверьте аккаунт перед повтором."
@@ -72,6 +77,14 @@ export function SocialAgentForm() {
 
   useEffect(() => {
     refreshState()
+    const params = new URLSearchParams(window.location.search)
+    const threadsStatus = params.get("threads")
+    if (threadsStatus === "connected") {
+      setMessage("Threads подключён и сохранён в AICarry.")
+    }
+    if (threadsStatus === "connect_failed") {
+      setMessage(socialErrorMessage(params.get("threads_error") || "threads_connect_failed"))
+    }
   }, [])
 
 
@@ -183,7 +196,7 @@ export function SocialAgentForm() {
           </div>
           {agentState?.configured ? (
             <Button asChild size="sm" disabled={isStatePending}>
-              <a href="/api/social/threads/oauth/start">Подключить Threads</a>
+              <a href="/api/social/threads/oauth/start">{connected ? "Переподключить Threads" : "Подключить Threads"}</a>
             </Button>
           ) : (
             <Button size="sm" disabled>Подключить Threads</Button>
