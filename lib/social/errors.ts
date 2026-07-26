@@ -16,6 +16,7 @@ export type SocialAgentErrorCode =
   | "threads_publish_failed"
   | "threads_rate_limited"
   | "threads_request_rejected"
+  | "threads_search_failed"
   | "threads_timeout"
   | "threads_unavailable"
   | "unauthorized"

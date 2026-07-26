@@ -12,9 +12,15 @@ import {
   normalizeSocialDraftContent,
   parseSocialReplyRequest,
   parseThreadsPublishRequest,
+  parseThreadsSearchRequest,
 } from "@/lib/social/safety"
-import { disconnectThreadsAccount, getThreadsConnectionStatus, publishThreadsDraft } from "@/lib/social/threads-account"
-import type { SocialDraft } from "@/lib/social/types"
+import {
+  disconnectThreadsAccount,
+  getThreadsConnectionStatus,
+  publishThreadsDraft,
+  searchThreadsKeyword,
+} from "@/lib/social/threads-account"
+import type { SocialDraft, ThreadsSearchResult } from "@/lib/social/types"
 
 async function requireAdmin() {
   try {
@@ -31,6 +37,17 @@ export async function getSocialAgentState() {
     return getThreadsConnectionStatus()
   } catch (error) {
     throw toSafeSocialAgentError(error, "social_agent_failed")
+  }
+}
+
+export async function searchThreadsKeywordPosts(input: unknown): Promise<ThreadsSearchResult[]> {
+  try {
+    await requireAdmin()
+    assertSocialAgentEnabled()
+    const request = parseThreadsSearchRequest(input)
+    return await searchThreadsKeyword(request)
+  } catch (error) {
+    throw toSafeSocialAgentError(error, "threads_search_failed")
   }
 }
 

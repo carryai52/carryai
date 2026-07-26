@@ -143,7 +143,7 @@ THREADS_REDIRECT_URI=https://aicarry.online/api/social/threads/oauth/callback
 Optional environment variables:
 
 ```text
-THREADS_API_BASE_URL=https://graph.threads.net/v1.0
+THREADS_API_BASE_URL=https://graph.threads.net
 THREADS_AUTHORIZE_URL=https://threads.net/oauth/authorize
 THREADS_TOKEN_ENCRYPTION_KEY=<32+ character secret>
 ```
@@ -154,7 +154,15 @@ If `THREADS_TOKEN_ENCRYPTION_KEY` is not set, the app encrypts stored Threads to
 https://aicarry.online/api/social/threads/oauth/callback
 ```
 
-The app requests `threads_basic`, `threads_content_publish`, `threads_read_replies`, and `threads_manage_replies`. Sending a reply requires a numeric Threads post ID because the official Threads API publish endpoint uses `reply_to_id`. Public keyword search is not exposed by the official Threads API, so the admin page creates Threads search links from match keywords and lets the admin paste the target post ID before sending a generated reply.
+The app requests `threads_basic`, `threads_content_publish`, `threads_read_replies`, `threads_manage_replies`, and `threads_keyword_search`. In Meta Threads settings use these URLs:
+
+```text
+Redirect Callback URL: https://aicarry.online/api/social/threads/oauth/callback
+Deauthorize Callback URL: https://aicarry.online/api/social/threads/deauthorize
+Data Deletion Request URL: https://aicarry.online/api/social/threads/data-deletion
+```
+
+When adding the Redirect Callback URL in Meta, select the dropdown/chip that appears under the input before saving. The admin page can search Threads posts through `GET /keyword_search`, generate a reply from the selected post text, and publish only after an admin clicks the send button. Sending a reply uses the selected Threads media ID as `reply_to_id`.
 
 ## Deployment
 

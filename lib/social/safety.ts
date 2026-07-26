@@ -10,6 +10,7 @@ export const REQUIRED_SOCIAL_DISCLAIMER =
 
 const MAX_EXTERNAL_COMMENT_LENGTH = 1_000
 const MAX_AI_REPLY_LENGTH = SOCIAL_CHARACTER_LIMITS.threads
+const MAX_SEARCH_QUERY_LENGTH = 120
 const CONTROL_CHARACTERS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/gu
 const LINK_PATTERN =
   /(?:https?:\/\/|www\.|(?:[a-z0-9-]+\.)+(?:app|com|gg|io|kz|net|online|org|ru)\b)/iu
@@ -59,8 +60,17 @@ const threadsPublishRequestSchema = z
   })
   .strict()
 
+const threadsSearchRequestSchema = z
+  .object({
+    query: z.string().trim().min(2).max(MAX_SEARCH_QUERY_LENGTH),
+    searchType: z.enum(["TOP", "RECENT"]).default("RECENT"),
+    limit: z.number().int().min(1).max(20).default(10),
+  })
+  .strict()
+
 export type SocialReplyRequest = z.infer<typeof replyRequestSchema>
 export type ThreadsPublishRequest = z.infer<typeof threadsPublishRequestSchema>
+export type ThreadsSearchRequest = z.infer<typeof threadsSearchRequestSchema>
 
 export function assertSocialAgentEnabled() {
   if (process.env.SOCIAL_AGENT_ENABLED !== "true") {
@@ -163,6 +173,17 @@ export function parseThreadsPublishRequest(input: unknown): ThreadsPublishReques
   if (!content || hasUnsafeContent(stripRequiredDisclaimer(content), true)) throw new SocialAgentError("social_invalid_input")
   if (replyToId && !THREADS_POST_ID_PATTERN.test(replyToId)) throw new SocialAgentError("social_invalid_input")
   return { content, replyToId: replyToId || null }
+}
+
+export function parseThreadsSearchRequest(input: unknown): ThreadsSearchRequest {
+  const parsed = threadsSearchRequestSchema.safeParse(input)
+  if (!parsed.success) throw new SocialAgentError("social_invalid_input")
+
+  const query = normalizeText(parsed.data.query).replace(/\s+/gu, " ")
+  if (!query || query.length < 2 || query.length > MAX_SEARCH_QUERY_LENGTH) {
+    throw new SocialAgentError("social_invalid_input")
+  }
+  return { query, searchType: parsed.data.searchType, limit: parsed.data.limit }
 }
 
 export function normalizeGeneratedReplyDraft(platform: SocialPlatform, reply: string): SocialDraft {

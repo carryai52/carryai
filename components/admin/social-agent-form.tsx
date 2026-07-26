@@ -1,12 +1,18 @@
 "use client"
 
-import { disconnectThreads, generateSocialReplyDraft, getSocialAgentState, publishGeneratedThreadsDraft } from "@/app/actions/social-agent"
+import {
+  disconnectThreads,
+  generateSocialReplyDraft,
+  getSocialAgentState,
+  publishGeneratedThreadsDraft,
+  searchThreadsKeywordPosts,
+} from "@/app/actions/social-agent"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { generateSocialDrafts, generateThreadsSearchQueries, SOCIAL_CHARACTER_LIMITS, threadsSearchUrl } from "@/lib/social/content-generator"
-import type { SocialDraft, SocialPrediction, ThreadsConnectionStatus } from "@/lib/social/types"
+import type { SocialDraft, SocialPrediction, ThreadsConnectionStatus, ThreadsSearchResult } from "@/lib/social/types"
 import { CheckCircle2, Copy, ExternalLink, FilePenLine, Link2, MessageCircleReply, PlugZap, Search, Send, ShieldCheck } from "lucide-react"
 import { useEffect, useMemo, useState, useTransition, type ReactNode } from "react"
 
@@ -16,12 +22,20 @@ function socialErrorMessage(code: string) {
   if (code === "social_agent_disabled") return "Включите SOCIAL_AGENT_ENABLED=true в окружении."
   if (code === "social_publishing_disabled") return "Для отправки включите SOCIAL_PUBLISH_ENABLED=true."
   if (code === "threads_not_configured" || code === "threads_invalid_configuration") return "Threads API не настроен: нужны THREADS_APP_ID, THREADS_APP_SECRET и redirect URL."
-  if (code === "threads_auth_required") return "Сначала подключите аккаунт Threads."
-  if (code === "threads_auth_failed") return "Threads отклонил авторизацию. Подключите аккаунт заново."
+  if (code === "threads_auth_required") return "Сначала подключите аккаунт Threads. Для поиска тоже нужен OAuth-доступ."
+  if (code === "threads_auth_failed") return "Threads отклонил авторизацию. Подключите аккаунт заново и проверьте scopes."
   if (code === "threads_rate_limited") return "Threads ограничил частоту запросов. Повторите позже."
+  if (code === "threads_search_failed") return "Не удалось выполнить keyword search в Threads. Проверьте permission threads_keyword_search и переподключите аккаунт."
   if (code === "social_invalid_input") return "Проверьте текст и ID поста. Для ответа нужен числовой Threads post ID, не ссылка."
   if (code === "threads_timeout") return "Threads не ответил вовремя. Проверьте аккаунт перед повтором."
   return "Не удалось выполнить действие Threads."
+}
+
+function formatTimestamp(value?: string | null) {
+  if (!value) return null
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  return date.toLocaleString("ru-RU")
 }
 
 export function SocialAgentForm() {
@@ -34,9 +48,14 @@ export function SocialAgentForm() {
   const [replyTargetPostId, setReplyTargetPostId] = useState("")
   const [replyDraft, setReplyDraft] = useState<SocialDraft | null>(null)
   const [replyMessage, setReplyMessage] = useState("")
+  const [searchQuery, setSearchQuery] = useState("")
+  const [searchType, setSearchType] = useState<"RECENT" | "TOP">("RECENT")
+  const [searchResults, setSearchResults] = useState<ThreadsSearchResult[]>([])
+  const [searchMessage, setSearchMessage] = useState("")
   const [agentState, setAgentState] = useState<ThreadsConnectionStatus | null>(null)
   const [isStatePending, startStateTransition] = useTransition()
   const [isReplyPending, startReplyTransition] = useTransition()
+  const [isSearchPending, startSearchTransition] = useTransition()
   const [isPending, startTransition] = useTransition()
 
   const searchQueries = useMemo(() => generateThreadsSearchQueries(prediction), [prediction])
@@ -55,6 +74,7 @@ export function SocialAgentForm() {
     refreshState()
   }, [])
 
+
   function update(field: keyof SocialPrediction, value: string | number | undefined) {
     setPrediction((current) => ({ ...current, [field]: value }))
   }
@@ -62,6 +82,39 @@ export function SocialAgentForm() {
   function generate() {
     setMessage("")
     setDrafts(generateSocialDrafts({ ...prediction, reasons: reasons.split("\n").map((reason) => reason.trim()).filter(Boolean) }))
+  }
+
+  function runKeywordSearch(query = searchQuery) {
+    const normalizedQuery = (query || searchQueries[0] || "").trim()
+    setSearchQuery(normalizedQuery)
+    setSearchMessage("")
+    if (!normalizedQuery) {
+      setSearchMessage("Введите ключевые слова для поиска.")
+      return
+    }
+
+    startSearchTransition(async () => {
+      try {
+        const results = await searchThreadsKeywordPosts({ query: normalizedQuery, searchType, limit: 10 })
+        setSearchResults(results)
+        setSearchMessage(results.length ? `Найдено постов: ${results.length}` : "По этому запросу Threads ничего не вернул.")
+      } catch (error) {
+        const code = error instanceof Error ? error.message : "threads_search_failed"
+        setSearchResults([])
+        setSearchMessage(socialErrorMessage(code))
+      }
+    })
+  }
+
+  function useSearchResult(result: ThreadsSearchResult) {
+    const context = [
+      result.username ? `@${result.username}` : "Threads post",
+      result.text ?? "",
+    ].filter(Boolean).join("\n\n")
+    setExternalComment(context)
+    setReplyTargetPostId(result.id)
+    setReplyDraft(null)
+    setReplyMessage(`Выбран пост ${result.id}. Теперь можно подготовить ответ.`)
   }
 
   function publish(content: string, replyToId: string, setStatus: (message: string) => void) {
@@ -116,6 +169,9 @@ export function SocialAgentForm() {
   const canGenerate = prediction.league && prediction.homeTeam && prediction.awayTeam && prediction.prediction
   const connected = agentState?.connected
   const canPublish = connected && agentState?.publishEnabled
+  const redirectUri = agentState?.redirectUri || "https://aicarry.online/api/social/threads/oauth/callback"
+  const deauthorizeCallbackUrl = agentState?.deauthorizeCallbackUrl || "https://aicarry.online/api/social/threads/deauthorize"
+  const dataDeletionCallbackUrl = agentState?.dataDeletionCallbackUrl || "https://aicarry.online/api/social/threads/data-deletion"
 
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(360px,0.9fr)]">
@@ -125,13 +181,20 @@ export function SocialAgentForm() {
             <PlugZap className="h-5 w-5 text-primary" />
             <h2 className="font-semibold">Threads API</h2>
           </div>
-          <Button asChild size="sm" disabled={isStatePending || !agentState?.configured}>
-            <a href="/api/social/threads/oauth/start">Подключить Threads</a>
-          </Button>
+          {agentState?.configured ? (
+            <Button asChild size="sm" disabled={isStatePending}>
+              <a href="/api/social/threads/oauth/start">Подключить Threads</a>
+            </Button>
+          ) : (
+            <Button size="sm" disabled>Подключить Threads</Button>
+          )}
         </div>
         <div className="rounded-lg border border-border bg-secondary/35 p-3 text-sm text-muted-foreground">
-          {connected ? <p>Подключён аккаунт @{agentState?.username || agentState?.providerUserId}. Токен до {agentState?.accessTokenExpiresAt ? new Date(agentState.accessTokenExpiresAt).toLocaleDateString("ru-RU") : "неизвестно"}.</p> : <p>Threads не подключён. Добавьте Redirect URI в Meta и подключите аккаунт.</p>}
-          <p className="mt-1 break-all">Redirect URI: {agentState?.redirectUri || "https://aicarry.online/api/social/threads/oauth/callback"}</p>
+          {connected ? <p>Подключён аккаунт @{agentState?.username || agentState?.providerUserId}. Токен до {agentState?.accessTokenExpiresAt ? new Date(agentState.accessTokenExpiresAt).toLocaleDateString("ru-RU") : "неизвестно"}.</p> : <p>Threads не подключён. Добавьте URL ниже в Meta и подключите аккаунт.</p>}
+          <p className="mt-1 break-all">Redirect Callback URL: {redirectUri}</p>
+          <p className="mt-1 break-all">Deauthorize Callback URL: {deauthorizeCallbackUrl}</p>
+          <p className="mt-1 break-all">Data Deletion Request URL: {dataDeletionCallbackUrl}</p>
+          <p className="mt-2 text-xs">В Meta поле redirect нужно не только ввести, но и выбрать появившийся dropdown-чип.</p>
           {!agentState?.publishEnabled && <p className="mt-1 text-amber-700 dark:text-amber-300">Публикация выключена: SOCIAL_PUBLISH_ENABLED=false.</p>}
         </div>
         {connected && <Button type="button" variant="outline" size="sm" onClick={disconnect} disabled={isStatePending}>Отключить Threads</Button>}
@@ -156,13 +219,38 @@ export function SocialAgentForm() {
         </div>
         <Button className="mt-5" onClick={generate} disabled={!canGenerate}>Создать черновик Threads</Button>
 
-        {searchQueries.length > 0 && <div className="mt-5 rounded-lg border border-border bg-secondary/35 p-3">
-          <div className="mb-2 flex items-center gap-2 text-sm font-medium"><Search className="h-4 w-4" />Поиск постов по матчу</div>
-          <div className="flex flex-wrap gap-2">
-            {searchQueries.map((query) => <a key={query} href={threadsSearchUrl(query)} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 rounded-full border border-border bg-background px-3 py-1.5 text-xs hover:bg-accent"><ExternalLink className="h-3.5 w-3.5" />{query}</a>)}
+        <div className="mt-5 rounded-lg border border-border bg-secondary/35 p-3">
+          <div className="mb-3 flex items-center gap-2 text-sm font-medium"><Search className="h-4 w-4" />Keyword search по матчу</div>
+          <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_120px_auto]">
+            <Input value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder="Arsenal Chelsea Premier League" />
+            <select className="rounded-md border border-input bg-background px-3 py-2 text-sm" value={searchType} onChange={(event) => setSearchType(event.target.value as "RECENT" | "TOP")}>
+              <option value="RECENT">RECENT</option>
+              <option value="TOP">TOP</option>
+            </select>
+            <Button type="button" onClick={() => runKeywordSearch()} disabled={isSearchPending || !connected}>Найти</Button>
           </div>
-          <p className="mt-2 text-xs text-muted-foreground">Официальный Threads API не даёт публичный keyword search, поэтому ссылки открывают поиск Threads. Для ответа вставьте числовой ID найденного поста ниже.</p>
-        </div>}
+          {searchQueries.length > 0 && <div className="mt-3 flex flex-wrap gap-2">
+            {searchQueries.map((query) => <Button key={query} type="button" variant="outline" size="sm" onClick={() => runKeywordSearch(query)} disabled={isSearchPending || !connected}>{query}</Button>)}
+            {searchQueries.map((query) => <a key={`open-${query}`} href={threadsSearchUrl(query)} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 rounded-full border border-border bg-background px-3 py-1.5 text-xs hover:bg-accent"><ExternalLink className="h-3.5 w-3.5" />Открыть: {query}</a>)}
+          </div>}
+          {!connected && <p className="mt-2 text-xs text-muted-foreground">Для API-поиска сначала подключите Threads аккаунт. В app permissions должен быть `threads_keyword_search`.</p>}
+          {searchMessage && <p className="mt-2 text-xs text-muted-foreground">{searchMessage}</p>}
+          {searchResults.length > 0 && <div className="mt-3 space-y-2">
+            {searchResults.map((result) => (
+              <div key={result.id} className="rounded-lg border border-border bg-background p-3 text-sm">
+                <div className="mb-1 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                  <span>{result.username ? `@${result.username}` : "Threads"}{formatTimestamp(result.timestamp) ? ` · ${formatTimestamp(result.timestamp)}` : ""}</span>
+                  <span className="break-all">ID: {result.id}</span>
+                </div>
+                <p className="whitespace-pre-wrap">{result.text || "Без текста в ответе API."}</p>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <Button type="button" size="sm" onClick={() => useSearchResult(result)}>Взять для ответа</Button>
+                  {result.permalink && <Button asChild type="button" variant="outline" size="sm"><a href={result.permalink} target="_blank" rel="noreferrer"><ExternalLink className="h-4 w-4" />Открыть</a></Button>}
+                </div>
+              </div>
+            ))}
+          </div>}
+        </div>
       </section>
 
       <section className="space-y-4 lg:col-span-2">
@@ -188,13 +276,13 @@ export function SocialAgentForm() {
 
         <div className="rounded-xl border border-border bg-card p-5">
           <div className="mb-2 flex items-center gap-2"><MessageCircleReply className="h-5 w-5 text-primary" /><h2 className="font-semibold">Ответ на пост или комментарий Threads</h2></div>
-          <p className="mb-4 text-sm text-muted-foreground">Вставьте текст поста/комментария и числовой ID поста, под которым нужно ответить. Carry подготовит ответ, а вы отправите его кнопкой.</p>
+          <p className="mb-4 text-sm text-muted-foreground">Найдите пост через keyword search или вставьте текст вручную. Carry подготовит ответ, а вы отправите его кнопкой.</p>
           <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_280px]">
             <Textarea maxLength={1000} rows={5} value={externalComment} onChange={(event) => { setExternalComment(event.target.value); setReplyMessage("") }} placeholder="Текст поста или комментария..." />
             <div className="space-y-2">
               <Label>Threads post ID</Label>
               <Input value={replyTargetPostId} onChange={(event) => setReplyTargetPostId(event.target.value)} placeholder="123456789012345" />
-              <p className="flex items-start gap-1 text-xs text-muted-foreground"><Link2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />Нужен именно ID поста, не ссылка.</p>
+              <p className="flex items-start gap-1 text-xs text-muted-foreground"><Link2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />ID подставляется из keyword search или вводится вручную.</p>
             </div>
           </div>
           <Button type="button" className="mt-3" onClick={generateReply} disabled={isReplyPending || externalComment.trim().length === 0}>{isReplyPending ? "Carry готовит ответ…" : "Подготовить ответ"}</Button>

@@ -1,6 +1,6 @@
 import "server-only"
 
-import { eq } from "drizzle-orm"
+import { and, eq } from "drizzle-orm"
 import { randomUUID } from "crypto"
 import { db } from "@/lib/db"
 import { socialAccount } from "@/lib/db/schema"
@@ -13,8 +13,9 @@ import {
   getThreadsOAuthConfigStatus,
   publishThreadsText,
   refreshLongLivedThreadsToken,
+  searchThreadsPosts,
 } from "./threads-client"
-import type { ThreadsConnectionStatus, ThreadsPublishResult } from "./types"
+import type { ThreadsConnectionStatus, ThreadsPublishResult, ThreadsSearchResult } from "./types"
 
 const THREADS_PLATFORM = "threads"
 const REFRESH_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
@@ -42,6 +43,8 @@ export async function getThreadsConnectionStatus(): Promise<ThreadsConnectionSta
     configured: config.configured,
     publishEnabled: process.env.SOCIAL_PUBLISH_ENABLED === "true",
     redirectUri: config.redirectUri,
+    deauthorizeCallbackUrl: config.deauthorizeCallbackUrl,
+    dataDeletionCallbackUrl: config.dataDeletionCallbackUrl,
   }
 }
 
@@ -90,6 +93,13 @@ export async function disconnectThreadsAccount() {
     .where(eq(socialAccount.platform, THREADS_PLATFORM))
 }
 
+export async function disconnectThreadsAccountByProviderUserId(providerUserId: string) {
+  await db
+    .update(socialAccount)
+    .set({ status: "disconnected", updatedAt: new Date() })
+    .where(and(eq(socialAccount.platform, THREADS_PLATFORM), eq(socialAccount.providerUserId, providerUserId)))
+}
+
 async function validThreadsAccessToken() {
   const account = await activeThreadsAccount()
   if (!account || account.status !== "active") throw new SocialAgentError("threads_auth_required")
@@ -119,6 +129,15 @@ async function validThreadsAccessToken() {
       .where(eq(socialAccount.platform, THREADS_PLATFORM))
     throw error
   }
+}
+
+export async function searchThreadsKeyword(input: {
+  query: string
+  searchType: "TOP" | "RECENT"
+  limit: number
+}): Promise<ThreadsSearchResult[]> {
+  const accessToken = await validThreadsAccessToken()
+  return searchThreadsPosts({ accessToken, query: input.query, searchType: input.searchType, limit: input.limit })
 }
 
 export async function publishThreadsDraft(input: { content: string; replyToId?: string | null }): Promise<ThreadsPublishResult> {

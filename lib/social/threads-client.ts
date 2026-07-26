@@ -2,11 +2,20 @@ import "server-only"
 
 import { z } from "zod"
 import { SocialAgentError, type SocialAgentErrorCode } from "./errors"
+import type { ThreadsSearchResult } from "./types"
 
-const DEFAULT_THREADS_API_BASE_URL = "https://graph.threads.net/v1.0"
+const DEFAULT_THREADS_API_BASE_URL = "https://graph.threads.net"
 const DEFAULT_THREADS_AUTHORIZE_URL = "https://threads.net/oauth/authorize"
+const DEFAULT_PUBLIC_BASE_URL = "https://aicarry.online"
 const THREADS_TIMEOUT_MS = 15_000
-const THREADS_SCOPES = ["threads_basic", "threads_content_publish", "threads_read_replies", "threads_manage_replies"]
+const THREADS_SCOPES = [
+  "threads_basic",
+  "threads_content_publish",
+  "threads_read_replies",
+  "threads_manage_replies",
+  "threads_keyword_search",
+]
+const THREADS_SEARCH_FIELDS = "id,permalink,username,text,timestamp,shortcode,has_replies,is_quote_post"
 
 const shortTokenSchema = z.object({ access_token: z.string().min(1), user_id: z.string().min(1) }).passthrough()
 const longTokenSchema = z.object({ access_token: z.string().min(1), expires_in: z.number().int().positive() }).passthrough()
@@ -14,6 +23,30 @@ const profileSchema = z.object({ id: z.string().min(1), username: z.string().opt
 const containerSchema = z.object({ id: z.string().min(1) }).passthrough()
 const publishedPostSchema = z.object({ id: z.string().min(1) }).passthrough()
 const publishedPostDetailsSchema = z.object({ id: z.string().min(1), permalink: z.string().url().optional().nullable() }).passthrough()
+const threadsSearchResultSchema = z
+  .object({
+    id: z.string().min(1),
+    permalink: z.string().url().optional().nullable(),
+    username: z.string().optional().nullable(),
+    text: z.string().optional().nullable(),
+    timestamp: z.string().optional().nullable(),
+    shortcode: z.string().optional().nullable(),
+  })
+  .passthrough()
+const threadsSearchSchema = z.object({ data: z.array(threadsSearchResultSchema).optional().default([]) }).passthrough()
+
+function publicBaseUrl() {
+  const value = process.env.NEXT_PUBLIC_APP_URL?.trim() || process.env.APP_URL?.trim() || DEFAULT_PUBLIC_BASE_URL
+  try {
+    const url = new URL(value)
+    if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) {
+      return DEFAULT_PUBLIC_BASE_URL
+    }
+    return url.toString().replace(/\/+$/u, "")
+  } catch {
+    return DEFAULT_PUBLIC_BASE_URL
+  }
+}
 
 function requiredEnvironmentValue(name: string) {
   const value = process.env[name]?.trim()
@@ -42,6 +75,11 @@ function threadsApiBaseUrl() {
   return url
 }
 
+function threadsGraphRootUrl() {
+  const url = new URL(threadsApiBaseUrl())
+  return `${url.protocol}//${url.host}`
+}
+
 function threadsAuthorizeUrl() {
   const url = configuredUrl("THREADS_AUTHORIZE_URL", DEFAULT_THREADS_AUTHORIZE_URL)
   const host = new URL(url).hostname
@@ -50,7 +88,15 @@ function threadsAuthorizeUrl() {
 }
 
 export function getThreadsRedirectUri() {
-  return process.env.THREADS_REDIRECT_URI?.trim() || "https://aicarry.online/api/social/threads/oauth/callback"
+  return process.env.THREADS_REDIRECT_URI?.trim() || `${publicBaseUrl()}/api/social/threads/oauth/callback`
+}
+
+export function getThreadsDeauthorizeCallbackUrl() {
+  return `${publicBaseUrl()}/api/social/threads/deauthorize`
+}
+
+export function getThreadsDataDeletionCallbackUrl() {
+  return `${publicBaseUrl()}/api/social/threads/data-deletion`
 }
 
 export function getThreadsOAuthConfigStatus() {
@@ -58,11 +104,23 @@ export function getThreadsOAuthConfigStatus() {
     requiredEnvironmentValue("THREADS_APP_ID")
     requiredEnvironmentValue("THREADS_APP_SECRET")
     new URL(getThreadsRedirectUri())
+    new URL(getThreadsDeauthorizeCallbackUrl())
+    new URL(getThreadsDataDeletionCallbackUrl())
     threadsApiBaseUrl()
     threadsAuthorizeUrl()
-    return { configured: true, redirectUri: getThreadsRedirectUri() }
+    return {
+      configured: true,
+      redirectUri: getThreadsRedirectUri(),
+      deauthorizeCallbackUrl: getThreadsDeauthorizeCallbackUrl(),
+      dataDeletionCallbackUrl: getThreadsDataDeletionCallbackUrl(),
+    }
   } catch {
-    return { configured: false, redirectUri: getThreadsRedirectUri() || null }
+    return {
+      configured: false,
+      redirectUri: getThreadsRedirectUri() || null,
+      deauthorizeCallbackUrl: getThreadsDeauthorizeCallbackUrl(),
+      dataDeletionCallbackUrl: getThreadsDataDeletionCallbackUrl(),
+    }
   }
 }
 
@@ -145,6 +203,38 @@ export async function fetchThreadsProfile(accessToken: string) {
     headers: { Authorization: `Bearer ${accessToken}` },
   })
   return parseJson(response, profileSchema)
+}
+
+export async function searchThreadsPosts(input: {
+  accessToken: string
+  query: string
+  searchType: "TOP" | "RECENT"
+  limit: number
+}): Promise<ThreadsSearchResult[]> {
+  const url = new URL(threadsGraphRootUrl() + "/keyword_search")
+  url.searchParams.set("q", input.query)
+  url.searchParams.set("search_type", input.searchType)
+  url.searchParams.set("search_mode", "KEYWORD")
+  url.searchParams.set("limit", String(input.limit))
+  url.searchParams.set("fields", THREADS_SEARCH_FIELDS)
+
+  const response = await threadsFetch(
+    url.toString(),
+    {
+      method: "GET",
+      headers: { Authorization: `Bearer ${input.accessToken}` },
+    },
+    "threads_timeout",
+  )
+  const payload = await parseJson(response, threadsSearchSchema)
+  return payload.data.map((item) => ({
+    id: item.id,
+    permalink: item.permalink ?? null,
+    username: item.username ?? null,
+    text: item.text ?? null,
+    timestamp: item.timestamp ?? null,
+    shortcode: item.shortcode ?? null,
+  }))
 }
 
 export async function publishThreadsText(input: { accessToken: string; text: string; replyToId?: string | null }) {
