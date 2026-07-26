@@ -1,7 +1,16 @@
 import "server-only"
 
-import { z } from "zod"
+import type { z } from "zod"
 import { SocialAgentError, type SocialAgentErrorCode } from "./errors"
+import {
+  containerSchema,
+  longTokenSchema,
+  profileSchema,
+  publishedPostDetailsSchema,
+  publishedPostSchema,
+  shortTokenSchema,
+  threadsSearchSchema,
+} from "./threads-response"
 import type { ThreadsSearchResult } from "./types"
 
 const DEFAULT_THREADS_API_BASE_URL = "https://graph.threads.net"
@@ -16,24 +25,6 @@ const THREADS_SCOPES = [
   "threads_keyword_search",
 ]
 const THREADS_SEARCH_FIELDS = "id,permalink,username,text,timestamp,shortcode,has_replies,is_quote_post"
-
-const shortTokenSchema = z.object({ access_token: z.string().min(1), user_id: z.string().min(1) }).passthrough()
-const longTokenSchema = z.object({ access_token: z.string().min(1), expires_in: z.number().int().positive() }).passthrough()
-const profileSchema = z.object({ id: z.string().min(1), username: z.string().optional().nullable() }).passthrough()
-const containerSchema = z.object({ id: z.string().min(1) }).passthrough()
-const publishedPostSchema = z.object({ id: z.string().min(1) }).passthrough()
-const publishedPostDetailsSchema = z.object({ id: z.string().min(1), permalink: z.string().url().optional().nullable() }).passthrough()
-const threadsSearchResultSchema = z
-  .object({
-    id: z.string().min(1),
-    permalink: z.string().url().optional().nullable(),
-    username: z.string().optional().nullable(),
-    text: z.string().optional().nullable(),
-    timestamp: z.string().optional().nullable(),
-    shortcode: z.string().optional().nullable(),
-  })
-  .passthrough()
-const threadsSearchSchema = z.object({ data: z.array(threadsSearchResultSchema).optional().default([]) }).passthrough()
 
 function publicBaseUrl() {
   const value = process.env.NEXT_PUBLIC_APP_URL?.trim() || process.env.APP_URL?.trim() || DEFAULT_PUBLIC_BASE_URL

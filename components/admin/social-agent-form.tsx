@@ -48,6 +48,7 @@ export function SocialAgentForm() {
   const [reasons, setReasons] = useState("")
   const [drafts, setDrafts] = useState<SocialDraft[]>([])
   const [message, setMessage] = useState("")
+  const [connectionMessage, setConnectionMessage] = useState("")
   const [targetPostId, setTargetPostId] = useState("")
   const [externalComment, setExternalComment] = useState("")
   const [replyTargetPostId, setReplyTargetPostId] = useState("")
@@ -80,10 +81,10 @@ export function SocialAgentForm() {
     const params = new URLSearchParams(window.location.search)
     const threadsStatus = params.get("threads")
     if (threadsStatus === "connected") {
-      setMessage("Threads подключён и сохранён в AICarry.")
+      setConnectionMessage("Threads подключён и сохранён в AICarry.")
     }
     if (threadsStatus === "connect_failed") {
-      setMessage(socialErrorMessage(params.get("threads_error") || "threads_connect_failed"))
+      setConnectionMessage(socialErrorMessage(params.get("threads_error") || "threads_connect_failed"))
     }
   }, [])
 
@@ -174,7 +175,7 @@ export function SocialAgentForm() {
         setAgentState(await disconnectThreads())
       } catch (error) {
         const code = error instanceof Error ? error.message : "social_agent_failed"
-        setMessage(socialErrorMessage(code))
+        setConnectionMessage(socialErrorMessage(code))
       }
     })
   }
@@ -209,6 +210,7 @@ export function SocialAgentForm() {
           <p className="mt-1 break-all">Data Deletion Request URL: {dataDeletionCallbackUrl}</p>
           <p className="mt-2 text-xs">В Meta поле redirect нужно не только ввести, но и выбрать появившийся dropdown-чип.</p>
           {!agentState?.publishEnabled && <p className="mt-1 text-amber-700 dark:text-amber-300">Публикация выключена: SOCIAL_PUBLISH_ENABLED=false.</p>}
+          {connectionMessage && <p className="mt-3 rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground">{connectionMessage}</p>}
         </div>
         {connected && <Button type="button" variant="outline" size="sm" onClick={disconnect} disabled={isStatePending}>Отключить Threads</Button>}
       </section>
