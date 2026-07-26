@@ -26,3 +26,20 @@ export function generateSocialDrafts(prediction: SocialPrediction): SocialDraft[
   const threadsBody = `${match}\n${prediction.league}\n\nПрогноз AICarry: ${prediction.prediction}${probability}${details}`
   return [{ platform: "threads", content: addDisclaimer(threadsBody, SOCIAL_CHARACTER_LIMITS.threads) }]
 }
+
+export function generateThreadsSearchQueries(prediction: SocialPrediction) {
+  const teams = [prediction.homeTeam.trim(), prediction.awayTeam.trim()].filter(Boolean)
+  const league = prediction.league.trim()
+  const sport = prediction.sport.trim()
+  const base = teams.length === 2 ? `${teams[0]} ${teams[1]}` : teams.join(" ")
+  return [
+    base,
+    [base, league].filter(Boolean).join(" "),
+    [base, sport, "prediction"].filter(Boolean).join(" "),
+    [base, "прогноз"].filter(Boolean).join(" "),
+  ].filter((query, index, all) => query && all.indexOf(query) === index)
+}
+
+export function threadsSearchUrl(query: string) {
+  return `https://www.threads.net/search?q=${encodeURIComponent(query)}`
+}

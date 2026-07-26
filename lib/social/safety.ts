@@ -15,6 +15,7 @@ const LINK_PATTERN =
   /(?:https?:\/\/|www\.|(?:[a-z0-9-]+\.)+(?:app|com|gg|io|kz|net|online|org|ru)\b)/iu
 const EMAIL_PATTERN = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/iu
 const PHONE_PATTERN = /(?:\+?\d[\d\s().-]{5,}\d)/gu
+const THREADS_POST_ID_PATTERN = /^\d{5,40}$/u
 const GUARANTEE_PATTERNS = [
   /\b(?:guaranteed|sure[- ]?win|cannot lose|can't lose|risk[- ]?free)\b/iu,
   /(?:гарантированн(?:ая|ый|ое|о)?|без\s+риска)/iu,
@@ -51,7 +52,15 @@ const replyRequestSchema = z
   })
   .strict()
 
+const threadsPublishRequestSchema = z
+  .object({
+    content: z.string().trim().min(1).max(SOCIAL_CHARACTER_LIMITS.threads),
+    replyToId: z.string().trim().optional().nullable(),
+  })
+  .strict()
+
 export type SocialReplyRequest = z.infer<typeof replyRequestSchema>
+export type ThreadsPublishRequest = z.infer<typeof threadsPublishRequestSchema>
 
 export function assertSocialAgentEnabled() {
   if (process.env.SOCIAL_AGENT_ENABLED !== "true") {
@@ -143,6 +152,17 @@ export function parseSocialReplyRequest(input: unknown): SocialReplyRequest {
   }
 
   return { platform: parsed.data.platform, externalComment }
+}
+
+export function parseThreadsPublishRequest(input: unknown): ThreadsPublishRequest {
+  const parsed = threadsPublishRequestSchema.safeParse(input)
+  if (!parsed.success) throw new SocialAgentError("social_invalid_input")
+
+  const content = normalizeText(parsed.data.content)
+  const replyToId = normalizeText(parsed.data.replyToId ?? "")
+  if (!content || hasUnsafeContent(stripRequiredDisclaimer(content), true)) throw new SocialAgentError("social_invalid_input")
+  if (replyToId && !THREADS_POST_ID_PATTERN.test(replyToId)) throw new SocialAgentError("social_invalid_input")
+  return { content, replyToId: replyToId || null }
 }
 
 export function normalizeGeneratedReplyDraft(platform: SocialPlatform, reply: string): SocialDraft {

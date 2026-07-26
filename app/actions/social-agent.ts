@@ -1,59 +1,63 @@
 "use server"
 
-import { eq } from "drizzle-orm"
-import { headers } from "next/headers"
-import { auth } from "@/lib/auth"
-import { db } from "@/lib/db"
-import { user } from "@/lib/db/schema"
+import { requireAdminUser } from "@/lib/admin-auth"
 import {
   SocialAgentError,
   toSafeSocialAgentError,
 } from "@/lib/social/errors"
-import { createPostizDrafts } from "@/lib/social/postiz-client"
 import { createSocialReplyDraft } from "@/lib/social/reply-generator"
 import {
   assertSocialAgentEnabled,
   assertSocialPublishingEnabled,
-  normalizeSocialDrafts,
+  normalizeSocialDraftContent,
   parseSocialReplyRequest,
+  parseThreadsPublishRequest,
 } from "@/lib/social/safety"
+import { disconnectThreadsAccount, getThreadsConnectionStatus, publishThreadsDraft } from "@/lib/social/threads-account"
 import type { SocialDraft } from "@/lib/social/types"
 
 async function requireAdmin() {
-  const session = await auth.api.getSession({ headers: await headers() })
-  if (!session?.user) throw new SocialAgentError("unauthorized")
-
-  const [me] = await db
-    .select({ isAdmin: user.isAdmin })
-    .from(user)
-    .where(eq(user.id, session.user.id))
-  if (!me?.isAdmin) throw new SocialAgentError("forbidden")
+  try {
+    return await requireAdminUser()
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "unauthorized"
+    throw new SocialAgentError(message === "forbidden" ? "forbidden" : "unauthorized")
+  }
 }
 
-export async function sendSocialDraftsToPostiz(input: SocialDraft[]) {
+export async function getSocialAgentState() {
   try {
     await requireAdmin()
-    assertSocialAgentEnabled()
-    return await createPostizDrafts(normalizeSocialDrafts(input))
+    return getThreadsConnectionStatus()
   } catch (error) {
     throw toSafeSocialAgentError(error, "social_agent_failed")
   }
 }
-export async function publishSocialDraftsNow(input: SocialDraft[]) {
+
+export async function publishGeneratedThreadsDraft(input: unknown) {
   try {
     await requireAdmin()
     assertSocialAgentEnabled()
     assertSocialPublishingEnabled()
-    return await createPostizDrafts(normalizeSocialDrafts(input), "now")
+    const request = parseThreadsPublishRequest(input)
+    const content = normalizeSocialDraftContent(request.content, "threads")
+    return await publishThreadsDraft({ content, replyToId: request.replyToId })
   } catch (error) {
     throw toSafeSocialAgentError(error, "social_agent_failed")
   }
 }
 
-/**
- * Produces an editable draft only. It never calls Postiz or a social platform,
- * and therefore cannot publish or reply directly.
- */
+export async function disconnectThreads() {
+  try {
+    await requireAdmin()
+    await disconnectThreadsAccount()
+    return getThreadsConnectionStatus()
+  } catch (error) {
+    throw toSafeSocialAgentError(error, "social_agent_failed")
+  }
+}
+
+/** Produces an editable draft only. It never publishes without a separate admin action. */
 export async function generateSocialReplyDraft(input: unknown): Promise<SocialDraft> {
   try {
     await requireAdmin()

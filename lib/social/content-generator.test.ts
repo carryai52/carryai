@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { generateSocialDrafts } from "./content-generator"
+import { generateSocialDrafts, generateThreadsSearchQueries, threadsSearchUrl } from "./content-generator"
 
 const prediction = {
   sport: "football",
@@ -24,5 +24,11 @@ describe("generateSocialDrafts", () => {
     const drafts = generateSocialDrafts({ ...prediction, reasons: ["⚽".repeat(500)] })
     expect(drafts[0].content.length).toBeLessThanOrEqual(500)
     expect(drafts[0].content.endsWith("не гарантирует результат.")).toBe(true)
+  })
+
+  it("builds Threads search links from match keywords", () => {
+    const queries = generateThreadsSearchQueries(prediction)
+    expect(queries).toContain("Arsenal Chelsea Premier League")
+    expect(threadsSearchUrl(queries[0])).toContain("threads.net/search?q=Arsenal%20Chelsea")
   })
 })

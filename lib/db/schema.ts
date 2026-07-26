@@ -235,6 +235,30 @@ export const referral = pgTable(
     check("referral_not_self_chk", sql`${t.inviterUserId} <> ${t.inviteeUserId}`),
   ],
 )
+
+export const socialAccount = pgTable(
+  "social_account",
+  {
+    id: text("id").primaryKey(),
+    platform: text("platform").notNull(),
+    providerUserId: text("providerUserId").notNull(),
+    username: text("username"),
+    accessTokenCiphertext: text("accessTokenCiphertext").notNull(),
+    scope: text("scope"),
+    status: text("status").notNull().default("active"),
+    connectedByUserId: text("connectedByUserId").references(() => user.id, { onDelete: "set null" }),
+    accessTokenExpiresAt: timestamp("accessTokenExpiresAt").notNull(),
+    refreshedAt: timestamp("refreshedAt"),
+    lastPublishedPostId: text("lastPublishedPostId"),
+    lastError: text("lastError"),
+    createdAt: timestamp("createdAt").notNull().defaultNow(),
+    updatedAt: timestamp("updatedAt").notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("social_account_platform_uidx").on(t.platform),
+    index("social_account_status_idx").on(t.status, t.updatedAt),
+  ],
+)
 export const tokenLedger = pgTable(
   "token_ledger",
   {

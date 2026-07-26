@@ -128,32 +128,33 @@ database migration with `pnpm db:migrate` before enabling checkout in production
 
 ## Social Agent
 
-The admin social agent is currently configured for Threads only through Postiz. It creates one editable Threads post, can save it as a Postiz draft, and can publish immediately only after an admin confirms the action.
+The admin social agent publishes directly to Meta Threads API. Postiz is not used.
 
-Required production environment variables in AICarry:
+Required production environment variables:
 
 ```text
 SOCIAL_AGENT_ENABLED=true
-SOCIAL_PUBLISH_ENABLED=false
-POSTIZ_API_KEY=<postiz-public-api-key>
-POSTIZ_THREADS_INTEGRATION_ID=<postiz-threads-integration-id>
+SOCIAL_PUBLISH_ENABLED=true
+THREADS_APP_ID=<meta-threads-app-id>
+THREADS_APP_SECRET=<meta-threads-app-secret>
+THREADS_REDIRECT_URI=https://aicarry.online/api/social/threads/oauth/callback
 ```
 
-Set `SOCIAL_PUBLISH_ENABLED=true` only after the connected Threads account has been tested in Postiz.
-
-If you are configuring a Meta Threads app for Postiz, set the Threads OAuth redirect URI in Meta to the Postiz frontend URL, not to AICarry:
+Optional environment variables:
 
 ```text
-https://<your-postiz-domain>/integrations/social/threads
+THREADS_API_BASE_URL=https://graph.threads.net/v1.0
+THREADS_AUTHORIZE_URL=https://threads.net/oauth/authorize
+THREADS_TOKEN_ENCRYPTION_KEY=<32+ character secret>
 ```
 
-For Postiz Cloud, this is typically:
+If `THREADS_TOKEN_ENCRYPTION_KEY` is not set, the app encrypts stored Threads tokens with `BETTER_AUTH_SECRET`. The Meta app must include this OAuth redirect URI exactly:
 
 ```text
-https://platform.postiz.com/integrations/social/threads
+https://aicarry.online/api/social/threads/oauth/callback
 ```
 
-Postiz documentation allows using the same URL for uninstall and data deletion callbacks if Meta requires those fields. Threads webhooks are not required for the current Postiz-based publishing flow.
+The app requests `threads_basic`, `threads_content_publish`, `threads_read_replies`, and `threads_manage_replies`. Sending a reply requires a numeric Threads post ID because the official Threads API publish endpoint uses `reply_to_id`. Public keyword search is not exposed by the official Threads API, so the admin page creates Threads search links from match keywords and lets the admin paste the target post ID before sending a generated reply.
 
 ## Deployment
 
