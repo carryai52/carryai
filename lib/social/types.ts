@@ -10,6 +10,11 @@ export type ThreadsSearchResult = {
   timestamp?: string | null
   shortcode?: string | null
 }
+export type ThreadsReplyDraftCandidate = {
+  post: ThreadsSearchResult
+  draft: SocialDraft
+  searchQuery: string
+}
 export type ThreadsConnectionStatus = {
   connected: boolean
   username?: string | null

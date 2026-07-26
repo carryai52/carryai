@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { generateSocialDrafts, generateThreadsSearchQueries, threadsSearchUrl } from "./content-generator"
+import { generateSocialDrafts, generateThreadsDiscoveryQueries, generateThreadsSearchQueries, threadsSearchUrl } from "./content-generator"
 
 const prediction = {
   sport: "football",
@@ -30,5 +30,12 @@ describe("generateSocialDrafts", () => {
     const queries = generateThreadsSearchQueries(prediction)
     expect(queries).toContain("Arsenal Chelsea Premier League")
     expect(threadsSearchUrl(queries[0])).toContain("threads.net/search?q=Arsenal%20Chelsea")
+  })
+
+  it("expands generic Russian keywords for automatic reply discovery", () => {
+    const queries = generateThreadsDiscoveryQueries({}, "баскетбол", 4)
+    expect(queries).toContain("баскетбол")
+    expect(queries).toContain("basketball prediction")
+    expect(queries).toContain("NBA prediction")
   })
 })

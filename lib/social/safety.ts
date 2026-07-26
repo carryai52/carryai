@@ -20,7 +20,7 @@ const THREADS_POST_ID_PATTERN = /^\d{5,40}$/u
 const GUARANTEE_PATTERNS = [
   /\b(?:guaranteed|sure[- ]?win|cannot lose|can't lose|risk[- ]?free)\b/iu,
   /(?:гарантированн(?:ая|ый|ое|о)?|без\s+риска)/iu,
-  /(?:точно|однозначно)\s+(?:выиграет|победит|зайдет)/iu,
+  /(?:точно|однозначно)\s+(?:выиграет|победит|зайд[её]т)/iu,
 ]
 const ABUSE_ROOTS = [
   "fuck",
@@ -34,6 +34,19 @@ const ABUSE_ROOTS = [
   "мудак",
   "нахуй",
 ]
+
+const predictionContextSchema = z
+  .object({
+    sport: z.string().trim().max(80).optional().default(""),
+    league: z.string().trim().max(120).optional().default(""),
+    homeTeam: z.string().trim().max(120).optional().default(""),
+    awayTeam: z.string().trim().max(120).optional().default(""),
+    startsAt: z.string().trim().max(80).optional().default(""),
+    prediction: z.string().trim().max(180).optional().default(""),
+    probability: z.number().min(0).max(1).optional(),
+    reasons: z.array(z.string().trim().min(1).max(180)).max(6).optional().default([]),
+  })
+  .strict()
 
 const draftInputSchema = z
   .array(
@@ -50,6 +63,7 @@ const replyRequestSchema = z
   .object({
     platform: z.literal("threads"),
     externalComment: z.string().trim().min(1).max(MAX_EXTERNAL_COMMENT_LENGTH),
+    prediction: predictionContextSchema.optional(),
   })
   .strict()
 
@@ -68,9 +82,19 @@ const threadsSearchRequestSchema = z
   })
   .strict()
 
+const threadsReplyDiscoveryRequestSchema = z
+  .object({
+    query: z.string().trim().max(MAX_SEARCH_QUERY_LENGTH).optional().default(""),
+    prediction: predictionContextSchema.optional(),
+    limit: z.number().int().min(1).max(5).default(3),
+  })
+  .strict()
+
+export type SocialPredictionContext = z.infer<typeof predictionContextSchema>
 export type SocialReplyRequest = z.infer<typeof replyRequestSchema>
 export type ThreadsPublishRequest = z.infer<typeof threadsPublishRequestSchema>
 export type ThreadsSearchRequest = z.infer<typeof threadsSearchRequestSchema>
+export type ThreadsReplyDiscoveryRequest = z.infer<typeof threadsReplyDiscoveryRequestSchema>
 
 export function assertSocialAgentEnabled() {
   if (process.env.SOCIAL_AGENT_ENABLED !== "true") {
@@ -128,6 +152,22 @@ function truncateWithoutSplittingUnicode(input: string, maxLength: number) {
   return result.trimEnd() + "…"
 }
 
+function normalizePredictionContext(input: SocialPredictionContext | undefined) {
+  if (!input) return undefined
+  const context = {
+    sport: normalizeText(input.sport ?? ""),
+    league: normalizeText(input.league ?? ""),
+    homeTeam: normalizeText(input.homeTeam ?? ""),
+    awayTeam: normalizeText(input.awayTeam ?? ""),
+    startsAt: normalizeText(input.startsAt ?? ""),
+    prediction: normalizeText(input.prediction ?? ""),
+    probability: input.probability,
+    reasons: (input.reasons ?? []).map(normalizeText).filter(Boolean).slice(0, 6),
+  }
+  const hasContext = [context.sport, context.league, context.homeTeam, context.awayTeam, context.prediction, ...context.reasons].some(Boolean)
+  return hasContext ? context : undefined
+}
+
 export function normalizeSocialDraftContent(input: string, platform: SocialPlatform) {
   const body = stripRequiredDisclaimer(normalizeText(input))
   if (!body || hasUnsafeContent(body, true)) throw new SocialAgentError("social_invalid_input")
@@ -161,7 +201,7 @@ export function parseSocialReplyRequest(input: unknown): SocialReplyRequest {
     throw new SocialAgentError("social_external_comment_rejected")
   }
 
-  return { platform: parsed.data.platform, externalComment }
+  return { platform: parsed.data.platform, externalComment, prediction: normalizePredictionContext(parsed.data.prediction) }
 }
 
 export function parseThreadsPublishRequest(input: unknown): ThreadsPublishRequest {
@@ -184,6 +224,17 @@ export function parseThreadsSearchRequest(input: unknown): ThreadsSearchRequest 
     throw new SocialAgentError("social_invalid_input")
   }
   return { query, searchType: parsed.data.searchType, limit: parsed.data.limit }
+}
+
+export function parseThreadsReplyDiscoveryRequest(input: unknown): ThreadsReplyDiscoveryRequest {
+  const parsed = threadsReplyDiscoveryRequestSchema.safeParse(input)
+  if (!parsed.success) throw new SocialAgentError("social_invalid_input")
+
+  const query = normalizeText(parsed.data.query).replace(/\s+/gu, " ")
+  const prediction = normalizePredictionContext(parsed.data.prediction)
+  if (!query && !prediction) throw new SocialAgentError("social_invalid_input")
+
+  return { query, prediction, limit: parsed.data.limit }
 }
 
 export function normalizeGeneratedReplyDraft(platform: SocialPlatform, reply: string): SocialDraft {

@@ -5,6 +5,7 @@ import {
   SocialAgentError,
   toSafeSocialAgentError,
 } from "@/lib/social/errors"
+import { generateThreadsDiscoveryQueries } from "@/lib/social/content-generator"
 import { createSocialReplyDraft } from "@/lib/social/reply-generator"
 import {
   assertSocialAgentEnabled,
@@ -12,6 +13,7 @@ import {
   normalizeSocialDraftContent,
   parseSocialReplyRequest,
   parseThreadsPublishRequest,
+  parseThreadsReplyDiscoveryRequest,
   parseThreadsSearchRequest,
 } from "@/lib/social/safety"
 import {
@@ -20,7 +22,7 @@ import {
   publishThreadsDraft,
   searchThreadsKeyword,
 } from "@/lib/social/threads-account"
-import type { SocialDraft, ThreadsSearchResult } from "@/lib/social/types"
+import type { SocialDraft, ThreadsReplyDraftCandidate, ThreadsSearchResult } from "@/lib/social/types"
 
 async function requireAdmin() {
   try {
@@ -29,6 +31,14 @@ async function requireAdmin() {
     const message = error instanceof Error ? error.message : "unauthorized"
     throw new SocialAgentError(message === "forbidden" ? "forbidden" : "unauthorized")
   }
+}
+
+function resultContext(result: ThreadsSearchResult) {
+  return [
+    result.username ? `@${result.username}` : "Threads post",
+    result.timestamp ? `Time: ${result.timestamp}` : "",
+    result.text ?? "",
+  ].filter(Boolean).join("\n\n")
 }
 
 export async function getSocialAgentState() {
@@ -46,6 +56,54 @@ export async function searchThreadsKeywordPosts(input: unknown): Promise<Threads
     assertSocialAgentEnabled()
     const request = parseThreadsSearchRequest(input)
     return await searchThreadsKeyword(request)
+  } catch (error) {
+    throw toSafeSocialAgentError(error, "threads_search_failed")
+  }
+}
+
+export async function findThreadsReplyDraftCandidates(input: unknown): Promise<ThreadsReplyDraftCandidate[]> {
+  try {
+    await requireAdmin()
+    assertSocialAgentEnabled()
+    const request = parseThreadsReplyDiscoveryRequest(input)
+    const queries = generateThreadsDiscoveryQueries(request.prediction ?? {}, request.query, 8)
+    const seenIds = new Set<string>()
+    const found: Array<{ post: ThreadsSearchResult; searchQuery: string }> = []
+    let lastSearchError: unknown = null
+
+    for (const query of queries) {
+      for (const searchType of ["RECENT", "TOP"] as const) {
+        try {
+          const results = await searchThreadsKeyword({ query, searchType, limit: 10 })
+          for (const post of results) {
+            if (seenIds.has(post.id)) continue
+            seenIds.add(post.id)
+            found.push({ post, searchQuery: query })
+            if (found.length >= request.limit) break
+          }
+        } catch (error) {
+          lastSearchError = error
+        }
+        if (found.length >= request.limit) break
+      }
+      if (found.length >= request.limit) break
+    }
+
+    if (found.length === 0) {
+      if (lastSearchError) throw lastSearchError
+      return []
+    }
+
+    const candidates: ThreadsReplyDraftCandidate[] = []
+    for (const item of found.slice(0, request.limit)) {
+      const draft = await createSocialReplyDraft({
+        platform: "threads",
+        externalComment: resultContext(item.post),
+        prediction: request.prediction,
+      })
+      candidates.push({ ...item, draft })
+    }
+    return candidates
   } catch (error) {
     throw toSafeSocialAgentError(error, "threads_search_failed")
   }

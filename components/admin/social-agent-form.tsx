@@ -2,18 +2,23 @@
 
 import {
   disconnectThreads,
+  findThreadsReplyDraftCandidates,
   generateSocialReplyDraft,
   getSocialAgentState,
   publishGeneratedThreadsDraft,
-  searchThreadsKeywordPosts,
 } from "@/app/actions/social-agent"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
-import { generateSocialDrafts, generateThreadsSearchQueries, SOCIAL_CHARACTER_LIMITS, threadsSearchUrl } from "@/lib/social/content-generator"
-import type { SocialDraft, SocialPrediction, ThreadsConnectionStatus, ThreadsSearchResult } from "@/lib/social/types"
-import { CheckCircle2, Copy, ExternalLink, FilePenLine, Link2, MessageCircleReply, PlugZap, Search, Send, ShieldCheck } from "lucide-react"
+import {
+  generateSocialDrafts,
+  generateThreadsDiscoveryQueries,
+  SOCIAL_CHARACTER_LIMITS,
+  threadsSearchUrl,
+} from "@/lib/social/content-generator"
+import type { SocialDraft, SocialPrediction, ThreadsConnectionStatus, ThreadsReplyDraftCandidate } from "@/lib/social/types"
+import { CheckCircle2, ExternalLink, FilePenLine, MessageCircleReply, PlugZap, Search, Send, ShieldCheck } from "lucide-react"
 import { useEffect, useMemo, useState, useTransition, type ReactNode } from "react"
 
 const initialPrediction: SocialPrediction = { sport: "Футбол", league: "", homeTeam: "", awayTeam: "", startsAt: "", prediction: "", reasons: [] }
@@ -30,9 +35,11 @@ function socialErrorMessage(code: string) {
   if (code === "threads_connect_failed") return "Threads разрешение есть, но сайт не смог сохранить токен. Повторите подключение; если ошибка останется, смотрите код ошибки в URL."
   if (code === "unauthorized") return "Админ-сессия истекла. Войдите в админку заново и повторите подключение."
   if (code === "forbidden") return "Текущий пользователь не админ. Подключение Threads доступно только админу."
-  if (code === "threads_search_failed") return "Не удалось выполнить keyword search в Threads. Проверьте permission threads_keyword_search и переподключите аккаунт."
-  if (code === "social_invalid_input") return "Проверьте текст и ID поста. Для ответа нужен числовой Threads post ID, не ссылка."
-  if (code === "threads_timeout") return "Threads не ответил вовремя. Проверьте аккаунт перед повтором."
+  if (code === "threads_search_failed") return "Threads keyword search не вернул данные или был отклонён Meta. Проверьте, что permission threads_keyword_search активен, а приложение имеет доступ к поиску."
+  if (code === "social_invalid_input") return "Проверьте текст. Для автоответа нужен запрос поиска или данные матча."
+  if (code === "threads_timeout") return "Threads не ответил вовремя. Повторите позже."
+  if (code === "social_external_comment_rejected") return "Пост отклонён фильтром безопасности."
+  if (code === "social_reply_timeout") return "Carry не успел подготовить ответ. Повторите ещё раз."
   return "Не удалось выполнить действие Threads."
 }
 
@@ -43,20 +50,21 @@ function formatTimestamp(value?: string | null) {
   return date.toLocaleString("ru-RU")
 }
 
+function splitReasons(value: string) {
+  return value.split("\n").map((reason) => reason.trim()).filter(Boolean)
+}
+
 export function SocialAgentForm() {
   const [prediction, setPrediction] = useState(initialPrediction)
   const [reasons, setReasons] = useState("")
   const [drafts, setDrafts] = useState<SocialDraft[]>([])
   const [message, setMessage] = useState("")
   const [connectionMessage, setConnectionMessage] = useState("")
-  const [targetPostId, setTargetPostId] = useState("")
   const [externalComment, setExternalComment] = useState("")
-  const [replyTargetPostId, setReplyTargetPostId] = useState("")
-  const [replyDraft, setReplyDraft] = useState<SocialDraft | null>(null)
-  const [replyMessage, setReplyMessage] = useState("")
+  const [manualReplyDraft, setManualReplyDraft] = useState<SocialDraft | null>(null)
+  const [manualReplyMessage, setManualReplyMessage] = useState("")
   const [searchQuery, setSearchQuery] = useState("")
-  const [searchType, setSearchType] = useState<"RECENT" | "TOP">("RECENT")
-  const [searchResults, setSearchResults] = useState<ThreadsSearchResult[]>([])
+  const [replyCandidates, setReplyCandidates] = useState<ThreadsReplyDraftCandidate[]>([])
   const [searchMessage, setSearchMessage] = useState("")
   const [agentState, setAgentState] = useState<ThreadsConnectionStatus | null>(null)
   const [isStatePending, startStateTransition] = useTransition()
@@ -64,7 +72,8 @@ export function SocialAgentForm() {
   const [isSearchPending, startSearchTransition] = useTransition()
   const [isPending, startTransition] = useTransition()
 
-  const searchQueries = useMemo(() => generateThreadsSearchQueries(prediction), [prediction])
+  const predictionWithReasons = useMemo<SocialPrediction>(() => ({ ...prediction, reasons: splitReasons(reasons) }), [prediction, reasons])
+  const discoveryQueries = useMemo(() => generateThreadsDiscoveryQueries(predictionWithReasons, searchQuery, 6), [predictionWithReasons, searchQuery])
 
   function refreshState() {
     startStateTransition(async () => {
@@ -88,55 +97,50 @@ export function SocialAgentForm() {
     }
   }, [])
 
-
   function update(field: keyof SocialPrediction, value: string | number | undefined) {
     setPrediction((current) => ({ ...current, [field]: value }))
   }
 
-  function generate() {
+  function generatePostDraft() {
     setMessage("")
-    setDrafts(generateSocialDrafts({ ...prediction, reasons: reasons.split("\n").map((reason) => reason.trim()).filter(Boolean) }))
+    setDrafts(generateSocialDrafts(predictionWithReasons))
   }
 
-  function runKeywordSearch(query = searchQuery) {
-    const normalizedQuery = (query || searchQueries[0] || "").trim()
-    setSearchQuery(normalizedQuery)
+  function findAndDraftReplies() {
     setSearchMessage("")
-    if (!normalizedQuery) {
-      setSearchMessage("Введите ключевые слова для поиска.")
+    setReplyCandidates([])
+    const hasSearchInput = searchQuery.trim() || prediction.homeTeam.trim() || prediction.awayTeam.trim() || prediction.league.trim() || prediction.sport.trim()
+    if (!hasSearchInput) {
+      setSearchMessage("Введите матч, команды, лигу или ключевые слова для поиска.")
       return
     }
 
     startSearchTransition(async () => {
       try {
-        const results = await searchThreadsKeywordPosts({ query: normalizedQuery, searchType, limit: 10 })
-        setSearchResults(results)
-        setSearchMessage(results.length ? `Найдено постов: ${results.length}` : "По этому запросу Threads ничего не вернул.")
+        const candidates = await findThreadsReplyDraftCandidates({ query: searchQuery, prediction: predictionWithReasons, limit: 3 })
+        setReplyCandidates(candidates)
+        if (candidates.length === 0) {
+          setSearchMessage("Threads API вернул 0 постов по этим запросам. Подключение может быть нормальным — Meta иногда не отдаёт keyword results в текущем режиме приложения. Попробуйте конкретные команды или откройте поиск вручную ниже.")
+        } else {
+          setSearchMessage(`Найдено и подготовлено ответов: ${candidates.length}`)
+        }
       } catch (error) {
         const code = error instanceof Error ? error.message : "threads_search_failed"
-        setSearchResults([])
         setSearchMessage(socialErrorMessage(code))
       }
     })
   }
 
-  function useSearchResult(result: ThreadsSearchResult) {
-    const context = [
-      result.username ? `@${result.username}` : "Threads post",
-      result.text ?? "",
-    ].filter(Boolean).join("\n\n")
-    setExternalComment(context)
-    setReplyTargetPostId(result.id)
-    setReplyDraft(null)
-    setReplyMessage(`Выбран пост ${result.id}. Теперь можно подготовить ответ.`)
+  function updateReplyCandidate(index: number, content: string) {
+    setReplyCandidates((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, draft: { ...item.draft, content } } : item))
   }
 
-  function publish(content: string, replyToId: string, setStatus: (message: string) => void) {
-    const action = replyToId.trim() ? "ответ" : "пост"
+  function publish(content: string, replyToId: string | null, setStatus: (message: string) => void) {
+    const action = replyToId ? "ответ" : "новый пост"
     if (!window.confirm(`Отправить ${action} в Threads сейчас?`)) return
     startTransition(async () => {
       try {
-        const result = await publishGeneratedThreadsDraft({ content, replyToId: replyToId.trim() || null })
+        const result = await publishGeneratedThreadsDraft({ content, replyToId })
         setStatus(result.permalink ? `Отправлено в Threads: ${result.permalink}` : `Отправлено в Threads. ID: ${result.postId}`)
         refreshState()
       } catch (error) {
@@ -146,33 +150,24 @@ export function SocialAgentForm() {
     })
   }
 
-  function generateReply() {
-    setReplyMessage("")
+  function generateManualReply() {
+    setManualReplyMessage("")
     startReplyTransition(async () => {
       try {
-        const draft = await generateSocialReplyDraft({ platform: "threads", externalComment })
-        setReplyDraft(draft)
+        const draft = await generateSocialReplyDraft({ platform: "threads", externalComment, prediction: predictionWithReasons })
+        setManualReplyDraft(draft)
       } catch (error) {
         const code = error instanceof Error ? error.message : "social_reply_generation_failed"
-        setReplyMessage(code === "social_external_comment_rejected" ? "Комментарий отклонён фильтром безопасности." : socialErrorMessage(code))
+        setManualReplyMessage(socialErrorMessage(code))
       }
     })
-  }
-
-  async function copyReply() {
-    if (!replyDraft) return
-    try {
-      await navigator.clipboard.writeText(replyDraft.content)
-      setReplyMessage("Ответ скопирован.")
-    } catch {
-      setReplyMessage("Не удалось скопировать ответ.")
-    }
   }
 
   function disconnect() {
     startStateTransition(async () => {
       try {
         setAgentState(await disconnectThreads())
+        setConnectionMessage("Threads отключён.")
       } catch (error) {
         const code = error instanceof Error ? error.message : "social_agent_failed"
         setConnectionMessage(socialErrorMessage(code))
@@ -195,9 +190,11 @@ export function SocialAgentForm() {
             <PlugZap className="h-5 w-5 text-primary" />
             <h2 className="font-semibold">Threads API</h2>
           </div>
-          {agentState?.configured ? (
+          {connected ? (
+            <span className="inline-flex items-center rounded-full bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-700 dark:text-emerald-300">Подключён</span>
+          ) : agentState?.configured ? (
             <Button asChild size="sm" disabled={isStatePending}>
-              <a href="/api/social/threads/oauth/start">{connected ? "Переподключить Threads" : "Подключить Threads"}</a>
+              <a href="/api/social/threads/oauth/start">Подключить Threads</a>
             </Button>
           ) : (
             <Button size="sm" disabled>Подключить Threads</Button>
@@ -212,7 +209,10 @@ export function SocialAgentForm() {
           {!agentState?.publishEnabled && <p className="mt-1 text-amber-700 dark:text-amber-300">Публикация выключена: SOCIAL_PUBLISH_ENABLED=false.</p>}
           {connectionMessage && <p className="mt-3 rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground">{connectionMessage}</p>}
         </div>
-        {connected && <Button type="button" variant="outline" size="sm" onClick={disconnect} disabled={isStatePending}>Отключить Threads</Button>}
+        <div className="flex flex-wrap gap-2">
+          {connected && <Button type="button" variant="outline" size="sm" asChild><a href="/api/social/threads/oauth/start">Переподключить</a></Button>}
+          {connected && <Button type="button" variant="outline" size="sm" onClick={disconnect} disabled={isStatePending}>Отключить Threads</Button>}
+        </div>
       </section>
 
       <section className="rounded-xl border border-border bg-card p-5">
@@ -232,40 +232,7 @@ export function SocialAgentForm() {
           <Field label="Прогноз"><Input value={prediction.prediction} onChange={(e) => update("prediction", e.target.value)} placeholder="Arsenal не проиграет (1X)" /></Field>
           <Field label="Аргументы — по одному на строку"><Textarea rows={5} value={reasons} onChange={(e) => setReasons(e.target.value)} /></Field>
         </div>
-        <Button className="mt-5" onClick={generate} disabled={!canGenerate}>Создать черновик Threads</Button>
-
-        <div className="mt-5 rounded-lg border border-border bg-secondary/35 p-3">
-          <div className="mb-3 flex items-center gap-2 text-sm font-medium"><Search className="h-4 w-4" />Keyword search по матчу</div>
-          <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_120px_auto]">
-            <Input value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder="Arsenal Chelsea Premier League" />
-            <select className="rounded-md border border-input bg-background px-3 py-2 text-sm" value={searchType} onChange={(event) => setSearchType(event.target.value as "RECENT" | "TOP")}>
-              <option value="RECENT">RECENT</option>
-              <option value="TOP">TOP</option>
-            </select>
-            <Button type="button" onClick={() => runKeywordSearch()} disabled={isSearchPending || !connected}>Найти</Button>
-          </div>
-          {searchQueries.length > 0 && <div className="mt-3 flex flex-wrap gap-2">
-            {searchQueries.map((query) => <Button key={query} type="button" variant="outline" size="sm" onClick={() => runKeywordSearch(query)} disabled={isSearchPending || !connected}>{query}</Button>)}
-            {searchQueries.map((query) => <a key={`open-${query}`} href={threadsSearchUrl(query)} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 rounded-full border border-border bg-background px-3 py-1.5 text-xs hover:bg-accent"><ExternalLink className="h-3.5 w-3.5" />Открыть: {query}</a>)}
-          </div>}
-          {!connected && <p className="mt-2 text-xs text-muted-foreground">Для API-поиска сначала подключите Threads аккаунт. В app permissions должен быть `threads_keyword_search`.</p>}
-          {searchMessage && <p className="mt-2 text-xs text-muted-foreground">{searchMessage}</p>}
-          {searchResults.length > 0 && <div className="mt-3 space-y-2">
-            {searchResults.map((result) => (
-              <div key={result.id} className="rounded-lg border border-border bg-background p-3 text-sm">
-                <div className="mb-1 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-                  <span>{result.username ? `@${result.username}` : "Threads"}{formatTimestamp(result.timestamp) ? ` · ${formatTimestamp(result.timestamp)}` : ""}</span>
-                  <span className="break-all">ID: {result.id}</span>
-                </div>
-                <p className="whitespace-pre-wrap">{result.text || "Без текста в ответе API."}</p>
-                <div className="mt-3 flex flex-wrap gap-2">
-                  <Button type="button" size="sm" onClick={() => useSearchResult(result)}>Взять для ответа</Button>
-                  {result.permalink && <Button asChild type="button" variant="outline" size="sm"><a href={result.permalink} target="_blank" rel="noreferrer"><ExternalLink className="h-4 w-4" />Открыть</a></Button>}
-                </div>
-              </div>
-            ))}
-          </div>}
-        </div>
+        <Button className="mt-5" onClick={generatePostDraft} disabled={!canGenerate}>Создать пост Threads</Button>
       </section>
 
       <section className="space-y-4 lg:col-span-2">
@@ -273,37 +240,64 @@ export function SocialAgentForm() {
           <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" />
           <div>
             <p className="font-medium">Безопасный режим</p>
-            <p className="mt-1 text-muted-foreground">Carry ничего не отправляет без нажатия кнопки. Каждый пост и ответ можно отредактировать перед отправкой.</p>
+            <p className="mt-1 text-muted-foreground">Carry ничего не отправляет без нажатия кнопки. Ответы можно отредактировать перед публикацией.</p>
           </div>
         </div>
 
-        {drafts.length === 0 ? <div className="rounded-xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">Заполните прогноз, чтобы увидеть версию для Threads.</div> : drafts.map((draft, index) => (
+        <div className="rounded-xl border border-border bg-card p-5">
+          <div className="mb-2 flex items-center gap-2"><Search className="h-5 w-5 text-primary" /><h2 className="font-semibold">Автоответы по Threads</h2></div>
+          <p className="mb-4 text-sm text-muted-foreground">Carry сам ищет посты по матчу, готовит ответы с аргументами прогноза, а вы только редактируете и подтверждаете отправку.</p>
+          <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto]">
+            <Input value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder="Матч, команды, лига или ключевые слова" />
+            <Button type="button" onClick={findAndDraftReplies} disabled={isSearchPending || !connected}>
+              {isSearchPending ? "Ищу и готовлю…" : "Найти посты и подготовить ответы"}
+            </Button>
+          </div>
+          {discoveryQueries.length > 0 && <div className="mt-3 flex flex-wrap gap-2">
+            {discoveryQueries.map((query) => <a key={query} href={threadsSearchUrl(query)} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 rounded-full border border-border bg-background px-3 py-1.5 text-xs hover:bg-accent"><ExternalLink className="h-3.5 w-3.5" />Открыть: {query}</a>)}
+          </div>}
+          {!connected && <p className="mt-2 text-xs text-muted-foreground">Для API-поиска сначала подключите Threads аккаунт. В app permissions должен быть `threads_keyword_search`.</p>}
+          {searchMessage && <p role="status" className="mt-3 text-sm text-muted-foreground">{searchMessage}</p>}
+          {replyCandidates.length > 0 && <div className="mt-4 grid gap-4">
+            {replyCandidates.map((candidate, index) => (
+              <div key={`${candidate.post.id}-${index}`} className="rounded-lg border border-border bg-secondary/25 p-4">
+                <div className="mb-3 rounded-md border border-border bg-background p-3 text-sm">
+                  <div className="mb-1 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                    <span>{candidate.post.username ? `@${candidate.post.username}` : "Threads"}{formatTimestamp(candidate.post.timestamp) ? ` · ${formatTimestamp(candidate.post.timestamp)}` : ""}</span>
+                    <span>найдено по: {candidate.searchQuery}</span>
+                  </div>
+                  <p className="whitespace-pre-wrap">{candidate.post.text || "Без текста в ответе API."}</p>
+                  {candidate.post.permalink && <a href={candidate.post.permalink} target="_blank" rel="noreferrer" className="mt-2 inline-flex items-center gap-1 text-xs text-primary hover:underline"><ExternalLink className="h-3.5 w-3.5" />Открыть пост</a>}
+                </div>
+                <Textarea maxLength={SOCIAL_CHARACTER_LIMITS[candidate.draft.platform]} rows={6} value={candidate.draft.content} onChange={(event) => updateReplyCandidate(index, event.target.value)} />
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs text-muted-foreground">Ответ отправится в найденный пост. ID используется только внутри API.</span>
+                  <Button type="button" onClick={() => publish(candidate.draft.content, candidate.post.id, setSearchMessage)} disabled={isPending || !canPublish}><Send className="h-4 w-4" />Отправить ответ</Button>
+                </div>
+              </div>
+            ))}
+          </div>}
+        </div>
+
+        {drafts.length === 0 ? <div className="rounded-xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">Заполните прогноз, чтобы увидеть версию для нового поста Threads.</div> : drafts.map((draft, index) => (
           <div key={draft.platform} className="rounded-xl border border-border bg-card p-4">
-            <div className="mb-3 flex items-center justify-between"><h3 className="font-semibold">Threads</h3><span className="text-xs text-muted-foreground">{draft.content.length} символов</span></div>
+            <div className="mb-3 flex items-center justify-between"><h3 className="font-semibold">Новый пост Threads</h3><span className="text-xs text-muted-foreground">{draft.content.length} символов</span></div>
             <Textarea maxLength={SOCIAL_CHARACTER_LIMITS[draft.platform]} rows={9} value={draft.content} onChange={(e) => setDrafts((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, content: e.target.value } : item))} />
-            <div className="mt-3 grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto]">
-              <Input value={targetPostId} onChange={(event) => setTargetPostId(event.target.value)} placeholder="ID поста для ответа, пусто = новый пост" />
-              <Button type="button" onClick={() => publish(draft.content, targetPostId, setMessage)} disabled={isPending || !canPublish}><Send className="h-4 w-4" />Отправить в Threads</Button>
+            <div className="mt-3 flex justify-end">
+              <Button type="button" onClick={() => publish(draft.content, null, setMessage)} disabled={isPending || !canPublish}><Send className="h-4 w-4" />Отправить новый пост</Button>
             </div>
           </div>
         ))}
         {message && <div className="flex items-start gap-2 rounded-lg border border-border p-3 text-sm"><CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-primary" /><p className="break-words">{message}</p></div>}
 
-        <div className="rounded-xl border border-border bg-card p-5">
-          <div className="mb-2 flex items-center gap-2"><MessageCircleReply className="h-5 w-5 text-primary" /><h2 className="font-semibold">Ответ на пост или комментарий Threads</h2></div>
-          <p className="mb-4 text-sm text-muted-foreground">Найдите пост через keyword search или вставьте текст вручную. Carry подготовит ответ, а вы отправите его кнопкой.</p>
-          <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_280px]">
-            <Textarea maxLength={1000} rows={5} value={externalComment} onChange={(event) => { setExternalComment(event.target.value); setReplyMessage("") }} placeholder="Текст поста или комментария..." />
-            <div className="space-y-2">
-              <Label>Threads post ID</Label>
-              <Input value={replyTargetPostId} onChange={(event) => setReplyTargetPostId(event.target.value)} placeholder="123456789012345" />
-              <p className="flex items-start gap-1 text-xs text-muted-foreground"><Link2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />ID подставляется из keyword search или вводится вручную.</p>
-            </div>
-          </div>
-          <Button type="button" className="mt-3" onClick={generateReply} disabled={isReplyPending || externalComment.trim().length === 0}>{isReplyPending ? "Carry готовит ответ…" : "Подготовить ответ"}</Button>
-          {replyDraft && <div className="mt-4 space-y-3"><Textarea maxLength={SOCIAL_CHARACTER_LIMITS[replyDraft.platform]} rows={6} value={replyDraft.content} onChange={(event) => setReplyDraft({ ...replyDraft, content: event.target.value })} /><div className="grid gap-2 sm:grid-cols-2"><Button type="button" variant="secondary" onClick={copyReply}><Copy className="h-4 w-4" />Скопировать ответ</Button><Button type="button" onClick={() => publish(replyDraft.content, replyTargetPostId, setReplyMessage)} disabled={isPending || !canPublish || !replyTargetPostId.trim()}><Send className="h-4 w-4" />Отправить ответ</Button></div></div>}
-          {replyMessage && <p role="status" className="mt-3 break-words text-sm text-muted-foreground">{replyMessage}</p>}
-        </div>
+        <details className="rounded-xl border border-border bg-card p-5">
+          <summary className="cursor-pointer list-none"><span className="inline-flex items-center gap-2 font-semibold"><MessageCircleReply className="h-5 w-5 text-primary" />Ручной черновик по тексту поста</span></summary>
+          <p className="mb-4 mt-2 text-sm text-muted-foreground">Если API-поиск Meta ничего не вернул, можно вставить текст поста вручную и получить черновик для копирования.</p>
+          <Textarea maxLength={1000} rows={5} value={externalComment} onChange={(event) => { setExternalComment(event.target.value); setManualReplyMessage("") }} placeholder="Текст поста или комментария..." />
+          <Button type="button" className="mt-3" onClick={generateManualReply} disabled={isReplyPending || externalComment.trim().length === 0}>{isReplyPending ? "Carry готовит ответ…" : "Подготовить черновик"}</Button>
+          {manualReplyDraft && <Textarea className="mt-4" maxLength={SOCIAL_CHARACTER_LIMITS[manualReplyDraft.platform]} rows={6} value={manualReplyDraft.content} onChange={(event) => setManualReplyDraft({ ...manualReplyDraft, content: event.target.value })} />}
+          {manualReplyMessage && <p role="status" className="mt-3 break-words text-sm text-muted-foreground">{manualReplyMessage}</p>}
+        </details>
       </section>
     </div>
   )
