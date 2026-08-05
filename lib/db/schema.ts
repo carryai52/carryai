@@ -259,6 +259,22 @@ export const socialAccount = pgTable(
     index("social_account_status_idx").on(t.status, t.updatedAt),
   ],
 )
+
+/** Shared, short-lived evidence dossier for one resolved sports fixture. */
+export const matchResearchCache = pgTable(
+  "match_research_cache",
+  {
+    cacheKey: text("cacheKey").primaryKey(),
+    summary: text("summary").notNull(),
+    sources: jsonb("sources").notNull(),
+    model: text("model").notNull(),
+    expiresAt: timestamp("expiresAt").notNull(),
+    createdAt: timestamp("createdAt").notNull().defaultNow(),
+    updatedAt: timestamp("updatedAt").notNull().defaultNow(),
+  },
+  (t) => [index("match_research_cache_expires_idx").on(t.expiresAt)],
+)
+
 export const tokenLedger = pgTable(
   "token_ledger",
   {

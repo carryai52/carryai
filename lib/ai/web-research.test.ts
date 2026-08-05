@@ -37,7 +37,7 @@ describe("sports web research", () => {
     expect(prompt).toContain("Who will win Argentina or Spain?")
   })
 
-  it("returns bounded research and deduplicated URL sources from the grounded model", async () => {
+  it("combines independent research passes and deduplicates their URL sources", async () => {
     const runGroundedSearch = vi.fn().mockResolvedValue({
       text: "x".repeat(15_000),
       sources: [
@@ -46,32 +46,39 @@ describe("sports web research", () => {
         { title: "Social", url: "https://t.me/example" },
       ],
     })
+    const readCachedResearch = vi.fn().mockResolvedValue(null)
+    const writeCachedResearch = vi.fn().mockResolvedValue(undefined)
 
     const result = await researchSportsWebContext(
       {
+        cacheKey: "fixture:football:123",
         locale: "ru",
         localDate: "2026-07-16",
+        matchStartAt: "2026-07-18T18:00:00.000Z",
         mode: "high",
         query: "Argentina Spain",
         queryKind: "analysis",
         timeZone: "Asia/Qyzylorda",
       },
-      { runGroundedSearch },
+      { readCachedResearch, runGroundedSearch, writeCachedResearch },
     )
 
-    expect(runGroundedSearch).toHaveBeenCalledOnce()
+    expect(runGroundedSearch).toHaveBeenCalledTimes(3)
     expect(result?.summary.length).toBeLessThanOrEqual(12_000)
     expect(result?.sources).toEqual([
       { title: "Official", url: "https://example.com/official" },
       { title: "Social", url: "https://t.me/example" },
     ])
+    expect(writeCachedResearch).toHaveBeenCalledWith(
+      "fixture:football:123",
+      expect.objectContaining({ sources: result?.sources }),
+      expect.any(Date),
+    )
   })
 
   it.each([
-    ["instant", "analysis"],
-    ["medium", "analysis"],
-    ["high", "factual-sports"],
-    ["full", "factual-sports"],
+    ["instant", "factual-sports"],
+    ["medium", "factual-sports"],
     ["high", "general"],
     ["full", "general"],
   ] as const)("skips grounded research for %s/%s requests", async (mode, queryKind) => {
@@ -85,7 +92,7 @@ describe("sports web research", () => {
     expect(runGroundedSearch).not.toHaveBeenCalled()
   })
 
-  it.each(["high", "full"] as const)("runs grounded research for analytical %s requests", async (mode) => {
+  it.each(["instant", "medium", "high", "full"] as const)("runs grounded research for analytical %s requests", async (mode) => {
     const runGroundedSearch = vi.fn().mockResolvedValue({ text: "verified evidence", sources: [] })
 
     const result = await researchSportsWebContext(
@@ -93,8 +100,25 @@ describe("sports web research", () => {
       { runGroundedSearch },
     )
 
-    expect(result?.summary).toBe("verified evidence")
-    expect(runGroundedSearch).toHaveBeenCalledOnce()
+    expect(result?.summary).toContain("verified evidence")
+    expect(runGroundedSearch).toHaveBeenCalledTimes(3)
+  })
+
+  it("returns a fresh match cache before making new web requests", async () => {
+    const runGroundedSearch = vi.fn()
+    const readCachedResearch = vi.fn().mockResolvedValue({
+      summary: "Cached official and current evidence",
+      sources: [{ title: "Official", url: "https://example.com/official" }],
+    })
+
+    const result = await researchSportsWebContext(
+      { ...analyticalInput, cacheKey: "fixture:football:123", matchStartAt: "2026-07-18T18:00:00.000Z" },
+      { readCachedResearch, runGroundedSearch },
+    )
+
+    expect(result?.summary).toBe("Cached official and current evidence")
+    expect(readCachedResearch).toHaveBeenCalledWith("fixture:football:123", expect.any(Date))
+    expect(runGroundedSearch).not.toHaveBeenCalled()
   })
 
   it("fails open when web research is unavailable", async () => {
