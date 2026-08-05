@@ -24,6 +24,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@ai-sdk/deepseek": "^3.0.22",
     "@ai-sdk/google": "^4.0.12",
     "@ai-sdk/groq": "^4.0.7",
     "@ai-sdk/react": "^4.0.23",

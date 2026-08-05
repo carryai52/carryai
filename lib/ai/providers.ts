@@ -1,21 +1,19 @@
-import { createGroq } from "@ai-sdk/groq"
+import { createDeepSeek } from "@ai-sdk/deepseek"
 import { createGoogleGenerativeAI } from "@ai-sdk/google"
+import { createGroq } from "@ai-sdk/groq"
 import { createOpenRouter } from "@openrouter/ai-sdk-provider"
 import type { LanguageModel } from "ai"
 import { trackApiUsage } from "@/lib/ai/usage"
 import { resolveOpenRouterModel } from "./provider-model"
 
-/**
- * Collects all rotation keys for a given env prefix:
- * PREFIX, PREFIX_2, ... PREFIX_10
- */
+/** Collects rotation keys: PREFIX, PREFIX_2, ... PREFIX_10. */
 function collectKeys(prefix: string): string[] {
   const keys: string[] = []
   const base = process.env[prefix]
   if (base) keys.push(base)
   for (let i = 2; i <= 10; i++) {
-    const k = process.env[`${prefix}_${i}`]
-    if (k) keys.push(k)
+    const key = process.env[`${prefix}_${i}`]
+    if (key) keys.push(key)
   }
   return keys
 }
@@ -26,10 +24,8 @@ export interface ModelCandidate {
 }
 
 /**
- * Task types have different model requirements on Groq:
- * - "structured": needs json_schema support -> openai/gpt-oss-120b
- * - "tools": needs reliable multi-step tool calling -> llama-3.3-70b-versatile
- *   (gpt-oss models on Groq break tool calling with phantom 'commentary' tool calls)
+ * - structured: internal entity/intent extraction
+ * - tools: final user-facing analysis with sports tools
  */
 export type ModelTask = "structured" | "tools"
 
@@ -38,45 +34,43 @@ const GROQ_MODEL_BY_TASK: Record<ModelTask, string> = {
   tools: process.env.GROQ_TOOLS_MODEL ?? "llama-3.3-70b-versatile",
 }
 
+const DEEPSEEK_MODEL = process.env.DEEPSEEK_MODEL ?? "deepseek-v4-flash"
+
 /**
- * Builds the full fallback chain. Every API key of every provider becomes a
- * separate candidate, so hitting a rate limit on one key moves to the next.
- *
- * Order depends on the task:
- * - "tools" (final user-facing answer): Gemini FIRST — llama on Groq degrades
- *   badly in Russian (mixes in Chinese/Portuguese tokens). Gemini writes clean
- *   multilingual prose. Groq is the fallback, OpenRouter last.
- * - "structured" (internal classifier, output is JSON): Groq first (fastest,
- *   biggest limits — language quality does not matter for JSON).
+ * Direct DeepSeek is the preferred provider when configured. The existing
+ * providers remain fail-open fallbacks: they are used only when DeepSeek
+ * itself fails or has not yet been configured.
  */
 export function getModelCandidates(task: ModelTask): ModelCandidate[] {
-  const groqCandidates: ModelCandidate[] = collectKeys("GROQ_API_KEY").map((key, i) => {
+  const deepseekCandidates: ModelCandidate[] = collectKeys("DEEPSEEK_API_KEY").map((key, index) => {
+    const deepseek = createDeepSeek({ apiKey: key })
+    return { label: `deepseek-key${index + 1}`, model: deepseek(DEEPSEEK_MODEL) }
+  })
+
+  const groqCandidates: ModelCandidate[] = collectKeys("GROQ_API_KEY").map((key, index) => {
     const groq = createGroq({ apiKey: key })
-    return { label: `groq-key${i + 1}`, model: groq(GROQ_MODEL_BY_TASK[task]) }
+    return { label: `groq-key${index + 1}`, model: groq(GROQ_MODEL_BY_TASK[task]) }
   })
 
-  const geminiCandidates: ModelCandidate[] = collectKeys("GEMINI_API_KEY").map((key, i) => {
+  const geminiCandidates: ModelCandidate[] = collectKeys("GEMINI_API_KEY").map((key, index) => {
     const google = createGoogleGenerativeAI({ apiKey: key })
-    return { label: `gemini-key${i + 1}`, model: google(process.env.GEMINI_ANALYSIS_MODEL ?? "gemini-2.5-flash") }
+    return { label: `gemini-key${index + 1}`, model: google(process.env.GEMINI_ANALYSIS_MODEL ?? "gemini-2.5-flash") }
   })
 
-  const openrouterCandidates: ModelCandidate[] = collectKeys("OPENROUTER_API_KEY").map((key, i) => {
+  const openrouterCandidates: ModelCandidate[] = collectKeys("OPENROUTER_API_KEY").map((key, index) => {
     const openrouter = createOpenRouter({ apiKey: key })
     return {
-      label: `openrouter-key${i + 1}`,
+      label: `openrouter-key${index + 1}`,
       model: openrouter.chat(resolveOpenRouterModel()),
     }
   })
 
   return task === "tools"
-    ? [...geminiCandidates, ...groqCandidates, ...openrouterCandidates]
-    : [...groqCandidates, ...geminiCandidates, ...openrouterCandidates]
+    ? [...deepseekCandidates, ...geminiCandidates, ...groqCandidates, ...openrouterCandidates]
+    : [...deepseekCandidates, ...groqCandidates, ...geminiCandidates, ...openrouterCandidates]
 }
 
-/**
- * Runs `fn` with each model candidate until one succeeds.
- * Rate-limited / failed keys are skipped automatically.
- */
+/** Runs fn with each model candidate until one succeeds. */
 export async function withModelFallback<T>(
   task: ModelTask,
   fn: (model: LanguageModel, label: string) => Promise<T>,

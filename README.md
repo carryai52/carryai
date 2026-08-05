@@ -5,7 +5,7 @@ aicarry is a sports and esports match analysis service. It combines current fixt
 ## Stack
 
 - Next.js 16 and React 19
-- AI SDK with Gemini, Groq and OpenRouter fallback
+- AI SDK with direct DeepSeek, plus Gemini, Groq and OpenRouter fallbacks
 - PostgreSQL (Neon) with Drizzle ORM
 - Better Auth with phone verification through Telegram
 - Vercel deployment and analytics
@@ -53,14 +53,24 @@ pnpm db:studio
 
 ## AI model configuration
 
+Carry uses direct DeepSeek first when `DEEPSEEK_API_KEY` is configured. Set
+`DEEPSEEK_MODEL=deepseek-v4-flash` unless a later model is deliberately chosen.
+Gemini, Groq and OpenRouter remain outage fallbacks only.
+
+Live web research uses `BRAVE_SEARCH_API_KEY`. For each uncached sports match,
+Carry runs three bounded Brave searches (fixture/availability, form/matchup and
+recent news) and stores the resulting source excerpts in the match cache.
+Brave is called server-side only; never expose this key to the browser.
+
 Model IDs can be changed in Vercel without editing application code:
 
-- `GEMINI_ANALYSIS_MODEL` — primary model for user-facing analysis with sports tools.
+- `DEEPSEEK_MODEL` — primary model for user-facing analysis, classification and sports tools.
+- `GEMINI_ANALYSIS_MODEL` — Gemini fallback model.
 - `GROQ_STRUCTURED_MODEL` — fast classifier that must support structured JSON output.
 - `GROQ_TOOLS_MODEL` — Groq fallback that must support reliable multi-step tool calling.
-- `OPENROUTER_MODEL` — final fallback when Gemini and Groq candidates fail.
+- `OPENROUTER_MODEL` — final fallback when the direct providers fail.
 
-The fallback order is Gemini → Groq → OpenRouter for analysis and Groq → Gemini → OpenRouter for classification. Only replace these values with provider-compatible model IDs; an incompatible structured-output or tool-calling model will be skipped by the fallback chain.
+The fallback order is DeepSeek → Gemini → Groq → OpenRouter for analysis and DeepSeek → Groq → Gemini → OpenRouter for classification. Only replace these values with provider-compatible model IDs; an incompatible structured-output or tool-calling model will be skipped by the fallback chain.
 
 API keys can be rotated by adding suffixes `_2` through `_10`, for example `GEMINI_API_KEY_2`.
 
