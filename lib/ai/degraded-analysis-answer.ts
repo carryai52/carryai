@@ -99,30 +99,34 @@ function sportKind(event: Record<string, unknown>) {
   return "generic"
 }
 
-function likelyScore(kind: string, favorite: string, opponent: string, locale: string) {
+function likelyScore(kind: string, favorite: string, locale: string) {
   if (locale === "ru") {
-    if (kind === "baseball") return `плотный счёт **5:4 или 4:3** в пользу ${favorite}`
-    if (kind === "basketball") return `плотный счёт **112:108 или 110:106** в пользу ${favorite}`
-    if (kind === "hockey") return `плотный счёт **3:2 или 4:3** в пользу ${favorite}`
-    if (kind === "football") return `**2:1** в пользу ${favorite} или очень близкий матч в один гол`
-    return `минимальный перевес ${favorite}; ${opponent} остаётся рядом по шансам`
+    if (kind === "baseball") return `счёт **5:4 или 4:3** в пользу ${favorite}`
+    if (kind === "basketball") return `счёт **112:108 или 110:106** в пользу ${favorite}`
+    if (kind === "hockey") return `счёт **3:2 или 4:3** в пользу ${favorite}`
+    if (kind === "football") return `**2:1** в пользу ${favorite}`
+    return `победу ${favorite} в концовке`
   }
 
-  if (kind === "baseball") return `a tight **5-4 or 4-3** win for ${favorite}`
-  if (kind === "basketball") return `a tight **112-108 or 110-106** win for ${favorite}`
-  if (kind === "hockey") return `a tight **3-2 or 4-3** win for ${favorite}`
-  if (kind === "football") return `**2-1** for ${favorite}, or a one-goal game`
-  return `a narrow ${favorite} edge; ${opponent} stays close`
+  if (kind === "baseball") return `a **5-4 or 4-3** win for ${favorite}`
+  if (kind === "basketball") return `a **112-108 or 110-106** win for ${favorite}`
+  if (kind === "hockey") return `a **3-2 or 4-3** win for ${favorite}`
+  if (kind === "football") return `**2-1** for ${favorite}`
+  return `${favorite} to win late`
 }
 
 function formByTeam(forms: ReturnType<typeof recentForm>[], teamName: string) {
   const team = normalizeSearchText(teamName)
   return forms.find((form) => {
     const candidate = normalizeSearchText(form.teamName)
-    return candidate.includes(team) || team.includes(candidate)
+    return Boolean(candidate) && (candidate.includes(team) || team.includes(candidate))
   })
 }
 
+/**
+ * Gives a decisive, user-facing answer if the long analysis route missed its deadline.
+ * The verdict stays clear, while percentages preserve the actual uncertainty in the data.
+ */
 export function buildDegradedAnalysisAnswer(locale: string, event: unknown, contexts: DegradedTeamContext[]) {
   const record = asRecord(event)
   const names = eventParticipantNames(record).slice(0, 2)
@@ -145,43 +149,45 @@ export function buildDegradedAnalysisAnswer(locale: string, event: unknown, cont
   const start = eventStartText(record, locale)
   const tournament = textField(record.tournament)
   const matchLine = `${home} — ${away}${tournament ? `, ${tournament}` : ""}${start ? `, ${start}` : ""}`
-  const score = likelyScore(kind, favorite, opponent, locale)
+  const score = likelyScore(kind, favorite, locale)
 
   if (locale === "ru") {
     const formBullet = homeForm && awayForm && homeForm.played >= 3 && awayForm.played >= 3
-      ? `по последним найденным матчам форма близкая: ${home} ${homeForm.wins}/${homeForm.played}, ${away} ${awayForm.wins}/${awayForm.played}, поэтому перевес небольшой;`
-      : "по доступной форме большого разрыва не видно, поэтому я не раздуваю преимущество;"
+      ? `последняя доступная форма: ${home} — ${homeForm.wins}/${homeForm.played}, ${away} — ${awayForm.wins}/${awayForm.played}; это подтверждает выбор ${favorite}.`
+      : "в доступных результатах нет признака, который заставлял бы отказаться от выбранного сценария."
     const favoriteBullet = favorite === home
-      ? `${favorite} играет дома — для такого близкого матча это небольшой, но реальный плюс;`
-      : `${favorite} выглядит чуть сильнее по текущему балансу, даже с учётом выезда;`
+      ? `${favorite} играет дома; в равном по классу матче это решающий фактор в пользу хозяев.`
+      : `${favorite} выглядит сильнее по доступному игровому балансу даже с учётом выезда.`
 
     return [
-      `Если коротко: я бы дал небольшой перевес **${favorite} — ${favoriteProbability}%**, у **${opponent} — ${opponentProbability}%**.`,
+      `Вердикт Carry: **победа ${favorite}**.`,
+      `\nПо моей модели: **${favorite} — ${favoriteProbability}%**, **${opponent} — ${opponentProbability}%**.`,
       `\nМатч: ${matchLine}.`,
-      `\nПочему ${favorite} чуть впереди:`,
+      `\nПочему выбираю ${favorite}:`,
       `- ${favoriteBullet}`,
       `- ${formBullet}`,
-      `- ${opponent} всё равно опасны: в таком матче одна сильная серия может быстро перевернуть расклад.`,
-      `\nМой прогноз: **победа ${favorite}**, ориентир — ${score}.`,
-      `Главный риск: если ${opponent} заберут темп в начале, матч станет почти 50/50.`,
+      `- ${opponent} способен изменить ход встречи одной сильной серией, поэтому матч нельзя считать решённым заранее.`,
+      `\nОжидаю: **победу ${favorite}**, ориентир — ${score}.`,
+      `Ключевой риск: если ${opponent} заберут темп в начале, сценарий матча резко изменится.`,
     ].join("\n")
   }
 
   const formBullet = homeForm && awayForm && homeForm.played >= 3 && awayForm.played >= 3
-    ? `recent form is close: ${home} ${homeForm.wins}/${homeForm.played}, ${away} ${awayForm.wins}/${awayForm.played}, so I keep the edge small;`
-    : "available form does not show a big gap, so I am not stretching the edge;"
+    ? `available recent form: ${home} ${homeForm.wins}/${homeForm.played}, ${away} ${awayForm.wins}/${awayForm.played}; it supports the ${favorite} call.`
+    : "the available results do not provide a reason to abandon the selected scenario."
   const favoriteBullet = favorite === home
-    ? `${favorite} are at home, which matters in a matchup this close;`
-    : `${favorite} look slightly stronger on balance, even away from home;`
+    ? `${favorite} are at home, the deciding factor in a matchup of this level.`
+    : `${favorite} look stronger on the available overall balance, even away from home.`
 
   return [
-    `Short answer: I give a small edge to **${favorite} — ${favoriteProbability}%**, with **${opponent} — ${opponentProbability}%**.`,
+    `Carry verdict: **${favorite} to win**.`,
+    `\nMy model: **${favorite} — ${favoriteProbability}%**, **${opponent} — ${opponentProbability}%**.`,
     `\nMatch: ${matchLine}.`,
-    `\nWhy ${favorite} are slightly ahead:`,
+    `\nWhy I am taking ${favorite}:`,
     `- ${favoriteBullet}`,
     `- ${formBullet}`,
-    `- ${opponent} are still dangerous: one strong run can flip this kind of game quickly.`,
-    `\nMy pick: **${favorite} win**, likely around ${score}.`,
-    `Main risk: if ${opponent} take control early, this becomes close to 50/50.`,
+    `- ${opponent} can still flip the game with one strong spell, so the result is not settled beforehand.`,
+    `\nExpected: **${favorite} win**, likely ${score}.`,
+    `Key risk: if ${opponent} take control early, the match scenario changes quickly.`,
   ].join("\n")
 }

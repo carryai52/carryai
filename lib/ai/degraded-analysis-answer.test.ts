@@ -35,14 +35,17 @@ const teamContexts = [
 ]
 
 describe("degraded analysis answer", () => {
-  it("answers as Carry with a concrete pick and no internal provider wording", () => {
+  it("answers as Carry with a decisive pick and no internal provider wording", () => {
     const answer = buildDegradedAnalysisAnswer("ru", mlbEvent, teamContexts)
 
-    expect(answer).toContain("Если коротко")
-    expect(answer).toContain("Мой прогноз")
+    expect(answer).toContain("Вердикт Carry")
+    expect(answer).toContain("победа New York Mets")
     expect(answer).toContain("New York Mets")
     expect(answer).toContain("Los Angeles Dodgers")
     expect(answer).toMatch(/\d+%/u)
+    for (const hedge of ["небольшой перевес", "чуть впереди", "слегка"]) {
+      expect(answer?.toLocaleLowerCase("ru")).not.toContain(hedge)
+    }
     expect(answer).not.toMatch(/API|Odds|fallback|токен|полный расч[её]т|провайдер/iu)
   })
 })
