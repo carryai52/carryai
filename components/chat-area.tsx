@@ -29,6 +29,16 @@ interface FeaturedMatch {
   prompt: string
 }
 
+type FeaturedMatchHint = {
+  id: string
+  sportKey: string
+  sport: string
+  tournament: string
+  home: string
+  away: string
+  startTime: string
+}
+
 const ANALYSIS_MODES: { id: AnalysisMode; labelKey: TranslationKey; descKey: TranslationKey }[] = [
   { id: "instant", labelKey: "analysisInstant", descKey: "analysisInstantDesc" },
   { id: "medium", labelKey: "analysisMedium", descKey: "analysisMediumDesc" },
@@ -46,12 +56,12 @@ export function ChatArea({ initialTokens, guest = false }: { initialTokens: numb
   const [tokensError, setTokensError] = useState(false)
   const [clarificationPlaceholder, setClarificationPlaceholder] = useState<string | null>(null)
   const [featuredMatch, setFeaturedMatch] = useState<FeaturedMatch | null>(null)
-  const [featuredMatchHint, setFeaturedMatchHint] = useState<Pick<FeaturedMatch, "id" | "sportKey"> | null>(null)
+  const [featuredMatchHint, setFeaturedMatchHint] = useState<FeaturedMatchHint | null>(null)
   const [timeZone, setTimeZone] = useState<string | null>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const modeMenuRef = useRef<HTMLDivElement>(null)
   const chatIdRef = useRef<number | null>(null)
-  const lastSubmittedFeaturedMatchRef = useRef<Pick<FeaturedMatch, "id" | "sportKey"> | null>(null)
+  const lastSubmittedFeaturedMatchRef = useRef<FeaturedMatchHint | null>(null)
 
   const { messages, sendMessage, regenerate, stop, status, setMessages } = useChat<CarryUIMessage>({
     transport: chatTransport,
@@ -172,7 +182,7 @@ export function ChatArea({ initialTokens, guest = false }: { initialTokens: numb
     requestAnimationFrame(() => inputRef.current?.focus())
   }
 
-  const insertPrompt = (text: string, matchHint: Pick<FeaturedMatch, "id" | "sportKey"> | null = null) => {
+  const insertPrompt = (text: string, matchHint: FeaturedMatchHint | null = null) => {
     setInputValue(text)
     setFeaturedMatchHint(matchHint)
     requestAnimationFrame(() => {
@@ -226,7 +236,7 @@ export function ChatArea({ initialTokens, guest = false }: { initialTokens: numb
             <h1 className="mt-1 text-3xl font-semibold tracking-tight text-foreground sm:text-4xl">{t("title")}</h1>
             <p className="mt-3 max-w-lg text-sm leading-6 text-muted-foreground">{t("chatSubtitle")}</p>
             <div className="mt-7 flex max-w-2xl flex-wrap justify-center gap-2.5">
-              <button title={featuredMatch?.label} className="btn-3d btn-glow max-w-full rounded-full border border-border/70 bg-gradient-to-br from-secondary/95 to-secondary/70 px-4 py-2 text-sm font-medium text-secondary-foreground shadow-lg backdrop-blur-sm hover:from-secondary/80 hover:to-accent" onClick={() => insertPrompt(featuredMatch?.prompt ?? t("quickWhoWins"), featuredMatch ? { id: featuredMatch.id, sportKey: featuredMatch.sportKey } : null)}><Trophy className="mr-2 inline h-4 w-4" />{featuredMatch?.label ?? t("quickWhoWins")}</button>
+              <button title={featuredMatch?.label} className="btn-3d btn-glow max-w-full rounded-full border border-border/70 bg-gradient-to-br from-secondary/95 to-secondary/70 px-4 py-2 text-sm font-medium text-secondary-foreground shadow-lg backdrop-blur-sm hover:from-secondary/80 hover:to-accent" onClick={() => insertPrompt(featuredMatch?.prompt ?? t("quickWhoWins"), featuredMatch ? { id: featuredMatch.id, sportKey: featuredMatch.sportKey ?? "", sport: featuredMatch.sport, tournament: featuredMatch.tournament, home: featuredMatch.home, away: featuredMatch.away, startTime: featuredMatch.startTime } : null)}><Trophy className="mr-2 inline h-4 w-4" />{featuredMatch?.label ?? t("quickWhoWins")}</button>
               <button className="btn-3d btn-glow rounded-full border border-border/70 bg-gradient-to-br from-secondary/95 to-secondary/70 px-4 py-2 text-sm font-medium text-secondary-foreground shadow-lg backdrop-blur-sm hover:from-secondary/80 hover:to-accent" onClick={() => insertPrompt(t("quickBestBet"))}><TrendingUp className="mr-2 inline h-4 w-4" />{t("quickBestBetShort")}</button>
               <button className="btn-3d btn-glow rounded-full border border-border/70 bg-gradient-to-br from-secondary/95 to-secondary/70 px-4 py-2 text-sm font-medium text-secondary-foreground shadow-lg backdrop-blur-sm hover:from-secondary/80 hover:to-accent" onClick={() => insertPrompt(t("quickAnalysis"))}><BarChart3 className="mr-2 inline h-4 w-4" />{t("quickAnalysisShort")}</button>
             </div>

@@ -174,7 +174,7 @@ export function parseBraveSearchResults(payload: unknown): GroundedSearchResult 
   }
 }
 
-/** Extracts short, safe factual snippets for the deterministic fallback answer. */
+/** Extracts short, safe factual snippets for diagnostics and focused prompts. */
 export function extractResearchHighlights(summary: string, maximum = 3): string[] {
   return summary
     .split(/\r?\n/gu)

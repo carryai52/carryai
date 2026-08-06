@@ -96,38 +96,6 @@ export async function refundAnalysisReservation(id: string, userId: string): Pro
   })
 }
 
-export async function persistFreeAnalysisAnswer(
-  input: MessageSettlement & { answer: string; includeUserMessage?: boolean },
-): Promise<void> {
-  await db.transaction(async (tx) => {
-    if (input.includeUserMessage !== false) {
-      const inserted = await tx
-        .insert(chatMessage)
-        .values({
-          chatId: input.chatId,
-          userId: input.userId,
-          clientMessageId: input.clientMessageId,
-          role: "user",
-          content: input.userText,
-          mode: input.mode,
-        })
-        .onConflictDoNothing()
-        .returning({ id: chatMessage.id })
-
-      if (inserted.length === 0) return
-    }
-
-    await tx.insert(chatMessage).values({
-      chatId: input.chatId,
-      userId: input.userId,
-      role: "assistant",
-      content: input.answer,
-      mode: input.mode,
-      tokensCharged: 0,
-    })
-    await tx.update(chat).set({ updatedAt: new Date() }).where(eq(chat.id, input.chatId))
-  })
-}
 export async function finalizeAnalysisReservation(
   reservationId: string,
   input: MessageSettlement & { answer: string; cost: number; includeUserMessage?: boolean },

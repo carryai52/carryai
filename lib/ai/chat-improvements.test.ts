@@ -72,11 +72,11 @@ describe("chat reliability improvements", () => {
     expect(source).toContain("data.home.logo")
   })
 
-  it("prefetches universal team context for classified match fallback", () => {
+  it("prefetches universal team context for a classified match", () => {
     const routeSource = readFileSync(new URL("../../app/api/chat/route.ts", import.meta.url), "utf8")
     expect(routeSource).toContain("searchAnyTeamData")
     expect(routeSource).toContain("SERVER-PREFETCHED TEAM CONTEXT")
-    expect(routeSource).toContain("buildDegradedAnalysisAnswer")
+    expect(routeSource).toContain("buildMatchSummaryData")
   })
 
   it("requires current web research in every analysis mode", () => {
@@ -92,19 +92,31 @@ describe("chat reliability improvements", () => {
     expect(routeSource).toContain("the\\s+odds\\s+api")
   })
 
-  it("renders match metadata and follow-ups when the analysis falls back", () => {
+  it("renders match metadata and follow-ups after a verified forecast", () => {
     const routeSource = readFileSync(new URL("../../app/api/chat/route.ts", import.meta.url), "utf8")
-    expect(routeSource).toContain("buildDegradedMatchSummaryData")
+    expect(routeSource).toContain("buildMatchSummaryData")
     expect(routeSource).toContain('type: "data-matchSummary"')
     expect(routeSource).toContain('type: "data-followUps"')
   })
-  it("reuses the confirmed fixture and charges follow-up fallback answers", () => {
+  it("never persists or charges an unverified fallback answer", () => {
     const routeSource = readFileSync(new URL("../../app/api/chat/route.ts", import.meta.url), "utf8")
-    expect(routeSource).toContain("latestMatchSummary")
-    expect(routeSource).toContain("summaryAsUpcomingEvent")
-    expect(routeSource).toContain("const canChargeFallback = isFollowUpRequest")
-    expect(routeSource).toContain("charged: chargedFallback ? cost : 0")
-    expect(routeSource).toContain("!isFollowUpRequest")
+    expect(routeSource).not.toContain("buildDegradedAnalysisAnswer")
+    expect(routeSource).not.toContain("buildDegradedFollowUpAnswer")
+    expect(routeSource).not.toContain("persistFreeAnalysisAnswer")
+    expect(routeSource).toContain("refundAnalysisReservation")
+  })
+
+  it("uses the already loaded featured match without a degraded answer path", () => {
+    const routeSource = readFileSync(new URL("../../app/api/chat/route.ts", import.meta.url), "utf8")
+    const chatAreaSource = readFileSync(new URL("../../components/chat-area.tsx", import.meta.url), "utf8")
+    expect(routeSource).toContain("hintedFeaturedEvent.home")
+    expect(routeSource).toContain("startTime: new Date(start).toISOString()")
+    expect(routeSource).toContain("forecastEvidenceSource: FIXTURE_IDENTITY_EVIDENCE_SOURCE")
+    expect(chatAreaSource).toContain("home: featuredMatch.home")
+    expect(chatAreaSource).toContain("startTime: featuredMatch.startTime")
+    expect(routeSource).not.toContain("buildDegradedAnalysisAnswer")
+    expect(routeSource).not.toContain("buildDegradedFollowUpAnswer")
+    expect(routeSource).not.toContain("persistFreeAnalysisAnswer")
   })
   it("replaces the retired OpenRouter slug without overriding a custom model", () => {
     expect(resolveOpenRouterModel(undefined)).toBe("openrouter/free")
