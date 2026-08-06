@@ -108,8 +108,16 @@ function containsUncertainty(answer: string): boolean {
   )
 }
 
+const firstPersonForecastPattern = /(?:(?:^|[^\p{L}])я\s+(?:считаю|думаю|оцениваю|выбираю|предсказываю)(?=$|[^\p{L}])|my\s+(?:own\s+)?(?:aicarry\s+)?(?:model\s+)?estimate|(?:^|[^\p{L}])i\s+(?:think|believe|rate|choose|predict)(?=$|[^\p{L}])|my\s+(?:own\s+)?model|mi\s+(?:propia\s+)?estimaci[oó]n|mi\s+modelo|meine\s+(?:eigene\s+)?einsch[aä]tzung|mein\s+modell|mon\s+(?:propre\s+)?mod[eè]le|mon\s+estimation|meu\s+(?:pr[oó]prio\s+)?modelo|minha\s+estimativa|benim\s+(?:kendi\s+)?modelim|benim\s+tahminim)/iu
+
 function containsOwnModelAttribution(answer: string): boolean {
-  return /(?:по\s+мо(?:ей|ей\s+собственной)\s+модел|моя\s+(?:собственная\s+)?оценк|модель\s+aicarry|my\s+(?:own\s+)?(?:aicarry\s+)?(?:model\s+)?estimate|my\s+(?:own\s+)?model|mi\s+(?:propia\s+)?estimaci[oó]n|mi\s+modelo|meine\s+(?:eigene\s+)?einsch[aä]tzung|mein\s+modell|mon\s+(?:propre\s+)?mod[eè]le|mon\s+estimation|meu\s+(?:pr[oó]prio\s+)?modelo|minha\s+estimativa|benim\s+(?:kendi\s+)?modelim|benim\s+tahminim)/iu.test(answer)
+  const firstProbability = answer.search(/\d{1,3}\s*%/u)
+  const ownershipSection = firstProbability >= 0 ? answer.slice(0, firstProbability) : answer
+  return firstPersonForecastPattern.test(ownershipSection)
+}
+
+function containsImpersonalModelLabel(answer: string): boolean {
+  return /(?:по\s+мо(?:ей|ей\s+собственной)\s+модел|моя\s+(?:собственная\s+)?оценк|модель\s+aicarry)/iu.test(answer)
 }
 
 function claimsMarketIsProbabilityBasis(answer: string): boolean {
@@ -307,7 +315,10 @@ export function inspectSportsAnalysisAnswer(
     issues.push("probability-mismatch")
   }
   if (requiresIndependentModel && claimsMarketIsProbabilityBasis(answer)) issues.push("market-derived-probabilities")
-  if (requiresIndependentModel && !containsOwnModelAttribution(answer)) issues.push("model-attribution")
+  if (
+    requiresIndependentModel &&
+    (!containsOwnModelAttribution(answer) || containsImpersonalModelLabel(answer))
+  ) issues.push("model-attribution")
   if (contract.requiresProbabilities && !containsProbabilitySet(answer)) issues.push("probabilities")
   if (contract.requiresReasoning && !containsReasoning(answer)) issues.push("reasoning")
   if (contract.requiresUncertainty && !containsUncertainty(answer)) issues.push("uncertainty")
@@ -325,7 +336,7 @@ export function sportsAnalysisRepairInstructions(issues: SportsAnalysisIssue[]):
     "market-derived-probabilities":
       "Never describe bookmaker odds or market consensus as the basis, baseline or source of your probabilities. AiCarry's forecast is calculated first from non-market sporting evidence; odds may only be mentioned afterward as a separate comparison.",
     "model-attribution":
-      "Explicitly say in the user's language that the displayed percentages are your own AiCarry model estimate (for example: 'По моей модели AiCarry я оцениваю...').",
+      "Use first-person ownership in the user's language: write the local-language equivalent of 'I think', 'I rate the chances', 'I choose' or 'I predict'. Never attribute the pick to an impersonal model label such as 'По моей модели' or 'My model:'.",
     "probability-mismatch":
       "Copy every displayed percentage exactly from the AiCarry Independent Model v1 result. Do not recalculate, round differently or swap in market-implied percentages.",
     probabilities:

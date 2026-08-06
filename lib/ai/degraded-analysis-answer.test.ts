@@ -38,8 +38,11 @@ describe("degraded analysis answer", () => {
   it("answers as Carry with a decisive pick and no internal provider wording", () => {
     const answer = buildDegradedAnalysisAnswer("ru", mlbEvent, teamContexts)
 
-    expect(answer).toContain("Вердикт Carry")
-    expect(answer).toContain("победа New York Mets")
+    expect(answer).toContain("Я считаю")
+    expect(answer).toContain("победит New York Mets")
+    expect(answer).toContain("Я оцениваю шансы так")
+    expect(answer).toContain("Я предсказываю")
+    expect(answer).not.toContain("По моей модели")
     expect(answer).toContain("New York Mets")
     expect(answer).toContain("Los Angeles Dodgers")
     expect(answer).toMatch(/\d+%/u)
@@ -47,5 +50,20 @@ describe("degraded analysis answer", () => {
       expect(answer?.toLocaleLowerCase("ru")).not.toContain(hedge)
     }
     expect(answer).not.toMatch(/API|Odds|fallback|токен|полный расч[её]т|провайдер/iu)
+  })
+
+  it("keeps a clear home pick instead of the old 53/47 neutral split", () => {
+    const answer = buildDegradedAnalysisAnswer("ru", {
+      id: "fixture-football",
+      sport: "Football",
+      tournament: "Bundesliga",
+      startTime: "2026-08-28T18:30:00Z",
+      home: "Bayern Munich",
+      away: "VfB Stuttgart",
+    }, [])
+
+    expect(answer).toContain("Bayern Munich — 56%")
+    expect(answer).toContain("VfB Stuttgart — 44%")
+    expect(answer).not.toContain("53%")
   })
 })

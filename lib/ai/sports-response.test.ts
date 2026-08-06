@@ -160,6 +160,41 @@ describe("sports analysis response contract", () => {
     expect(inspectSportsAnalysisAnswer(answer, createSportsAnalysisContract(true), evidence)).toEqual([])
   })
 
+  it("accepts first-person Carry ownership without the phrase 'По моей модели'", () => {
+    const evidence = [
+      createSportsToolEvidence("searchUpcomingEvents", {
+        events: [{
+          id: "match-fr-es-first-person",
+          home: "France",
+          away: "Spain",
+          status: "scheduled",
+          startTime: "2099-07-20T18:00:00Z",
+          isUpcoming: true,
+        }],
+      }),
+      createSportsToolEvidence("calculateAiCarryForecast", {
+        eventId: "match-fr-es-first-person",
+        home: "France",
+        away: "Spain",
+        formulaVersion: "AiCarry Independent Model v1",
+        marketUsed: false,
+        probabilities: { France: 62, Draw: 20, Spain: 18 },
+      }),
+    ]
+    const answer = "Я считаю, что победит France. Я оцениваю шансы так: France 62%, Draw 20%, Spain 18%. Я выбираю France из-за формы и состава. Я предсказываю счёт 2:0. Главный риск — поздняя новость о составе, это не гарантия."
+
+    expect(inspectSportsAnalysisAnswer(answer, createSportsAnalysisContract(true), evidence)).toEqual([])
+  })
+
+  it("rejects the impersonal Russian model label", () => {
+    expect(
+      inspectSportsAnalysisAnswer(
+        "По моей модели: France 62%, Draw 20%, Spain 18%. Я выбираю France из-за формы и состава. Главный риск — поздняя новость о составе, это не гарантия.",
+        createSportsAnalysisContract(true),
+      ),
+    ).toContain("model-attribution")
+  })
+
   it("rejects percentages that do not match the deterministic formula result", () => {
     const evidence = [
       createSportsToolEvidence("searchUpcomingEvents", {

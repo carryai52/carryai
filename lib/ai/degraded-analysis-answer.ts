@@ -138,14 +138,18 @@ export function buildDegradedAnalysisAnswer(locale: string, event: unknown, cont
   const awayForm = formByTeam(forms, away)
   const reliableHomeRate = homeForm && homeForm.played >= 3 ? homeForm.winRate : 0.5
   const reliableAwayRate = awayForm && awayForm.played >= 3 ? awayForm.winRate : 0.5
-  const edge = Math.max(-0.12, Math.min(0.12, (reliableHomeRate - reliableAwayRate) * 0.18 + 0.03))
+  const kind = sportKind(record)
+  // The degraded path still needs a point of view when the long analysis
+  // times out. Use a visible home-context prior and let reliable form move it
+  // meaningfully; this avoids the unhelpful default 53/47 split.
+  const homeAdvantage = kind === "football" ? 0.06 : kind === "basketball" ? 0.05 : 0.04
+  const edge = Math.max(-0.18, Math.min(0.18, (reliableHomeRate - reliableAwayRate) * 0.28 + homeAdvantage))
   const homeProbability = Math.round((0.5 + edge) * 100)
   const awayProbability = 100 - homeProbability
   const favorite = homeProbability >= awayProbability ? home : away
   const opponent = favorite === home ? away : home
   const favoriteProbability = favorite === home ? homeProbability : awayProbability
   const opponentProbability = 100 - favoriteProbability
-  const kind = sportKind(record)
   const start = eventStartText(record, locale)
   const tournament = textField(record.tournament)
   const matchLine = `${home} — ${away}${tournament ? `, ${tournament}` : ""}${start ? `, ${start}` : ""}`
@@ -160,14 +164,14 @@ export function buildDegradedAnalysisAnswer(locale: string, event: unknown, cont
       : `${favorite} выглядит сильнее по доступному игровому балансу даже с учётом выезда.`
 
     return [
-      `Вердикт Carry: **победа ${favorite}**.`,
-      `\nПо моей модели: **${favorite} — ${favoriteProbability}%**, **${opponent} — ${opponentProbability}%**.`,
+      `Я считаю: **победит ${favorite}**.`,
+      `\nЯ оцениваю шансы так: **${favorite} — ${favoriteProbability}%**, **${opponent} — ${opponentProbability}%**.`,
       `\nМатч: ${matchLine}.`,
-      `\nПочему выбираю ${favorite}:`,
+      `\nЯ выбираю ${favorite}, потому что:`,
       `- ${favoriteBullet}`,
       `- ${formBullet}`,
       `- ${opponent} способен изменить ход встречи одной сильной серией, поэтому матч нельзя считать решённым заранее.`,
-      `\nОжидаю: **победу ${favorite}**, ориентир — ${score}.`,
+      `\nЯ предсказываю: **победа ${favorite}**, ориентир — ${score}.`,
       `Ключевой риск: если ${opponent} заберут темп в начале, сценарий матча резко изменится.`,
     ].join("\n")
   }
@@ -180,14 +184,14 @@ export function buildDegradedAnalysisAnswer(locale: string, event: unknown, cont
     : `${favorite} look stronger on the available overall balance, even away from home.`
 
   return [
-    `Carry verdict: **${favorite} to win**.`,
-    `\nMy model: **${favorite} — ${favoriteProbability}%**, **${opponent} — ${opponentProbability}%**.`,
+    `I think **${favorite} will win**.`,
+    `\nI rate it: **${favorite} — ${favoriteProbability}%**, **${opponent} — ${opponentProbability}%**.`,
     `\nMatch: ${matchLine}.`,
-    `\nWhy I am taking ${favorite}:`,
+    `\nI am choosing ${favorite} because:`,
     `- ${favoriteBullet}`,
     `- ${formBullet}`,
     `- ${opponent} can still flip the game with one strong spell, so the result is not settled beforehand.`,
-    `\nExpected: **${favorite} win**, likely ${score}.`,
+    `\nI predict: **${favorite} win**, likely ${score}.`,
     `Key risk: if ${opponent} take control early, the match scenario changes quickly.`,
   ].join("\n")
 }
