@@ -88,6 +88,15 @@ export function shouldRunSportsWebResearch(
 
 const RESEARCH_PROVIDER = "brave-search"
 
+/**
+ * Brave Search result storage is a plan-level permission, not a default right
+ * of the API key. Keep persistent storage disabled unless the account's plan
+ * explicitly grants it.
+ */
+export function isBraveSearchStorageAllowed(): boolean {
+  return process.env.BRAVE_SEARCH_ALLOW_STORAGE === "true"
+}
+
 function braveSearchKeys(): string[] {
   const values: string[] = []
   for (let index = 1; index <= 10; index++) {
@@ -325,10 +334,12 @@ export async function researchSportsWebContext(
 
   const runGroundedSearch = dependencies.runGroundedSearch ?? runBraveGroundedSearch
   const now = dependencies.now?.() ?? new Date()
-  const readCachedResearch = dependencies.readCachedResearch ?? readDatabaseCache
-  const writeCachedResearch = dependencies.writeCachedResearch ?? writeDatabaseCache
+  const readCachedResearch = dependencies.readCachedResearch
+    ?? (isBraveSearchStorageAllowed() ? readDatabaseCache : undefined)
+  const writeCachedResearch = dependencies.writeCachedResearch
+    ?? (isBraveSearchStorageAllowed() ? writeDatabaseCache : undefined)
 
-  if (input.cacheKey) {
+  if (input.cacheKey && readCachedResearch) {
     try {
       const cached = await readCachedResearch(input.cacheKey, now)
       if (cached) return cached
@@ -369,7 +380,7 @@ export async function researchSportsWebContext(
       const research = mergeResearchPasses(results)
       if (!research.summary) return null
 
-      if (input.cacheKey) {
+      if (input.cacheKey && writeCachedResearch) {
         try {
           await writeCachedResearch(input.cacheKey, research, cacheExpiry(input, now))
         } catch (error) {

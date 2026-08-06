@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import {
   buildBraveSportsResearchQueries,
+  isBraveSearchStorageAllowed,
   parseBraveSearchResults,
   researchSportsWebContext,
   SPORTS_WEB_RESEARCH_BUDGET_MS,
@@ -19,6 +20,14 @@ describe("sports web research", () => {
   afterEach(() => {
     vi.useRealTimers()
     vi.restoreAllMocks()
+  })
+
+  it("keeps persistent Brave result storage opt-in", () => {
+    vi.stubEnv("BRAVE_SEARCH_ALLOW_STORAGE", "false")
+    expect(isBraveSearchStorageAllowed()).toBe(false)
+
+    vi.stubEnv("BRAVE_SEARCH_ALLOW_STORAGE", "true")
+    expect(isBraveSearchStorageAllowed()).toBe(true)
   })
 
   it("builds three short, independent Brave searches for a new match", () => {

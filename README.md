@@ -57,10 +57,13 @@ Carry uses direct DeepSeek first when `DEEPSEEK_API_KEY` is configured. Set
 `DEEPSEEK_MODEL=deepseek-v4-flash` unless a later model is deliberately chosen.
 Gemini, Groq and OpenRouter remain outage fallbacks only.
 
-Live web research uses `BRAVE_SEARCH_API_KEY`. For each uncached sports match,
-Carry runs three bounded Brave searches (fixture/availability, form/matchup and
-recent news) and stores the resulting source excerpts in the match cache.
-Brave is called server-side only; never expose this key to the browser.
+Live web research uses `BRAVE_SEARCH_API_KEY`. For each sports match, Carry runs
+three bounded Brave searches (fixture/availability, form/matchup and recent
+news). By default, excerpts are used only for the current request: concurrent
+identical requests are still deduplicated in memory, but no Brave response is
+persisted. Set `BRAVE_SEARCH_ALLOW_STORAGE=true` only after confirming that the
+Brave plan explicitly grants storage rights; then the existing match cache is
+enabled. Brave is called server-side only; never expose this key to the browser.
 
 Model IDs can be changed in Vercel without editing application code:
 
