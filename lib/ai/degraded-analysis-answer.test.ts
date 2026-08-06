@@ -66,4 +66,12 @@ describe("degraded analysis answer", () => {
     expect(answer).toContain("VfB Stuttgart — 44%")
     expect(answer).not.toContain("53%")
   })
+
+  it("states whether live research produced sources on the fallback path", () => {
+    const withSources = buildDegradedAnalysisAnswer("ru", mlbEvent, [], { sourceCount: 3 })
+    const withoutSources = buildDegradedAnalysisAnswer("ru", mlbEvent, [], { sourceCount: 0 })
+
+    expect(withSources).toContain("Я сверил свежие публикации")
+    expect(withoutSources).toContain("Свежих публикаций по этому матчу сейчас не нашлось")
+  })
 })

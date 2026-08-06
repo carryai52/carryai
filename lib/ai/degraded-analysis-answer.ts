@@ -1,4 +1,5 @@
 export type DegradedTeamContext = { teamName: string; evidence: unknown }
+export type DegradedResearchMeta = { sourceCount: number }
 
 function normalizeSearchText(value: string) {
   return value
@@ -127,7 +128,12 @@ function formByTeam(forms: ReturnType<typeof recentForm>[], teamName: string) {
  * Gives a decisive, user-facing answer if the long analysis route missed its deadline.
  * The verdict stays clear, while percentages preserve the actual uncertainty in the data.
  */
-export function buildDegradedAnalysisAnswer(locale: string, event: unknown, contexts: DegradedTeamContext[]) {
+export function buildDegradedAnalysisAnswer(
+  locale: string,
+  event: unknown,
+  contexts: DegradedTeamContext[],
+  research?: DegradedResearchMeta,
+) {
   const record = asRecord(event)
   const names = eventParticipantNames(record).slice(0, 2)
   if (names.length < 2) return null
@@ -154,6 +160,7 @@ export function buildDegradedAnalysisAnswer(locale: string, event: unknown, cont
   const tournament = textField(record.tournament)
   const matchLine = `${home} — ${away}${tournament ? `, ${tournament}` : ""}${start ? `, ${start}` : ""}`
   const score = likelyScore(kind, favorite, locale)
+  const researchFound = research ? research.sourceCount > 0 : null
 
   if (locale === "ru") {
     const formBullet = homeForm && awayForm && homeForm.played >= 3 && awayForm.played >= 3
@@ -172,6 +179,9 @@ export function buildDegradedAnalysisAnswer(locale: string, event: unknown, cont
       `- ${formBullet}`,
       `- ${opponent} способен изменить ход встречи одной сильной серией, поэтому матч нельзя считать решённым заранее.`,
       `\nЯ предсказываю: **победа ${favorite}**, ориентир — ${score}.`,
+      ...(researchFound === null ? [] : [researchFound
+        ? "Я сверил свежие публикации по этому матчу; ссылки прикреплены ниже."
+        : "Свежих публикаций по этому матчу сейчас не нашлось, поэтому я опираюсь на доступные результаты и контекст встречи."]),
       `Ключевой риск: если ${opponent} заберут темп в начале, сценарий матча резко изменится.`,
     ].join("\n")
   }
@@ -192,6 +202,11 @@ export function buildDegradedAnalysisAnswer(locale: string, event: unknown, cont
     `- ${formBullet}`,
     `- ${opponent} can still flip the game with one strong spell, so the result is not settled beforehand.`,
     `\nI predict: **${favorite} win**, likely ${score}.`,
+    ...(research
+      ? [research.sourceCount > 0
+        ? "I checked fresh publications for this match; the links are attached below."
+        : "I did not find fresh publications for this match, so I am relying on the available results and match context."]
+      : []),
     `Key risk: if ${opponent} take control early, the match scenario changes quickly.`,
   ].join("\n")
 }
