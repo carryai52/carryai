@@ -2,11 +2,8 @@ import { tool } from "ai"
 import { z } from "zod"
 import { summarizeH2HMarket } from "./odds"
 import { formatEventTime, isValidIanaTimeZone } from "../localization"
-import {
-  calculateAiCarryForecast,
-  FIXTURE_IDENTITY_EVIDENCE_SOURCE,
-  FORECAST_FACTOR_WEIGHTS,
-} from "./forecast-engine"
+import { FIXTURE_IDENTITY_EVIDENCE_SOURCE } from "./forecast-engine"
+import { calculateServerForecast } from "./statistical-forecast-service"
 import { formatOddsApiTimestamp, normalizeUpcomingEvents, type UpcomingSport } from "./upcoming-events"
 
 const toolTimeoutMs = Math.min(Math.max(Number(process.env.CARRY_TOOL_TIMEOUT_MS) || 10_000, 2_000), 30_000)
@@ -670,26 +667,14 @@ export async function searchAnyTeamData({ teamName, timeoutMs = toolTimeoutMs }:
 export const sportsTools = {
   calculateAiCarryForecast: tool({
     description:
-      `Calculate AiCarry's own independent probabilities from verified sporting evidence. This deterministic model rejects bookmaker/market language and server-caps each factor's score gap and quality by its number of unique grounded refs. Call it only for an exact isUpcoming=true fixture returned by a non-market schedule tool. Every factor requires evidenceRefs with an exact provider/evidence-source/URL and a scalar leaf evidencePath from the cited structured output. For structured evidence, detail MUST be exactly "evidencePath=value" with no extra claim. For public web research use evidencePath "webResearch" and copy a short exact factual phrase from the research summary into detail. ${FIXTURE_IDENTITY_EVIDENCE_SOURCE} is identity-only: it may support only the context factor, and its path must identify the exact event; never claim it supplies form, strength or statistics. Then quote the probabilities exactly and identify them as your own AiCarry model estimate.`,
+      "Calculate Carry's server-side statistical forecast for an exact future fixture. This is the only prediction calculator. It accepts fixture identity only: no factor scores, probabilities, quality values, bookmaker data or evidence notes may be supplied by the language model. For football it resolves server data, builds Elo/form/attack/defence features and derives 1X2 from an expected-goals Poisson score distribution. For other sports it uses server-collected completed results and an Elo rating model. Call only after an exact isUpcoming=true non-market fixture has been resolved. Copy startTime, home and away exactly from that fixture, then quote the returned probabilities exactly.",
     inputSchema: z.object({
       eventId: z.string().min(1).max(120).describe("Exact event/fixture ID copied from a prior non-market schedule result"),
-      format: z.enum(["two_way", "football_1x2"]),
       home: z.string().min(1).describe("First participant exactly as named in the verified fixture"),
       away: z.string().min(1).describe("Second participant exactly as named in the verified fixture"),
-      factors: z.array(z.object({
-        key: z.enum(Object.keys(FORECAST_FACTOR_WEIGHTS) as [keyof typeof FORECAST_FACTOR_WEIGHTS, ...(keyof typeof FORECAST_FACTOR_WEIGHTS)[]]),
-        home: z.number().min(0).max(1).describe("Verified evidence score for the first participant"),
-        away: z.number().min(0).max(1).describe("Verified evidence score for the second participant"),
-        quality: z.number().min(0).max(1).describe("Coverage and reliability of this factor's evidence"),
-        note: z.string().min(3).max(240).describe("Short factual evidence note; bookmaker data is forbidden"),
-        evidenceRefs: z.array(z.object({
-          source: z.string().min(3).max(160).describe("Exact provider, evidence-source label or source URL already present in evidence"),
-          detail: z.string().min(6).max(240).describe("For structured evidence exactly evidencePath=value; for webResearch an exact factual phrase copied from its summary"),
-          evidencePath: z.string().min(1).max(180).describe("Exact leaf path in structured tool output, e.g. recentResults[0].score; use webResearch for an exact phrase copied from public research"),
-        })).min(1).max(5),
-      })).min(1).max(6),
-    }),
-    execute: async (input) => calculateAiCarryForecast(input),
+      startTime: z.string().min(10).max(80).describe("Exact ISO start time copied from the verified fixture"),
+    }).strict(),
+    execute: async (input) => calculateServerForecast(input),
   }),
 
   searchEsportsMatches: tool({

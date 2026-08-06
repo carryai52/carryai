@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm"
-import { boolean, check, date, index, integer, jsonb, pgTable, serial, text, timestamp, unique, uniqueIndex } from "drizzle-orm/pg-core"
+import { boolean, check, date, doublePrecision, index, integer, jsonb, pgTable, serial, text, timestamp, unique, uniqueIndex } from "drizzle-orm/pg-core"
 
 // --- Better Auth required tables -------------------------------------------
 // Column names are camelCase to match Better Auth's defaults. Do not rename.
@@ -273,6 +273,214 @@ export const matchResearchCache = pgTable(
     updatedAt: timestamp("updatedAt").notNull().defaultNow(),
   },
   (t) => [index("match_research_cache_expires_idx").on(t.expiresAt)],
+)
+
+// --- Carry statistical model -------------------------------------------------
+// These tables keep only information available before kick-off. They make the
+// forecast reproducible, support historical backtests and prevent training on
+// statistics that became known after a match had started.
+
+export const historicalMatches = pgTable(
+  "historical_matches",
+  {
+    id: text("id").primaryKey(),
+    provider: text("provider").notNull(),
+    providerFixtureId: text("providerFixtureId").notNull(),
+    sport: text("sport").notNull().default("football"),
+    leagueId: text("leagueId"),
+    season: integer("season"),
+    kickoffAt: timestamp("kickoffAt").notNull(),
+    homeTeamId: text("homeTeamId").notNull(),
+    homeTeamName: text("homeTeamName").notNull(),
+    awayTeamId: text("awayTeamId").notNull(),
+    awayTeamName: text("awayTeamName").notNull(),
+    homeScore: integer("homeScore").notNull(),
+    awayScore: integer("awayScore").notNull(),
+    status: text("status").notNull(),
+    sourcePayload: jsonb("sourcePayload").notNull(),
+    knownAt: timestamp("knownAt").notNull(),
+    createdAt: timestamp("createdAt").notNull().defaultNow(),
+    updatedAt: timestamp("updatedAt").notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("historical_matches_provider_fixture_uidx").on(t.provider, t.providerFixtureId),
+    index("historical_matches_home_kickoff_idx").on(t.homeTeamId, t.kickoffAt),
+    index("historical_matches_away_kickoff_idx").on(t.awayTeamId, t.kickoffAt),
+    index("historical_matches_league_kickoff_idx").on(t.leagueId, t.kickoffAt),
+  ],
+)
+
+/**
+ * Durable cursor for the configured league-season importer.  A completed
+ * season remains completed even when it legitimately contains fewer matches
+ * than a broad league, while an incomplete import resumes at its next page.
+ */
+export const modelHistoryImports = pgTable(
+  "model_history_imports",
+  {
+    id: text("id").primaryKey(),
+    sport: text("sport").notNull().default("football"),
+    leagueId: text("leagueId").notNull(),
+    season: integer("season").notNull(),
+    nextPage: integer("nextPage").notNull().default(1),
+    totalPages: integer("totalPages"),
+    importedMatches: integer("importedMatches").notNull().default(0),
+    completedAt: timestamp("completedAt"),
+    lastAttemptAt: timestamp("lastAttemptAt").notNull().defaultNow(),
+    lastError: text("lastError"),
+    updatedAt: timestamp("updatedAt").notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("model_history_imports_scope_uidx").on(t.sport, t.leagueId, t.season),
+    index("model_history_imports_pending_idx").on(t.sport, t.completedAt, t.updatedAt),
+  ],
+)
+
+export const teamRatings = pgTable(
+  "team_ratings",
+  {
+    id: serial("id").primaryKey(),
+    teamId: text("teamId").notNull(),
+    sport: text("sport").notNull().default("football"),
+    leagueId: text("leagueId"),
+    season: integer("season"),
+    modelVersion: text("modelVersion").notNull(),
+    elo: doublePrecision("elo").notNull(),
+    attackRating: doublePrecision("attackRating"),
+    defenceRating: doublePrecision("defenceRating"),
+    homeElo: doublePrecision("homeElo"),
+    awayElo: doublePrecision("awayElo"),
+    matchesPlayed: integer("matchesPlayed").notNull().default(0),
+    sourceWindowStart: timestamp("sourceWindowStart"),
+    sourceWindowEnd: timestamp("sourceWindowEnd"),
+    updatedAt: timestamp("updatedAt").notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("team_ratings_model_team_scope_uidx").on(t.modelVersion, t.teamId, t.sport, t.leagueId, t.season),
+    index("team_ratings_team_updated_idx").on(t.teamId, t.updatedAt),
+  ],
+)
+
+export const playerRatings = pgTable(
+  "player_ratings",
+  {
+    id: serial("id").primaryKey(),
+    playerId: text("playerId").notNull(),
+    teamId: text("teamId").notNull(),
+    sport: text("sport").notNull().default("football"),
+    leagueId: text("leagueId"),
+    season: integer("season"),
+    modelVersion: text("modelVersion").notNull(),
+    impactRating: doublePrecision("impactRating").notNull(),
+    minutesShare: doublePrecision("minutesShare"),
+    attackingContribution: doublePrecision("attackingContribution"),
+    defensiveContribution: doublePrecision("defensiveContribution"),
+    replacementRating: doublePrecision("replacementRating"),
+    sourcePayload: jsonb("sourcePayload").notNull(),
+    updatedAt: timestamp("updatedAt").notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("player_ratings_model_player_scope_uidx").on(t.modelVersion, t.playerId, t.teamId, t.leagueId, t.season),
+    index("player_ratings_team_updated_idx").on(t.teamId, t.updatedAt),
+  ],
+)
+
+export const preMatchFeatures = pgTable(
+  "pre_match_features",
+  {
+    id: text("id").primaryKey(),
+    eventId: text("eventId").notNull(),
+    providerFixtureId: text("providerFixtureId"),
+    sport: text("sport").notNull(),
+    leagueId: text("leagueId"),
+    modelVersion: text("modelVersion").notNull(),
+    kickoffAt: timestamp("kickoffAt").notNull(),
+    features: jsonb("features").notNull(),
+    sourceSnapshot: jsonb("sourceSnapshot").notNull(),
+    calculatedAt: timestamp("calculatedAt").notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("pre_match_features_event_model_uidx").on(t.eventId, t.modelVersion),
+    index("pre_match_features_kickoff_idx").on(t.kickoffAt),
+    index("pre_match_features_league_idx").on(t.leagueId, t.calculatedAt),
+  ],
+)
+
+export const modelForecasts = pgTable(
+  "model_forecasts",
+  {
+    id: text("id").primaryKey(),
+    eventId: text("eventId").notNull(),
+    preMatchFeatureId: text("preMatchFeatureId").references(() => preMatchFeatures.id, { onDelete: "set null" }),
+    sport: text("sport").notNull(),
+    leagueId: text("leagueId"),
+    modelVersion: text("modelVersion").notNull(),
+    homeTeam: text("homeTeam").notNull(),
+    awayTeam: text("awayTeam").notNull(),
+    kickoffAt: timestamp("kickoffAt").notNull(),
+    probabilities: jsonb("probabilities").notNull(),
+    expectedGoals: jsonb("expectedGoals"),
+    createdAt: timestamp("createdAt").notNull().defaultNow(),
+    settledAt: timestamp("settledAt"),
+  },
+  (t) => [
+    uniqueIndex("model_forecasts_event_model_uidx").on(t.eventId, t.modelVersion),
+    index("model_forecasts_pending_settlement_idx").on(t.kickoffAt, t.settledAt),
+    index("model_forecasts_league_created_idx").on(t.leagueId, t.createdAt),
+  ],
+)
+
+export const matchResults = pgTable(
+  "match_results",
+  {
+    eventId: text("eventId").primaryKey(),
+    providerFixtureId: text("providerFixtureId"),
+    sport: text("sport").notNull(),
+    homeScore: integer("homeScore").notNull(),
+    awayScore: integer("awayScore").notNull(),
+    outcome: text("outcome").notNull(),
+    completedAt: timestamp("completedAt").notNull(),
+    sourcePayload: jsonb("sourcePayload").notNull(),
+    updatedAt: timestamp("updatedAt").notNull().defaultNow(),
+  },
+  (t) => [index("match_results_provider_fixture_idx").on(t.providerFixtureId)],
+)
+
+export const modelMetrics = pgTable(
+  "model_metrics",
+  {
+    id: serial("id").primaryKey(),
+    modelVersion: text("modelVersion").notNull(),
+    sport: text("sport").notNull(),
+    leagueId: text("leagueId"),
+    sampleSize: integer("sampleSize").notNull(),
+    logLoss: doublePrecision("logLoss"),
+    brierScore: doublePrecision("brierScore"),
+    calibrationError: doublePrecision("calibrationError"),
+    temperature: doublePrecision("temperature"),
+    calibration: jsonb("calibration").notNull(),
+    calculatedAt: timestamp("calculatedAt").notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("model_metrics_version_scope_uidx").on(t.modelVersion, t.sport, t.leagueId),
+    index("model_metrics_calculated_idx").on(t.calculatedAt),
+  ],
+)
+
+export const modelVersions = pgTable(
+  "model_versions",
+  {
+    id: text("id").primaryKey(),
+    sport: text("sport").notNull(),
+    status: text("status").notNull().default("candidate"),
+    parameters: jsonb("parameters").notNull(),
+    trainedFrom: timestamp("trainedFrom"),
+    trainedTo: timestamp("trainedTo"),
+    trainingSampleSize: integer("trainingSampleSize").notNull().default(0),
+    createdAt: timestamp("createdAt").notNull().defaultNow(),
+    activatedAt: timestamp("activatedAt"),
+  },
+  (t) => [index("model_versions_sport_status_idx").on(t.sport, t.status)],
 )
 
 export const tokenLedger = pgTable(

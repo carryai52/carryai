@@ -22,6 +22,22 @@ afterEach(() => {
 })
 
 describe("sports provider normalization", () => {
+  it("does not let the language model choose a forecast model or numeric factors", () => {
+    const schema = sportsTools.calculateAiCarryForecast.inputSchema as unknown as {
+      safeParse: (value: unknown) => { success: boolean }
+    }
+    const identity = {
+      eventId: "fixture-1",
+      home: "Home FC",
+      away: "Away FC",
+      startTime: "2031-08-19T12:00:00Z",
+    }
+
+    expect(schema.safeParse(identity).success).toBe(true)
+    expect(schema.safeParse({ ...identity, format: "football_1x2" }).success).toBe(false)
+    expect(schema.safeParse({ ...identity, home: 0.8, away: 0.2, quality: 0.9 }).success).toBe(false)
+  })
+
   it("keeps the complete date-wide fixture count across leagues", () => {
     const result = normalizeDailyFixtures({
       results: 2,

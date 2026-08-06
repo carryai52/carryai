@@ -77,6 +77,37 @@ The fallback order is DeepSeek → Gemini → Groq → OpenRouter for analysis a
 
 API keys can be rotated by adding suffixes `_2` through `_10`, for example `GEMINI_API_KEY_2`.
 
+## Statistical forecast model
+
+Carry Model v2 separates language generation from probability calculation:
+
+- the server resolves the fixture and reads completed results from API-Football
+  plus the durable PostgreSQL history cache;
+- for football it calculates recency-weighted Elo, attack/defence rates,
+  expected goals, then derives 1X2 from a Poisson score matrix;
+- DeepSeek receives the frozen result only to explain verified facts in
+  Carry's voice. It cannot submit factor scores, probabilities or odds;
+- every issued forecast stores its pre-kickoff feature snapshot. A daily Vercel
+  cron records the final result, rebuilds log loss/Brier/calibration metrics,
+  and enables temperature calibration only after 100 settled examples.
+
+Run the migration before deploying this model:
+
+```bash
+pnpm db:migrate
+```
+
+Set `CRON_SECRET` in Vercel. The included `vercel.json` invokes
+`/api/cron/model-settlement` once per day and Vercel sends that secret as a
+Bearer token. To build the initial three-to-five-season corpus without making a
+chat request expensive, set the exact API-Football league IDs and seasons in
+`CARRY_MODEL_HISTORY_LEAGUES` and `CARRY_MODEL_HISTORY_SEASONS` (for example
+`39,140` and `2023,2024,2025`). The same daily job imports one incomplete
+league-season in durable pages at a time (default: three pages per run) and
+uses the stored matches in subsequent forecasts. Set
+`CARRY_MODEL_HISTORY_PAGES_PER_RUN` only if the API-Football plan can handle a
+larger daily import.
+
 ## Payments
 
 Payments use Whop hosted checkout. The server owns the SKU, regional currency,

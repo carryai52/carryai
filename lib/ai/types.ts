@@ -41,7 +41,6 @@ export interface MatchSummaryData {
     logo?: string
   }
   drawProbability?: number
-  confidence: "low" | "medium" | "high"
 }
 
 export interface FollowUpsData {

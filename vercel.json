@@ -1,0 +1,8 @@
+{
+  "crons": [
+    {
+      "path": "/api/cron/model-settlement",
+      "schedule": "17 3 * * *"
+    }
+  ]
+}

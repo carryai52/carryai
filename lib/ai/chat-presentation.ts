@@ -1,4 +1,4 @@
-import type { AiCarryForecast } from "./forecast-engine"
+import { isRecognizedAiCarryForecast, type RecognizedAiCarryForecast } from "./forecast-engine"
 import type { FollowUpsData, MatchSummaryData } from "./types"
 import type { Lang } from "../preferences"
 
@@ -102,15 +102,8 @@ export function buildMatchSummaryData(
   value: unknown,
   evidence: unknown[],
 ): MatchSummaryData | null {
-  const forecast = asRecord(value) as unknown as AiCarryForecast
-  if (
-    forecast.formulaVersion !== "AiCarry Independent Model v1"
-    || forecast.marketUsed !== false
-    || !textValue(forecast.eventId)
-    || !textValue(forecast.home)
-    || !textValue(forecast.away)
-    || !forecast.probabilities
-  ) return null
+  const forecast = asRecord(value) as unknown as RecognizedAiCarryForecast
+  if (!isRecognizedAiCarryForecast(forecast)) return null
 
   const homeProbability = probabilityFor(forecast.probabilities, forecast.home)
   const awayProbability = probabilityFor(forecast.probabilities, forecast.away)
@@ -137,7 +130,6 @@ export function buildMatchSummaryData(
     home: { name: home, probability: homeProbability!, ...(homeLogo ? { logo: homeLogo } : {}) },
     away: { name: away, probability: awayProbability!, ...(awayLogo ? { logo: awayLogo } : {}) },
     drawProbability: Number.isFinite(drawProbability) ? drawProbability : undefined,
-    confidence: forecast.confidence,
   }
 }
 

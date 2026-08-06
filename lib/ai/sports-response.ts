@@ -1,4 +1,5 @@
 import { evidenceAuthorizesUpcomingForecast } from "./sports-tool-policy"
+import { isRecognizedAiCarryForecast } from "./forecast-engine"
 
 export interface SportsAnalysisIntent {
   isSportsQuery: boolean
@@ -30,7 +31,9 @@ export function createSportsAnalysisContract(required: boolean): SportsAnalysisC
   return {
     requiresProbabilities: required,
     requiresReasoning: required,
-    requiresUncertainty: required,
+    // Carry makes a direct pick. The probability distribution already shows
+    // closeness; the quality gate must not force generic risk disclaimers.
+    requiresUncertainty: false,
     requiresIndependentModel: required,
   }
 }
@@ -137,16 +140,8 @@ function evidenceHasIndependentForecast(value: unknown, seen = new Set<object>()
   if (seen.has(value)) return false
   seen.add(value)
   if (Array.isArray(value)) return value.some((item) => evidenceHasIndependentForecast(item, seen))
+  if (isRecognizedAiCarryForecast(value)) return true
   const record = value as Record<string, unknown>
-  if (
-    record.formulaVersion === "AiCarry Independent Model v1" &&
-    record.marketUsed === false &&
-    typeof record.eventId === "string" &&
-    typeof record.home === "string" &&
-    typeof record.away === "string" &&
-    record.probabilities &&
-    typeof record.probabilities === "object"
-  ) return true
   return Object.values(record).some((item) => evidenceHasIndependentForecast(item, seen))
 }
 
@@ -169,14 +164,8 @@ function independentForecastIdentity(
     }
     return null
   }
+  if (isRecognizedAiCarryForecast(value)) return { eventId: value.eventId, home: value.home, away: value.away }
   const record = value as Record<string, unknown>
-  if (
-    record.formulaVersion === "AiCarry Independent Model v1" &&
-    record.marketUsed === false &&
-    typeof record.eventId === "string" &&
-    typeof record.home === "string" &&
-    typeof record.away === "string"
-  ) return { eventId: record.eventId, home: record.home, away: record.away }
   for (const item of Object.values(record)) {
     const identity = independentForecastIdentity(item, seen)
     if (identity) return identity
@@ -198,9 +187,8 @@ function independentForecastProbabilities(
     }
     return null
   }
-  const record = value as Record<string, unknown>
-  if (record.formulaVersion === "AiCarry Independent Model v1" && record.marketUsed === false) {
-    const probabilities = record.probabilities
+  if (isRecognizedAiCarryForecast(value)) {
+    const probabilities = value.probabilities
     if (probabilities && typeof probabilities === "object") {
       const entries = Object.entries(probabilities as Record<string, unknown>)
         .filter((entry): entry is [string, number] =>
@@ -209,6 +197,7 @@ function independentForecastProbabilities(
       if (entries.length >= 2) return Object.fromEntries(entries)
     }
   }
+  const record = value as Record<string, unknown>
   for (const item of Object.values(record)) {
     const result = independentForecastProbabilities(item, seen)
     if (result) return result
@@ -341,7 +330,7 @@ export function sportsAnalysisRepairInstructions(issues: SportsAnalysisIssue[]):
     "forecast-evidence":
       "The independent forecast must reference the exact event ID returned by an earlier non-market fixture or schedule result. Do not forecast a hypothetical or invented event.",
     "independent-model":
-      "A prediction is valid only when verified evidence contains an AiCarry Independent Model v1 result. Use its probabilities exactly; never substitute bookmaker-implied numbers.",
+      "A prediction is valid only when verified evidence contains a versioned AiCarry server statistical forecast. Use its probabilities exactly; never substitute bookmaker-implied numbers.",
     "market-derived-probabilities":
       "Never describe bookmaker odds or market consensus as the basis, baseline or source of your probabilities. AiCarry's forecast is calculated first from non-market sporting evidence; odds may only be mentioned afterward as a separate comparison.",
     "model-attribution":
@@ -349,7 +338,7 @@ export function sportsAnalysisRepairInstructions(issues: SportsAnalysisIssue[]):
     boilerplate:
       "Remove service narration and generic risk language. Do not mention that links, publications, APIs, providers or search results were checked or attached. Replace it with 2-4 concrete current sporting facts from the supplied evidence, stated directly as Carry's own reasons. Never write 'в доступных результатах...', 'Ключевой риск', 'key risk' or equivalent wording.",
     "probability-mismatch":
-      "Copy every displayed percentage exactly from the AiCarry Independent Model v1 result. Do not recalculate, round differently or swap in market-implied percentages.",
+      "Copy every displayed percentage exactly from the AiCarry server statistical forecast. Do not recalculate, round differently or swap in market-implied percentages.",
     probabilities:
       "Give the independent AiCarry model probabilities for every mutually exclusive outcome; copy them exactly from the formula result and make the displayed percentages sum to 100%.",
     reasoning:

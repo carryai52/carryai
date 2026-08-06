@@ -11,7 +11,7 @@ describe("sports analysis response contract", () => {
       contract: {
         requiresProbabilities: true,
         requiresReasoning: true,
-        requiresUncertainty: true,
+        requiresUncertainty: false,
       },
     })
   })
