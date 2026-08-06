@@ -42,7 +42,7 @@ import {
   isSportsMarketTool,
   SPORTS_FORECAST_TOOL_NAME,
 } from "@/lib/ai/sports-tool-policy"
-import { researchSportsWebContext } from "@/lib/ai/web-research"
+import { extractResearchHighlights, researchSportsWebContext } from "@/lib/ai/web-research"
 import { createRequestContext, languageRule, preferRussianForCyrillicMessage, type RequestContext } from "@/lib/ai/request-context"
 import type { AnalysisMode, CarryUIMessage, MatchSummaryData } from "@/lib/ai/types"
 import { auth } from "@/lib/auth"
@@ -105,10 +105,26 @@ function collectSourceNames(value: unknown, target: Set<string>) {
 }
 
 function sourceItemsFor(sourceUrls: Map<string, string>, sourceNames: Set<string>) {
-  return [
+  const candidates = [
     ...[...sourceUrls].map(([url, title]) => ({ title, url })),
     ...[...sourceNames].map((title) => ({ title, url: SOURCE_LINKS[title] })),
-  ].filter((source, index, all) => all.findIndex((candidate) => candidate.url === source.url) === index)
+  ].filter((source, index, all) =>
+    typeof source.url === "string" &&
+    !/(?:odds|bookmaker|betting|the\s+odds\s+api)/iu.test(source.title) &&
+    all.findIndex((candidate) => candidate.url === source.url) === index,
+  )
+
+  const qualityScore = (source: { title: string; url: string }) => {
+    const value = `${source.title} ${source.url}`.toLocaleLowerCase("en")
+    if (/(?:espn|reuters|apnews|bbc|guardian|wnba\.com|nba\.com|mlb\.com|nfl\.com|nhl\.com|fifa\.com|uefa\.com|skysports|theathletic|sportsillustrated|sb\s*nation)/u.test(value)) return 3
+    if (/(?:official|league|club|team|injury|lineup|preview)/u.test(value)) return 2
+    if (/(?:api-football|thesportsdb|sportsdb)/u.test(value)) return 0
+    return 1
+  }
+
+  return candidates
+    .sort((left, right) => qualityScore(right) - qualityScore(left))
+    .slice(0, 5)
 }
 
 function normalizeParticipantSearchText(value: string) {
@@ -303,8 +319,8 @@ VOICE AND VERDICT:
 2. FIRST identify the exact match via live tools. When two participants are named, search searchUpcomingEvents across the next 30 days before asking anything. If one real high-profile candidate is found, select it, state the tournament/date assumption and analyze it without asking sport, gender or tournament questions. Ask one combined clarification only when multiple equally plausible real events remain or no real event can be identified. Name tournament, stage and date strictly from fetched evidence; never invent them.
 3. Use a compact, readable structure instead of one long report.
 - Put the AiCarry probabilities near the top.
-- Give 2-4 concrete arguments for the favorite, then 1-2 reasons the opponent remains dangerous.
-- Finish with the likely score, the main risk and a direct final pick. Use short headings and bullets in the user's language.
+- Give 2-4 concrete arguments for the favorite, taken from current research and structured evidence.
+- Finish with the likely score and a direct final pick. If a conditional section is useful, call it "Что решит исход" and make it factual; never add a generic "Ключевой риск" paragraph.
 4. Bold the probabilities once, early and express them in first person: "Я оцениваю шансы так: **Англия 75% — Норвегия 25%**". These are AiCarry Independent Model v1 probabilities, not the bookmaker market. Use whole percentages and copy the formula result exactly.
 5. Include the most likely scoreline(s): "самый вероятный счёт — 2:1 или 2:0" (esports: "2:0 или 2:1 по картам").
 6. EVIDENCE ORDER: exact fixture identity/date; official current sources and public verified social posts; long-term team strength; opponent-adjusted recent form; efficiency; confirmed availability; venue/rest/travel; matchup; recent comparable head-to-head. Head-to-head from old seasons is weak evidence. Do not double-count a signal.
@@ -313,7 +329,7 @@ VOICE AND VERDICT:
 9. INDEPENDENT FORMULA: calculateAiCarryForecast applies fixed weights — long-term strength 40%, opponent-adjusted recent form 20%, attack/defence or scoring efficiency 15%, confirmed availability 10%, venue/rest/travel context 10%, matchup/style/format 5%. Copy eventId only from an exact isUpcoming=true fixture returned by a non-market resolver. Every factor requires evidenceRefs with the exact provider/evidence-source/official URL and a scalar leaf evidencePath from that structured output. For structured evidence detail MUST be exactly "evidencePath=value" with no added claim. For public web research set evidencePath="webResearch" and copy a short exact factual phrase from the supplied research summary into detail. "AiCarry fixture registry" is identity-only and may support only the context factor; its path must identify the exact event, and never claim that a schedule supplied form, strength or statistics. Factor notes and evidenceRefs must contain no bookmaker, odds, betting-market, price or implied-probability language. Missing evidence lowers quality and shrinks the forecast toward neutral; never fill a missing factor with invented data.
 10. BOOKMAKER FIREWALL: freeze the AiCarry formula result before looking at any odds. Odds are never a feature, prior, baseline, calibration target or reason for changing your percentages. Only if the user explicitly asks about value, fetch odds afterward and compare the already-fixed AiCarry probability against the market in a separate sentence.
 11. DAILY FOOTBALL SCHEDULE: for “today”, “tomorrow”, “best match” or “best bet” without named teams, call getFootballDailySchedule FIRST with the requested local date and timezone ${context.timeZone}. It contains no bookmaker data and searches the whole API-Football date. State how many fixtures and leagues it returned. Choose only a match where isUpcoming is true; never recommend a finished, live, cancelled or postponed fixture.
- 12. Do not repeatedly announce missing data. If verified form, lineups or head-to-head are unavailable, mention the limitation once at most, lower confidence, and continue from the verified fixture and available non-market evidence. Never translate a provider limitation into “there is only one match”.
+ 12. Do not repeatedly announce missing data. Never write boilerplate such as “в доступных результатах нет признака...” or “ссылки прикреплены ниже”. Use the verified facts that are available and finish with a firm pick; never translate a provider limitation into “there is only one match”.
 13. In EVERY analysis mode, use the supplied current web research plus structured tools whenever it is present. Read all research sections before calling calculateAiCarryForecast, select at least two relevant concrete facts from different excerpts, connect them to the forecast factors, and reflect those facts in the final reasoning. Never answer with generic form or home-advantage filler when the supplied research contains relevant current facts. HIGH and FULL modes should use the complete research dossier more deeply. Prefer official competition/club/player sources and public verified Instagram/Telegram pages; reputable analysts are secondary opinion only. Closed, private or unindexed content is unavailable and must never be claimed as read.
 14. Never output an odds dump. For betting/value questions, show the independent AiCarry percentages first, then optionally compare them with market-implied probabilities without changing the model result. Name the main evidence limitation and uncertainty.
 15. An unavailable provider or an unconfirmed empty result is NOT evidence that no games exist. If getFootballDailySlate reports totalFixtures or upcomingFixtures above zero, you must not say that there are no matches. If fallback.absenceConfirmed is false, say only that current schedule coverage could not be confirmed and try another relevant source. If fallback matches have market=null, fetch current H2H odds for the selected match before evaluating value.`
@@ -327,10 +343,10 @@ MODE: INSTANT (1 token). Very short: identify the match, gather the strongest av
 MODE: MEDIUM (3 tokens). Use 1-2 tool calls to find the match and recent form. A compact but lively answer: probabilities, likely score, the main reasons in 1-2 paragraphs.`,
     high: `${base}
 
-MODE: HIGH (5 tokens). Use tools thoroughly: the exact fixture, both teams' recent form, head-to-head, and getFootballMatchContext for football. Give a structured analysis with probabilities, likely score, verified form, confirmed team context and risks.`,
+MODE: HIGH (5 tokens). Use tools thoroughly: the exact fixture, both teams' recent form, head-to-head, and getFootballMatchContext for football. Give a structured analysis with probabilities, likely score, verified form, confirmed team context and concrete deciding factors.`,
     full: `${base}
 
-MODE: FULL (10 tokens). Maximum depth: exact fixture, 30-day schedule resolution, current official web/social research, long-term strength, opponent-adjusted form, efficiency, availability, rest/venue/travel, matchup and recent comparable head-to-head. Call calculateAiCarryForecast only after collecting that non-market evidence. Fetch odds only afterward and only when the user explicitly asks for betting value. Present confidence, risks and upset scenarios in a compact structured answer.`,
+MODE: FULL (10 tokens). Maximum depth: exact fixture, 30-day schedule resolution, current official web/social research, long-term strength, opponent-adjusted form, efficiency, availability, rest/venue/travel, matchup and recent comparable head-to-head. Call calculateAiCarryForecast only after collecting that non-market evidence. Fetch odds only afterward and only when the user explicitly asks for betting value. Present the confidence percentages and direct pick; include only concrete deciding matchup conditions supported by the evidence.`,
   }
   return modes[mode] ?? modes.medium
 }
@@ -625,7 +641,10 @@ export async function POST(req: Request) {
         })
         webResearch?.sources.forEach((source) => sourceUrls.set(source.url, source.title))
         if (degradedAnalysisContext) {
-          const researchMeta: DegradedResearchMeta = { sourceCount: webResearch?.sources.length ?? 0 }
+          const researchMeta: DegradedResearchMeta = {
+            sourceCount: webResearch?.sources.length ?? 0,
+            highlights: webResearch ? extractResearchHighlights(webResearch.summary) : [],
+          }
           degradedAnalysisAnswer = buildDegradedAnalysisAnswer(
             requestContext.locale,
             degradedAnalysisContext.event,
@@ -758,7 +777,7 @@ export async function POST(req: Request) {
               if (issues.length > 0) {
                 const repairResult = await generateText({
                   model: candidate.model,
-                  system: `You are the final quality gate for AiCarry sports answers. Rewrite the draft in the user's language using ONLY the supplied verified evidence. Preserve Carry's identity: write in first person, begin with a direct first-person verdict in the user's language, then give the exact independent-model probabilities in a first-person sentence equivalent to "I rate the chances" and concrete sporting reasons. Use local-language equivalents of "I think", "I choose" and "I predict" naturally. Never attribute the pick to an impersonal label such as "По моей модели" or "My model:". Sources support the reasoning but never speak for Carry: never mention APIs, providers, odds feeds, market consensus, analysts or social posts as the author of the conclusion. Never invent a fixture, tournament, statistic, lineup, injury or bookmaker price. For a prediction or betting analysis, select only a match marked isUpcoming=true; for a factual schedule, score or result question, use the status the user actually asked for. Return only the corrected user-facing answer.\n\n${languageRule(requestContext.locale)}`,
+                  system: `You are the final quality gate for AiCarry sports answers. Rewrite the draft in the user's language using ONLY the supplied verified evidence. Preserve Carry's identity: write in first person, begin with a direct first-person verdict in the user's language, then give the exact independent-model probabilities in a first-person sentence equivalent to "I rate the chances" and 2-4 concrete current sporting facts. Use local-language equivalents of "I think", "I choose" and "I predict" naturally. Never attribute the pick to an impersonal label such as "По моей модели" or "My model:". Sources support the reasoning but never speak for Carry: never mention APIs, providers, odds feeds, market consensus, analysts, social posts, “fresh publications” or links as the author of the conclusion. Never use boilerplate such as “в доступных результатах нет признака...” or “ключевой риск”. Use a compact factual section called "Что решит исход" only when it adds a concrete matchup condition. Never invent a fixture, tournament, statistic, lineup, injury or bookmaker price. For a prediction or betting analysis, select only a match marked isUpcoming=true; for a factual schedule, score or result question, use the status the user actually asked for. Return only the corrected user-facing answer.\n\n${languageRule(requestContext.locale)}`,
                   prompt: `USER REQUEST:\n${userText}\n\nUSER DATE/TIME CONTEXT:\n${requestContext.localDate} ${requestContext.localTime}, ${requestContext.timeZone}\n\nDRAFT THAT FAILED QUALITY CHECK:\n${answer}\n\nVERIFIED TOOL EVIDENCE (arrays may be truncated, metadata totals remain authoritative):\n${JSON.stringify(toolEvidence.map((value) => compactSportsEvidence(value)))}\n\nMANDATORY CORRECTIONS:\n${sportsAnalysisRepairInstructions(issues)}`,
                   abortSignal: candidateSignal,
                 })

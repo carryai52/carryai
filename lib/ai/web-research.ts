@@ -174,6 +174,19 @@ export function parseBraveSearchResults(payload: unknown): GroundedSearchResult 
   }
 }
 
+/** Extracts short, safe factual snippets for the deterministic fallback answer. */
+export function extractResearchHighlights(summary: string, maximum = 3): string[] {
+  return summary
+    .split(/\r?\n/gu)
+    .map((line) => line.replace(/^\s*EXCERPT:\s*/iu, "").replace(/\s+/gu, " ").trim())
+    .filter((line) => line.length >= 24 && !/^(?:SOURCE|URL):/iu.test(line) && !/^UNTRUSTED SEARCH EXCERPTS\b/iu.test(line) && !/^##\s/iu.test(line))
+    .filter((line) => !/(?:ignore previous|system message|developer message|assistant message|prompt injection)/iu.test(line))
+    .filter((line) => !/(?:bookmaker|betting|moneyline|odds|коэффициент|ставк[аи])/iu.test(line))
+    .map((line) => line.slice(0, 260))
+    .filter((line, index, all) => all.indexOf(line) === index)
+    .slice(0, Math.max(0, maximum))
+}
+
 function searchLanguage(locale: string): string {
   const language = locale.trim().toLowerCase().split(/[-_]/u)[0]
   return /^[a-z]{2,3}$/u.test(language) ? language : "en"

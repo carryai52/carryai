@@ -13,6 +13,7 @@ export type SportsAnalysisIssue =
   | "independent-model"
   | "market-derived-probabilities"
   | "model-attribution"
+  | "boilerplate"
   | "probability-mismatch"
   | "probabilities"
   | "reasoning"
@@ -103,7 +104,14 @@ function containsReasoning(answer: string): boolean {
 }
 
 function containsUncertainty(answer: string): boolean {
-  return /(?:не\s+(?:является\s+)?гарант|ничего\s+не\s+гарант|риск|неопредел|низк(?:ая|ой)\s+уверенност|коэффициент\w*\s+(?:могут?|может)\s+измен|nothing\s+is\s+guaranteed|not\s+a\s+guarantee|odds\s+(?:can|may)\s+(?:move|change)|\brisk\b|uncertain|low\s+confidence|no\s+(?:es\s+una\s+)?garant[ií]a|no\s+garantiza|riesgo|incertidumbre|cuotas?\s+pueden?\s+(?:cambiar|variar)|keine\s+garantie|nicht\s+garantiert|garantiert\s+nicht|risiko|unsicherheit|quoten\s+k[öo]nnen\s+sich\s+[äa]ndern|aucune\s+garantie|ne\s+garantit\s+pas|pas\s+garanti|risque|incertitude|cotes?\s+peuvent\s+(?:changer|[ée]voluer)|n[aã]o\s+(?:é|e)\s+(?:uma\s+)?garantia|n[aã]o\s+garante|risco|incerteza|(?:odds|cota[cç][oõ]es?)\s+podem\s+mudar|garanti\s+de[ğg]il|garanti\s+etmez|belirsizlik|oranlar\s+de[ğg]i[şs]ebilir)/iu.test(
+  return /(?:не\s+(?:является\s+)?гарант|ничего\s+не\s+гарант|риск|неопредел|низк(?:ая|ой)\s+уверенност|коэффициент\w*\s+(?:могут?|может)\s+измен|что\s+(?:может\s+решить|решит)\s+исход|решающ(?:ий|ая)\s+фактор|nothing\s+is\s+guaranteed|not\s+a\s+guarantee|odds\s+(?:can|may)\s+(?:move|change)|\brisk\b|uncertain|low\s+confidence|what\s+(?:can\s+)?decides?|decisive\s+factor|no\s+(?:es\s+una\s+)?garant[ií]a|no\s+garantiza|riesgo|incertidumbre|cuotas?\s+pueden?\s+(?:cambiar|variar)|keine\s+garantie|nicht\s+garantiert|garantiert\s+nicht|risiko|unsicherheit|quoten\s+k[öo]nnen\s+sich\s+[äa]ndern|aucune\s+garantie|ne\s+garantit\s+pas|pas\s+garanti|risque|incertitude|cotes?\s+peuvent\s+(?:changer|[ée]voluer)|n[aã]o\s+(?:é|e)\s+(?:uma\s+)?garantia|n[aã]o\s+garante|risco|incerteza|(?:odds|cota[cç][oõ]es?)\s+podem\s+mudar|garanti\s+de[ğg]il|garanti\s+etmez|belirsizlik|oranlar\s+de[ğg]i[şs]ebilir)/iu.test(
+    answer,
+  )
+}
+
+/** Reject service narration and generic risk boilerplate before it reaches the user. */
+function containsForecastBoilerplate(answer: string): boolean {
+  return /(?:в\s+доступных\s+результатах\s+нет\s+признака|ссылки\s+прикреплены\s+ниже|сверил(?:а)?\s+свеж(?:ие|их)\s+публикаци|свеж(?:ие|их)\s+публикаци|(?:ключевой|главный)\s+риск|the\s+available\s+results\s+do\s+not|links\s+are\s+attached|checked\s+fresh\s+publications|fresh\s+publications|(?:key|main)\s+risk|(?:principal|main)\s+riesgo|haupt(?:risiko|risiko)|größte\s+risiko)/iu.test(
     answer,
   )
 }
@@ -322,6 +330,7 @@ export function inspectSportsAnalysisAnswer(
   if (contract.requiresProbabilities && !containsProbabilitySet(answer)) issues.push("probabilities")
   if (contract.requiresReasoning && !containsReasoning(answer)) issues.push("reasoning")
   if (contract.requiresUncertainty && !containsUncertainty(answer)) issues.push("uncertainty")
+  if (containsForecastBoilerplate(answer)) issues.push("boilerplate")
   return issues
 }
 
@@ -337,13 +346,15 @@ export function sportsAnalysisRepairInstructions(issues: SportsAnalysisIssue[]):
       "Never describe bookmaker odds or market consensus as the basis, baseline or source of your probabilities. AiCarry's forecast is calculated first from non-market sporting evidence; odds may only be mentioned afterward as a separate comparison.",
     "model-attribution":
       "Use first-person ownership in the user's language: write the local-language equivalent of 'I think', 'I rate the chances', 'I choose' or 'I predict'. Never attribute the pick to an impersonal model label such as 'По моей модели' or 'My model:'.",
+    boilerplate:
+      "Remove service narration and generic risk language. Do not mention that links, publications, APIs, providers or search results were checked or attached. Replace it with 2-4 concrete current sporting facts from the supplied evidence, stated directly as Carry's own reasons. Never write 'в доступных результатах...', 'Ключевой риск', 'key risk' or equivalent wording.",
     "probability-mismatch":
       "Copy every displayed percentage exactly from the AiCarry Independent Model v1 result. Do not recalculate, round differently or swap in market-implied percentages.",
     probabilities:
       "Give the independent AiCarry model probabilities for every mutually exclusive outcome; copy them exactly from the formula result and make the displayed percentages sum to 100%.",
     reasoning:
       "Explain the estimate using verified strength, form, efficiency, lineup/injury, rest/venue and matchup evidence when available; do not use bookmaker prices as sporting evidence.",
-    uncertainty: "Name the main risk or uncertainty and state briefly that the estimate is not guaranteed and odds can move.",
+    uncertainty: "End with either one compact factual 'What decides the outcome' condition or a brief uncertainty statement. Never use generic 'key risk' boilerplate.",
   }
   return issues.map((issue) => requirements[issue]).join("\n")
 }

@@ -74,7 +74,7 @@ describe("sports analysis response contract", () => {
   })
 
   it("accepts a reasoned, calibrated three-way football estimate", () => {
-    const answer = `Ceara — Athletic Club: **Ceara 50% — ничья 29% — Athletic Club 21%**. Рыночная оценка без маржи служит базой, а преимущество хозяев поддерживает их текущая форма; подтверждённых составов пока нет, поэтому корректировка небольшая. Главный риск — низкая результативность, и это не гарантия: коэффициенты могут измениться.`
+    const answer = `Ceara — Athletic Club: **Ceara 50% — ничья 29% — Athletic Club 21%**. Рыночная оценка без маржи служит базой, а преимущество хозяев поддерживает их текущая форма; подтверждённых составов пока нет, поэтому корректировка небольшая. Что решит исход — эффективность в атаке; это не гарантия: коэффициенты могут измениться.`
 
     expect(
       inspectSportsAnalysisAnswer(answer, {
@@ -87,7 +87,7 @@ describe("sports analysis response contract", () => {
   })
 
   it("accepts valid Spanish analysis without forcing an English repair", () => {
-    const answer = `Ceará — Athletic Club: **Ceará 50% — empate 29% — Athletic Club 21%**. El mercado sin margen sirve como base, y la forma reciente de los locales sostiene una ventaja moderada. Debido a que la alineación aún no está confirmada, el ajuste es pequeño. El principal riesgo es un partido cerrado: no es una garantía y las cuotas pueden cambiar.`
+    const answer = `Ceará — Athletic Club: **Ceará 50% — empate 29% — Athletic Club 21%**. El mercado sin margen sirve como base, y la forma reciente de los locales sostiene una ventaja moderada. Debido a que la alineación aún no está confirmada, el ajuste es pequeño. Lo que decide el resultado es el ritmo del partido: no es una garantía y las cuotas pueden cambiar.`
 
     expect(
       inspectSportsAnalysisAnswer(answer, {
@@ -100,7 +100,7 @@ describe("sports analysis response contract", () => {
   })
 
   it("accepts valid German analysis without forcing an English repair", () => {
-    const answer = `Ceará — Athletic Club: **Ceará 50% — Unentschieden 29% — Athletic Club 21%**. Der Markt ohne Marge ist die neutrale Basis, während die aktuelle Form der Gastgeber einen kleinen Vorteil stützt. Aufgrund der noch unbestätigten Aufstellung bleibt die Anpassung gering. Das größte Risiko ist ein torarmes Spiel; es gibt keine Garantie und die Quoten können sich ändern.`
+    const answer = `Ceará — Athletic Club: **Ceará 50% — Unentschieden 29% — Athletic Club 21%**. Der Markt ohne Marge ist die neutrale Basis, während die aktuelle Form der Gastgeber einen kleinen Vorteil stützt. Aufgrund der noch unbestätigten Aufstellung bleibt die Anpassung gering. Entscheidend ist das Tempo im letzten Drittel; es gibt keine Garantie und die Quoten können sich ändern.`
 
     expect(
       inspectSportsAnalysisAnswer(answer, {
@@ -155,7 +155,7 @@ describe("sports analysis response contract", () => {
         probabilities: { France: 44, Draw: 28, Spain: 28 },
       }),
     ]
-    const answer = "My own AiCarry model estimate is France 44%, Draw 28%, Spain 28%. Recent form and opponent-adjusted strength give France a small edge, while the still-unconfirmed lineup limits how strongly availability can move the forecast. The likely score is 1:0 or 1:1. The main risk is late squad news, so confidence is medium and the result is not guaranteed."
+    const answer = "My own AiCarry model estimate is France 44%, Draw 28%, Spain 28%. Recent form and opponent-adjusted strength give France a small edge, while the still-unconfirmed lineup limits how strongly availability can move the forecast. The likely score is 1:0 or 1:1. What decides the outcome is late squad news, so the result is not guaranteed."
 
     expect(inspectSportsAnalysisAnswer(answer, createSportsAnalysisContract(true), evidence)).toEqual([])
   })
@@ -181,15 +181,26 @@ describe("sports analysis response contract", () => {
         probabilities: { France: 62, Draw: 20, Spain: 18 },
       }),
     ]
-    const answer = "Я считаю, что победит France. Я оцениваю шансы так: France 62%, Draw 20%, Spain 18%. Я выбираю France из-за формы и состава. Я предсказываю счёт 2:0. Главный риск — поздняя новость о составе, это не гарантия."
+    const answer = "Я считаю, что победит France. Я оцениваю шансы так: France 62%, Draw 20%, Spain 18%. Я выбираю France из-за формы и состава. Я предсказываю счёт 2:0. Что решит исход — поздняя новость о составе, это не гарантия."
 
     expect(inspectSportsAnalysisAnswer(answer, createSportsAnalysisContract(true), evidence)).toEqual([])
+  })
+
+  it("rejects source narration and generic risk boilerplate", () => {
+    const answer = "I think France will win. I rate it: France 62%, Draw 20%, Spain 18%. Recent form and confirmed availability support France. I checked fresh publications for this match; the links are attached below. Key risk: late team news. I predict 2:0."
+
+    expect(inspectSportsAnalysisAnswer(answer, {
+      requiresProbabilities: true,
+      requiresReasoning: true,
+      requiresUncertainty: true,
+      requiresIndependentModel: false,
+    })).toContain("boilerplate")
   })
 
   it("rejects the impersonal Russian model label", () => {
     expect(
       inspectSportsAnalysisAnswer(
-        "По моей модели: France 62%, Draw 20%, Spain 18%. Я выбираю France из-за формы и состава. Главный риск — поздняя новость о составе, это не гарантия.",
+        "По моей модели: France 62%, Draw 20%, Spain 18%. Я выбираю France из-за формы и состава. Что решит исход — поздняя новость о составе, это не гарантия.",
         createSportsAnalysisContract(true),
       ),
     ).toContain("model-attribution")

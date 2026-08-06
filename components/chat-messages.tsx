@@ -277,7 +277,10 @@ export function ChatMessages({ messages, status, onClarify, onRegenerate, onFoll
           const tools = message.parts.filter((part) => part.type.startsWith("tool-")).map((part) => ({ name: part.type.slice(5), state: "state" in part ? String(part.state) : undefined }))
           const nativeSources = message.parts.filter((part) => part.type === "source-url").map((part) => ({ title: part.title ?? new URL(part.url).hostname, url: part.url }))
           const dataSources = message.parts.filter((part) => part.type === "data-sources").flatMap((part) => (part.data as SourceData).items)
-          const sources = [...nativeSources, ...dataSources].filter((source, index, all) => all.findIndex((candidate) => candidate.url === source.url) === index)
+          const sources = [...nativeSources, ...dataSources]
+            .filter((source, index, all) => all.findIndex((candidate) => candidate.url === source.url) === index)
+            .filter((source) => !/(?:odds|bookmaker|betting|the\s+odds\s+api)/iu.test(source.title))
+            .slice(0, 5)
           const clarifications = message.parts.filter((part) => part.type === "data-clarification")
           const isStreaming = isLast && status === "streaming"
           const matchSummaries = message.parts.filter((part) => part.type === "data-matchSummary").map((part) => part.data as MatchSummaryData)

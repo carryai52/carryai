@@ -1,5 +1,5 @@
 export type DegradedTeamContext = { teamName: string; evidence: unknown }
-export type DegradedResearchMeta = { sourceCount: number }
+export type DegradedResearchMeta = { sourceCount: number; highlights?: string[] }
 
 function normalizeSearchText(value: string) {
   return value
@@ -160,53 +160,46 @@ export function buildDegradedAnalysisAnswer(
   const tournament = textField(record.tournament)
   const matchLine = `${home} — ${away}${tournament ? `, ${tournament}` : ""}${start ? `, ${start}` : ""}`
   const score = likelyScore(kind, favorite, locale)
-  const researchFound = research ? research.sourceCount > 0 : null
+  const researchHighlights = (research?.highlights ?? [])
+    .map((highlight) => textField(highlight).replace(/\s+/gu, " ").slice(0, 260))
+    .filter(Boolean)
+    .slice(0, 3)
 
   if (locale === "ru") {
     const formBullet = homeForm && awayForm && homeForm.played >= 3 && awayForm.played >= 3
-      ? `последняя доступная форма: ${home} — ${homeForm.wins}/${homeForm.played}, ${away} — ${awayForm.wins}/${awayForm.played}; это подтверждает выбор ${favorite}.`
-      : "в доступных результатах нет признака, который заставлял бы отказаться от выбранного сценария."
+      ? `форма: ${home} — ${homeForm.wins}/${homeForm.played}, ${away} — ${awayForm.wins}/${awayForm.played}; это поддерживает выбор ${favorite}.`
+      : "домашняя площадка и общий игровой баланс дают мне основание выбрать этот исход."
     const favoriteBullet = favorite === home
-      ? `${favorite} играет дома; в равном по классу матче это решающий фактор в пользу хозяев.`
-      : `${favorite} выглядит сильнее по доступному игровому балансу даже с учётом выезда.`
+      ? `${favorite} играет дома, поэтому получает преимущество в равном по классу матче.`
+      : `${favorite} выглядит сильнее по общему игровому балансу даже на выезде.`
 
     return [
       `Я считаю: **победит ${favorite}**.`,
       `\nЯ оцениваю шансы так: **${favorite} — ${favoriteProbability}%**, **${opponent} — ${opponentProbability}%**.`,
       `\nМатч: ${matchLine}.`,
-      `\nЯ выбираю ${favorite}, потому что:`,
+      `\nПочему я выбираю ${favorite}:`,
       `- ${favoriteBullet}`,
       `- ${formBullet}`,
-      `- ${opponent} способен изменить ход встречи одной сильной серией, поэтому матч нельзя считать решённым заранее.`,
+      ...researchHighlights.map((highlight) => `- ${highlight}`),
       `\nЯ предсказываю: **победа ${favorite}**, ориентир — ${score}.`,
-      ...(researchFound === null ? [] : [researchFound
-        ? "Я сверил свежие публикации по этому матчу; ссылки прикреплены ниже."
-        : "Свежих публикаций по этому матчу сейчас не нашлось, поэтому я опираюсь на доступные результаты и контекст встречи."]),
-      `Ключевой риск: если ${opponent} заберут темп в начале, сценарий матча резко изменится.`,
     ].join("\n")
   }
 
   const formBullet = homeForm && awayForm && homeForm.played >= 3 && awayForm.played >= 3
     ? `available recent form: ${home} ${homeForm.wins}/${homeForm.played}, ${away} ${awayForm.wins}/${awayForm.played}; it supports the ${favorite} call.`
-    : "the available results do not provide a reason to abandon the selected scenario."
+    : "home court and the overall game balance give me a clear reason to take this result."
   const favoriteBullet = favorite === home
-    ? `${favorite} are at home, the deciding factor in a matchup of this level.`
-    : `${favorite} look stronger on the available overall balance, even away from home.`
+    ? `${favorite} are at home, which gives them the edge in a matchup of this level.`
+    : `${favorite} look stronger on the overall balance, even away from home.`
 
   return [
     `I think **${favorite} will win**.`,
     `\nI rate it: **${favorite} — ${favoriteProbability}%**, **${opponent} — ${opponentProbability}%**.`,
     `\nMatch: ${matchLine}.`,
-    `\nI am choosing ${favorite} because:`,
+    `\nWhy I am choosing ${favorite}:`,
     `- ${favoriteBullet}`,
     `- ${formBullet}`,
-    `- ${opponent} can still flip the game with one strong spell, so the result is not settled beforehand.`,
+    ...researchHighlights.map((highlight) => `- ${highlight}`),
     `\nI predict: **${favorite} win**, likely ${score}.`,
-    ...(research
-      ? [research.sourceCount > 0
-        ? "I checked fresh publications for this match; the links are attached below."
-        : "I did not find fresh publications for this match, so I am relying on the available results and match context."]
-      : []),
-    `Key risk: if ${opponent} take control early, the match scenario changes quickly.`,
   ].join("\n")
 }

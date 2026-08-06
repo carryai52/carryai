@@ -74,6 +74,12 @@ describe("chat reliability improvements", () => {
     expect(routeSource).toContain("use at least two relevant concrete facts from different excerpts")
     expect(routeSource).toContain("CURRENT MULTI-SOURCE WEB RESEARCH — MANDATORY INPUT")
   })
+
+  it("keeps the visible source list focused", () => {
+    const routeSource = readFileSync(new URL("../../app/api/chat/route.ts", import.meta.url), "utf8")
+    expect(routeSource).toContain(".slice(0, 5)")
+    expect(routeSource).toContain("the\\s+odds\\s+api")
+  })
   it("replaces the retired OpenRouter slug without overriding a custom model", () => {
     expect(resolveOpenRouterModel(undefined)).toBe("openrouter/free")
     expect(resolveOpenRouterModel("meta-llama/llama-3.3-70b-instruct:free")).toBe("openrouter/free")

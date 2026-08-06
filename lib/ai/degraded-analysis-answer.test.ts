@@ -67,11 +67,16 @@ describe("degraded analysis answer", () => {
     expect(answer).not.toContain("53%")
   })
 
-  it("states whether live research produced sources on the fallback path", () => {
-    const withSources = buildDegradedAnalysisAnswer("ru", mlbEvent, [], { sourceCount: 3 })
-    const withoutSources = buildDegradedAnalysisAnswer("ru", mlbEvent, [], { sourceCount: 0 })
+  it("uses concrete research highlights instead of service boilerplate", () => {
+    const answer = buildDegradedAnalysisAnswer("ru", mlbEvent, [], {
+      sourceCount: 3,
+      highlights: ["Caitlin Clark is confirmed available for the game.", "Indiana won six of its last eight games."],
+    })
 
-    expect(withSources).toContain("Я сверил свежие публикации")
-    expect(withoutSources).toContain("Свежих публикаций по этому матчу сейчас не нашлось")
+    expect(answer).toContain("Caitlin Clark is confirmed available")
+    expect(answer).toContain("Indiana won six of its last eight games")
+    expect(answer).not.toContain("Я сверил свежие публикации")
+    expect(answer).not.toContain("Ключевой риск")
+    expect(answer).not.toContain("в доступных результатах")
   })
 })
