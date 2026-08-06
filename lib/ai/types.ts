@@ -33,10 +33,12 @@ export interface MatchSummaryData {
   home: {
     name: string
     probability: number
+    logo?: string
   }
   away: {
     name: string
     probability: number
+    logo?: string
   }
   drawProbability?: number
   confidence: "low" | "medium" | "high"

@@ -33,6 +33,8 @@ describe("chat reliability improvements", () => {
           isUpcoming: true,
           home: "Spain",
           away: "Argentina",
+          homeLogo: "https://r2.thesportsdb.com/images/media/team/badge/spain.png",
+          awayLogo: "https://r2.thesportsdb.com/images/media/team/badge/argentina.png",
         }],
       },
     }]
@@ -55,10 +57,19 @@ describe("chat reliability improvements", () => {
       away: { name: "Argentina", probability: 26 },
       drawProbability: 28,
     })
+    expect(summary?.home.logo).toContain("thesportsdb.com")
+    expect(summary?.away.logo).toContain("thesportsdb.com")
     const followUps = buildFollowUpsData(summary!, "ru")
     expect(followUps.items).toHaveLength(3)
     expect(followUps.items.map((item) => item.id)).toEqual(["goals", "penalties", "scorers"])
     expect(followUps.items.every((item) => item.prompt.includes("Spain") && item.prompt.includes("Argentina"))).toBe(true)
+    expect(followUps.items.every((item) => item.prompt.includes("FIFA World Cup") && item.prompt.includes("same confirmed match"))).toBe(true)
+  })
+
+  it("does not render a confidence label in the match card", () => {
+    const source = readFileSync(new URL("../../components/chat-messages.tsx", import.meta.url), "utf8")
+    expect(source).not.toContain("confidenceTitle")
+    expect(source).toContain("data.home.logo")
   })
 
   it("prefetches universal team context for classified match fallback", () => {
@@ -86,6 +97,14 @@ describe("chat reliability improvements", () => {
     expect(routeSource).toContain("buildDegradedMatchSummaryData")
     expect(routeSource).toContain('type: "data-matchSummary"')
     expect(routeSource).toContain('type: "data-followUps"')
+  })
+  it("reuses the confirmed fixture and charges follow-up fallback answers", () => {
+    const routeSource = readFileSync(new URL("../../app/api/chat/route.ts", import.meta.url), "utf8")
+    expect(routeSource).toContain("latestMatchSummary")
+    expect(routeSource).toContain("summaryAsUpcomingEvent")
+    expect(routeSource).toContain("const canChargeFallback = isFollowUpRequest")
+    expect(routeSource).toContain("charged: chargedFallback ? cost : 0")
+    expect(routeSource).toContain("!isFollowUpRequest")
   })
   it("replaces the retired OpenRouter slug without overriding a custom model", () => {
     expect(resolveOpenRouterModel(undefined)).toBe("openrouter/free")

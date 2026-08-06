@@ -12,6 +12,30 @@ function textValue(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined
 }
 
+function logoValue(value: unknown): string | undefined {
+  const candidate = textValue(value)
+  if (!candidate) return undefined
+  try {
+    const url = new URL(candidate)
+    return url.protocol === "https:" ? url.toString() : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function participantLogo(value: unknown): string | undefined {
+  const record = asRecord(value)
+  return logoValue(
+    record.logo
+    ?? record.logoUrl
+    ?? record.teamLogo
+    ?? record.badge
+    ?? record.strBadge
+    ?? record.image
+    ?? record.imageUrl,
+  )
+}
+
 function participantName(value: unknown): string | undefined {
   const direct = textValue(value)
   if (direct) return direct
@@ -57,6 +81,23 @@ function probabilityFor(probabilities: Record<string, number>, name: string): nu
   return Object.entries(probabilities).find(([label]) => normalized(label) === expected)?.[1]
 }
 
+function logoFromTeamEvidence(evidence: unknown[], name: string): string | undefined {
+  const expected = normalized(name)
+  for (const item of evidence) {
+    const entry = asRecord(item)
+    const output = asRecord(entry.output)
+    const team = asRecord(output.team)
+    const teamName = textValue(team.name) ?? textValue(team.strTeam)
+    if (!teamName) continue
+    const candidate = normalized(teamName)
+    if (candidate === expected || candidate.includes(expected) || expected.includes(candidate)) {
+      const logo = participantLogo(team)
+      if (logo) return logo
+    }
+  }
+  return undefined
+}
+
 export function buildMatchSummaryData(
   value: unknown,
   evidence: unknown[],
@@ -79,8 +120,12 @@ export function buildMatchSummaryData(
     .find(([label]) => normalized(label) !== normalized(forecast.home) && normalized(label) !== normalized(forecast.away))?.[1]
   const fixture = findFixture(evidence, forecast.eventId)
   const event = fixture?.event ?? {}
-  const home = participantName(event.home ?? event.homeTeam) ?? forecast.home
-  const away = participantName(event.away ?? event.awayTeam) ?? forecast.away
+  const homeParticipant = event.home ?? event.homeTeam
+  const awayParticipant = event.away ?? event.awayTeam
+  const home = participantName(homeParticipant) ?? forecast.home
+  const away = participantName(awayParticipant) ?? forecast.away
+  const homeLogo = participantLogo(homeParticipant) ?? logoValue(event.homeLogo ?? event.homeTeamLogo ?? event.homeBadge) ?? logoFromTeamEvidence(evidence, home)
+  const awayLogo = participantLogo(awayParticipant) ?? logoValue(event.awayLogo ?? event.awayTeamLogo ?? event.awayBadge) ?? logoFromTeamEvidence(evidence, away)
   const toolSport = fixture?.toolName.includes("Football") ? "Football" : undefined
 
   return {
@@ -89,8 +134,8 @@ export function buildMatchSummaryData(
     tournament: textValue(event.tournament) ?? textValue(event.league),
     startTime: textValue(event.startTime),
     localStart: textValue(event.localStart) ?? textValue(event.localTime),
-    home: { name: home, probability: homeProbability! },
-    away: { name: away, probability: awayProbability! },
+    home: { name: home, probability: homeProbability!, ...(homeLogo ? { logo: homeLogo } : {}) },
+    away: { name: away, probability: awayProbability!, ...(awayLogo ? { logo: awayLogo } : {}) },
     drawProbability: Number.isFinite(drawProbability) ? drawProbability : undefined,
     confidence: forecast.confidence,
   }
@@ -144,13 +189,14 @@ export function buildFollowUpsData(summary: MatchSummaryData, locale: Lang): Fol
   const descriptor = [summary.sport, summary.tournament].filter(Boolean).join(" ")
   const football = /football|soccer|fifa|uefa|\u0444\u0443\u0442\u0431\u043e\u043b/iu.test(descriptor)
   const match = `${summary.home.name} \u2014 ${summary.away.name}`
+  const confirmedContext = ` This is the same confirmed match (${match}${descriptor ? `, ${descriptor}` : ""}); do not search for another match or ask for clarification.`
   const suggestions = football ? copy.football : copy.generic
   return {
     heading: copy.heading,
     items: suggestions.map((item) => ({
       id: item.id,
       label: item.label,
-      prompt: item.prompt(match),
+      prompt: `${item.prompt(match)}${confirmedContext}`,
     })),
   }
 }

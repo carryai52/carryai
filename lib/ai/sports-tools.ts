@@ -650,7 +650,16 @@ export async function searchAnyTeamData({ teamName, timeoutMs = toolTimeoutMs }:
     const events = eventsRes.ok ? ((await eventsRes.json()) as { results?: unknown }) : null
     return {
       ...provenance("TheSportsDB"),
-      team: { name: team.strTeam, sport: team.strSport, league: team.strLeague },
+      team: {
+        name: team.strTeam,
+        sport: team.strSport,
+        league: team.strLeague,
+        logo: typeof team.strBadge === "string" && team.strBadge.trim()
+          ? team.strBadge.trim()
+          : typeof team.strLogo === "string" && team.strLogo.trim()
+            ? team.strLogo.trim()
+            : null,
+      },
       recentEvents: events?.results ?? [],
     }
   } catch (e) {

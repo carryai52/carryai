@@ -74,9 +74,15 @@ function teamInitials(name: string) {
   return Array.from(words[0] ?? "?").slice(0, 2).join("").toLocaleUpperCase()
 }
 
-function TeamBadge({ name }: { name: string }) {
+function TeamBadge({ name, logo }: { name: string; logo?: string }) {
+  const [logoFailed, setLogoFailed] = useState(false)
   const flag = countryFlag(name)
-  return <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-border/80 bg-background/80 text-xl font-semibold shadow-sm" role="img" aria-label={name}>{flag ?? <span className="text-sm tracking-tight text-foreground/80">{teamInitials(name)}</span>}</div>
+  const safeLogo = logo?.startsWith("https://") ? logo : undefined
+  return <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-border/80 bg-background/80 text-xl font-semibold shadow-sm" role="img" aria-label={name}>
+    {safeLogo && !logoFailed
+      ? <img src={safeLogo} alt="" className="h-9 w-9 object-contain" onError={() => setLogoFailed(true)} />
+      : flag ?? <span className="text-sm tracking-tight text-foreground/80">{teamInitials(name)}</span>}
+  </div>
 }
 
 function toPercent(value: number) {
@@ -99,10 +105,6 @@ function MatchSummaryCard({ data }: { data: MatchSummaryData }) {
   const away = toPercent(data.away.probability)
   const draw = data.drawProbability === undefined ? null : toPercent(data.drawProbability)
   const matchTime = formatMatchTime(data, lang)
-  const confidence = lang === "ru"
-    ? { low: "\u041d\u0438\u0437\u043a\u0430\u044f", medium: "\u0421\u0440\u0435\u0434\u043d\u044f\u044f", high: "\u0412\u044b\u0441\u043e\u043a\u0430\u044f" }[data.confidence]
-    : { low: "Low", medium: "Medium", high: "High" }[data.confidence]
-  const confidenceTitle = lang === "ru" ? "\u0423\u0432\u0435\u0440\u0435\u043d\u043d\u043e\u0441\u0442\u044c" : "Confidence"
   const drawLabel = lang === "ru" ? "\u041d\u0438\u0447\u044c\u044f" : "Draw"
 
   return <section aria-label={`${data.home.name} - ${data.away.name}`} className="overflow-hidden rounded-2xl border border-border bg-gradient-to-br from-card via-card to-secondary/45 shadow-sm">
@@ -111,13 +113,12 @@ function MatchSummaryCard({ data }: { data: MatchSummaryData }) {
       {matchTime && <time dateTime={data.startTime} className="shrink-0 text-xs leading-5 text-muted-foreground">{matchTime}</time>}
     </div>
     <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 px-4 py-5 sm:gap-6 sm:px-6">
-      <div className="flex min-w-0 flex-col items-center gap-2 text-center"><TeamBadge name={data.home.name} /><p className="line-clamp-2 text-sm font-medium leading-5 text-foreground">{data.home.name}</p><p className="text-2xl font-semibold tabular-nums text-foreground">{home}%</p></div>
+      <div className="flex min-w-0 flex-col items-center gap-2 text-center"><TeamBadge name={data.home.name} logo={data.home.logo} /><p className="line-clamp-2 text-sm font-medium leading-5 text-foreground">{data.home.name}</p><p className="text-2xl font-semibold tabular-nums text-foreground">{home}%</p></div>
       <div className="flex flex-col items-center gap-1"><span className="text-[11px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">VS</span>{draw !== null && <span className="rounded-full bg-secondary px-2 py-1 text-[11px] tabular-nums text-secondary-foreground">{drawLabel} {draw}%</span>}</div>
-      <div className="flex min-w-0 flex-col items-center gap-2 text-center"><TeamBadge name={data.away.name} /><p className="line-clamp-2 text-sm font-medium leading-5 text-foreground">{data.away.name}</p><p className="text-2xl font-semibold tabular-nums text-foreground">{away}%</p></div>
+      <div className="flex min-w-0 flex-col items-center gap-2 text-center"><TeamBadge name={data.away.name} logo={data.away.logo} /><p className="line-clamp-2 text-sm font-medium leading-5 text-foreground">{data.away.name}</p><p className="text-2xl font-semibold tabular-nums text-foreground">{away}%</p></div>
     </div>
     <div className="px-4 pb-4 sm:px-6">
       <div className="flex h-2 overflow-hidden rounded-full bg-muted" role="img" aria-label={`${data.home.name} ${home}%, ${draw === null ? "" : `${drawLabel} ${draw}%, `}${data.away.name} ${away}%`}><span className="bg-foreground" style={{ width: `${home}%` }} />{draw !== null && <span className="bg-muted-foreground/45" style={{ width: `${draw}%` }} />}<span className="bg-foreground/35" style={{ width: `${away}%` }} /></div>
-      <p className="mt-3 text-right text-[11px] text-muted-foreground">{confidenceTitle}: <span className="font-medium text-foreground/80">{confidence}</span></p>
     </div>
   </section>
 }

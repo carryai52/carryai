@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { buildDegradedAnalysisAnswer, buildDegradedMatchSummaryData } from "./degraded-analysis-answer"
+import { buildDegradedAnalysisAnswer, buildDegradedFollowUpAnswer, buildDegradedMatchSummaryData } from "./degraded-analysis-answer"
 
 const mlbEvent = {
   id: "fixture-mlb",
@@ -80,6 +80,27 @@ describe("degraded analysis answer", () => {
     expect(answer).not.toContain("в доступных результатах")
   })
 
+  it("does not leak long English search excerpts into a Russian fallback", () => {
+    const answer = buildDegradedAnalysisAnswer("ru", {
+      id: "fixture-wnba",
+      sport: "Basketball",
+      tournament: "WNBA",
+      startTime: "2026-08-07T00:00:00Z",
+      home: "Indiana Fever",
+      away: "Las Vegas Aces",
+    }, [], {
+      sourceCount: 5,
+      highlights: [
+        "Aug. 5, 2026, 6:30 a.m. ET · The Indiana Fever try to bounce back from a loss when the defending WNBA champion Las Vegas Aces visit.",
+        "The Indiana Fever are chasing a sweep of the regular-season series against the defending champion Las Vegas Aces when two of the top five teams meet Thursday at Indianapolis.",
+      ],
+    })
+
+    expect(answer).not.toContain("Aug. 5, 2026")
+    expect(answer).not.toContain("The Indiana Fever are chasing")
+    expect(answer).not.toMatch(/\u041c\u0430\u0442\u0447:/u)
+  })
+
   it("builds a match summary for the fallback card", () => {
     const summary = buildDegradedMatchSummaryData("ru", mlbEvent, teamContexts)
 
@@ -89,5 +110,19 @@ describe("degraded analysis answer", () => {
       home: { name: "New York Mets", probability: 63 },
       away: { name: "Los Angeles Dodgers", probability: 37 },
     })
+  })
+
+  it("answers a total follow-up instead of returning a failed-request message", () => {
+    const answer = buildDegradedFollowUpAnswer("ru", {
+      id: "fixture-wnba",
+      sport: "Basketball",
+      tournament: "WNBA",
+      startTime: "2026-08-07T00:00:00Z",
+      home: "Indiana Fever",
+      away: "Las Vegas Aces",
+    }, [], "Дай прогноз по тоталу для того же матча")
+
+    expect(answer).toContain("216–220")
+    expect(answer).not.toContain("Токены возвращены")
   })
 })

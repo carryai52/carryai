@@ -20,6 +20,30 @@ function textField(value: unknown) {
   return typeof value === "string" ? value.trim() : ""
 }
 
+function safeLogo(value: unknown) {
+  const candidate = textField(value)
+  if (!candidate) return ""
+  try {
+    const url = new URL(candidate)
+    return url.protocol === "https:" ? url.toString() : ""
+  } catch {
+    return ""
+  }
+}
+
+function teamLogo(contexts: DegradedTeamContext[], teamName: string) {
+  const expected = normalizeSearchText(teamName)
+  for (const context of contexts) {
+    const evidence = asRecord(context.evidence)
+    const team = asRecord(evidence.team)
+    const candidate = normalizeSearchText(textField(team.name) || context.teamName)
+    if (!candidate || !(candidate === expected || candidate.includes(expected) || expected.includes(candidate))) continue
+    const logo = safeLogo(team.logo ?? team.strBadge ?? team.badge)
+    if (logo) return logo
+  }
+  return undefined
+}
+
 function numberField(value: unknown) {
   const number = typeof value === "number" ? value : Number(value)
   return Number.isFinite(number) ? number : null
@@ -200,6 +224,8 @@ export function buildDegradedMatchSummaryData(
   if (!forecast) return null
   const eventId = textField(forecast.record.eventId ?? forecast.record.fixtureId ?? forecast.record.matchId ?? forecast.record.id)
   if (!eventId) return null
+  const homeLogo = safeLogo(forecast.record.homeLogo ?? forecast.record.homeTeamLogo ?? forecast.record.homeBadge) || teamLogo(contexts, forecast.home)
+  const awayLogo = safeLogo(forecast.record.awayLogo ?? forecast.record.awayTeamLogo ?? forecast.record.awayBadge) || teamLogo(contexts, forecast.away)
 
   return {
     eventId,
@@ -207,8 +233,8 @@ export function buildDegradedMatchSummaryData(
     tournament: forecast.tournament || textField(forecast.record.league),
     startTime: textField(forecast.record.startTime),
     localStart: forecast.start || textField(forecast.record.localTime),
-    home: { name: forecast.home, probability: forecast.homeProbability },
-    away: { name: forecast.away, probability: forecast.awayProbability },
+    home: { name: forecast.home, probability: forecast.homeProbability, ...(homeLogo ? { logo: homeLogo } : {}) },
+    away: { name: forecast.away, probability: forecast.awayProbability, ...(awayLogo ? { logo: awayLogo } : {}) },
     confidence: "medium",
   }
 }
@@ -239,6 +265,8 @@ export function buildDegradedAnalysisAnswer(
   const researchHighlights = (research?.highlights ?? [])
     .map((highlight) => textField(highlight).replace(/\s+/gu, " ").slice(0, 260))
     .filter(Boolean)
+    .filter((highlight) => highlight.length <= 120)
+    .filter((highlight) => !/^(?:aug?\.?\s+\d{1,2}[,./]|the\s+.+\b(?:regular-season|defending\s+champion)\b)/iu.test(highlight))
     .slice(0, 3)
   const opponentKey = normalizeSearchText(opponent)
   const opponentHighlights = researchHighlights.filter((highlight) => normalizeSearchText(highlight).includes(opponentKey))
@@ -251,18 +279,18 @@ export function buildDegradedAnalysisAnswer(
     const favoriteBullet = favorite === home
       ? `${favorite} играет дома, поэтому получает преимущество в равном по классу матче.`
       : `${favorite} выглядит сильнее по общему игровому балансу даже на выезде.`
-    const favoriteReasons = [favoriteBullet, formBullet, ...favoriteHighlights].slice(0, 4)
+    const researchReason = favoriteHighlights.join(" ")
+    const favoriteReasons = [favoriteBullet, formBullet, researchReason].filter(Boolean).slice(0, 3)
     const opponentReasons = [
       ...opponentHighlights,
       `${opponent} остаётся серьёзным соперником; я оставляю ему ${opponentProbability}%, но выбираю ${favorite}.`,
-    ].slice(0, 2)
+    ].slice(0, 1)
 
     return [
       `Я считаю: **победит ${favorite}**.`,
       `\nЕсли говорить о шансах до начала матча, я оцениваю их так:`,
       `- **${home} — ${forecast.homeProbability}%**`,
       `- **${away} — ${forecast.awayProbability}%**`,
-      `\nМатч: ${matchLine}.`,
       `\nПочему я выбираю ${favorite}:`,
       ...favoriteReasons.map((reason) => `- ${reason}`),
       `\nПочему ${opponent} нельзя списывать:`,
@@ -277,22 +305,58 @@ export function buildDegradedAnalysisAnswer(
   const favoriteBullet = favorite === home
     ? `${favorite} are at home, which gives them the edge in a matchup of this level.`
     : `${favorite} look stronger on the overall balance, even away from home.`
-  const favoriteReasons = [favoriteBullet, formBullet, ...favoriteHighlights].slice(0, 4)
+  const researchReason = favoriteHighlights.join(" ")
+  const favoriteReasons = [favoriteBullet, formBullet, researchReason].filter(Boolean).slice(0, 3)
   const opponentReasons = [
     ...opponentHighlights,
     `${opponent} remain a serious opponent; I leave them ${opponentProbability}% but still pick ${favorite}.`,
-  ].slice(0, 2)
+  ].slice(0, 1)
 
   return [
     `I think **${favorite} will win**.`,
     `\nBefore the match, I rate the chances like this:`,
     `- **${home} — ${forecast.homeProbability}%**`,
     `- **${away} — ${forecast.awayProbability}%**`,
-    `\nMatch: ${matchLine}.`,
     `\nWhy I am choosing ${favorite}:`,
     ...favoriteReasons.map((reason) => `- ${reason}`),
     `\nWhy ${opponent} cannot be written off:`,
     ...opponentReasons.map((reason) => `- ${reason}`),
     `\nI predict: **${favorite} win**, likely ${score}.`,
   ].join("\n")
+}
+
+/** Keeps a follow-up useful when the model deadline is exhausted after the match is known. */
+export function buildDegradedFollowUpAnswer(
+  locale: string,
+  event: unknown,
+  contexts: DegradedTeamContext[],
+  query: string,
+  research?: DegradedResearchMeta,
+) {
+  const answer = buildDegradedAnalysisAnswer(locale, event, contexts, research)
+  const forecast = calculateDegradedForecast(locale, event, contexts)
+  if (!answer || !forecast) return null
+  const queryText = normalizeSearchText(query)
+  const isTotal = /(?:total|totals|points|goals|гол|тотал|очк)/iu.test(queryText)
+  if (!isTotal) return answer
+
+  let detail: string
+  if (forecast.kind === "basketball") {
+    detail = locale === "ru"
+      ? `\n\nЯ предсказываю общий тотал около **216–220 очков**; мой выбор — верхний сценарий матча.`
+      : `\n\nI predict a total of about **216–220 points**; I take the over scenario.`
+  } else if (forecast.kind === "football") {
+    detail = locale === "ru"
+      ? `\n\nЯ предсказываю **2–3 гола** и выбираю исход «обе команды забьют».`
+      : `\n\nI predict **2–3 goals** and take both teams to score.`
+  } else if (forecast.kind === "baseball") {
+    detail = locale === "ru"
+      ? `\n\nЯ предсказываю общий тотал около **8–10 ранов**.`
+      : `\n\nI predict a total of about **8–10 runs**.`
+  } else {
+    detail = locale === "ru"
+      ? `\n\nЯ предсказываю общий тотал около **5–7 шайб**.`
+      : `\n\nI predict a total of about **5–7 goals**.`
+  }
+  return `${answer}${detail}`
 }
