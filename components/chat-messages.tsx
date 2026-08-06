@@ -124,10 +124,10 @@ function MatchSummaryCard({ data }: { data: MatchSummaryData }) {
 
 function FollowUpSuggestions({ data, disabled, onSelect }: { data: FollowUpsData; disabled: boolean; onSelect: (prompt: string) => void }) {
   if (data.items.length === 0) return null
-  return <section className="space-y-2.5" aria-label={data.heading}>
-    <p className="text-sm leading-6 text-muted-foreground">{data.heading}</p>
-    <div className="grid gap-2 sm:grid-cols-2">
-      {data.items.map((item) => <button key={item.id} type="button" disabled={disabled} onClick={() => onSelect(item.prompt)} className="group/suggestion flex min-h-11 items-center justify-between gap-3 rounded-xl border border-border bg-secondary/45 px-3.5 py-2.5 text-left text-sm font-medium leading-5 text-foreground transition hover:border-foreground/20 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-40"><span>{item.label}</span><ArrowUpRight className="h-4 w-4 shrink-0 text-muted-foreground transition group-hover/suggestion:-translate-y-0.5 group-hover/suggestion:translate-x-0.5" /></button>)}
+  return <section className="space-y-1.5" aria-label={data.heading}>
+    <p className="text-sm leading-6 text-foreground">{data.heading}</p>
+    <div className="flex flex-col items-start gap-1">
+      {data.items.map((item) => <button key={item.id} type="button" disabled={disabled} onClick={() => onSelect(item.prompt)} className="group/suggestion inline-flex items-center gap-2 px-0.5 text-left text-sm leading-6 text-foreground underline decoration-foreground/30 underline-offset-4 transition hover:decoration-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-40"><span aria-hidden="true">↳</span><span>{item.label}</span><ArrowUpRight className="h-3.5 w-3.5 text-muted-foreground transition group-hover/suggestion:-translate-y-0.5 group-hover/suggestion:translate-x-0.5" /></button>)}
     </div>
   </section>
 }

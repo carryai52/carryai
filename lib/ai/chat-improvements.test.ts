@@ -80,6 +80,13 @@ describe("chat reliability improvements", () => {
     expect(routeSource).toContain(".slice(0, 5)")
     expect(routeSource).toContain("the\\s+odds\\s+api")
   })
+
+  it("renders match metadata and follow-ups when the analysis falls back", () => {
+    const routeSource = readFileSync(new URL("../../app/api/chat/route.ts", import.meta.url), "utf8")
+    expect(routeSource).toContain("buildDegradedMatchSummaryData")
+    expect(routeSource).toContain('type: "data-matchSummary"')
+    expect(routeSource).toContain('type: "data-followUps"')
+  })
   it("replaces the retired OpenRouter slug without overriding a custom model", () => {
     expect(resolveOpenRouterModel(undefined)).toBe("openrouter/free")
     expect(resolveOpenRouterModel("meta-llama/llama-3.3-70b-instruct:free")).toBe("openrouter/free")

@@ -1,3 +1,5 @@
+import type { MatchSummaryData } from "./types"
+
 export type DegradedTeamContext = { teamName: string; evidence: unknown }
 export type DegradedResearchMeta = { sourceCount: number; highlights?: string[] }
 
@@ -124,16 +126,26 @@ function formByTeam(forms: ReturnType<typeof recentForm>[], teamName: string) {
   })
 }
 
-/**
- * Gives a decisive, user-facing answer if the long analysis route missed its deadline.
- * The verdict stays clear, while percentages preserve the actual uncertainty in the data.
- */
-export function buildDegradedAnalysisAnswer(
-  locale: string,
-  event: unknown,
-  contexts: DegradedTeamContext[],
-  research?: DegradedResearchMeta,
-) {
+type DegradedForecast = {
+  record: Record<string, unknown>
+  home: string
+  away: string
+  homeForm: ReturnType<typeof recentForm> | undefined
+  awayForm: ReturnType<typeof recentForm> | undefined
+  kind: string
+  homeProbability: number
+  awayProbability: number
+  favorite: string
+  opponent: string
+  favoriteProbability: number
+  opponentProbability: number
+  start: string
+  tournament: string
+  matchLine: string
+  score: string
+}
+
+function calculateDegradedForecast(locale: string, event: unknown, contexts: DegradedTeamContext[]): DegradedForecast | null {
   const record = asRecord(event)
   const names = eventParticipantNames(record).slice(0, 2)
   if (names.length < 2) return null
@@ -145,9 +157,8 @@ export function buildDegradedAnalysisAnswer(
   const reliableHomeRate = homeForm && homeForm.played >= 3 ? homeForm.winRate : 0.5
   const reliableAwayRate = awayForm && awayForm.played >= 3 ? awayForm.winRate : 0.5
   const kind = sportKind(record)
-  // The degraded path still needs a point of view when the long analysis
-  // times out. Use a visible home-context prior and let reliable form move it
-  // meaningfully; this avoids the unhelpful default 53/47 split.
+  // Keep the degraded path decisive while allowing verified form to move the
+  // home-context prior instead of falling back to a flat 53/47 split.
   const homeAdvantage = kind === "football" ? 0.06 : kind === "basketball" ? 0.05 : 0.04
   const edge = Math.max(-0.18, Math.min(0.18, (reliableHomeRate - reliableAwayRate) * 0.28 + homeAdvantage))
   const homeProbability = Math.round((0.5 + edge) * 100)
@@ -159,11 +170,79 @@ export function buildDegradedAnalysisAnswer(
   const start = eventStartText(record, locale)
   const tournament = textField(record.tournament)
   const matchLine = `${home} — ${away}${tournament ? `, ${tournament}` : ""}${start ? `, ${start}` : ""}`
-  const score = likelyScore(kind, favorite, locale)
+
+  return {
+    record,
+    home,
+    away,
+    homeForm,
+    awayForm,
+    kind,
+    homeProbability,
+    awayProbability,
+    favorite,
+    opponent,
+    favoriteProbability,
+    opponentProbability,
+    start,
+    tournament,
+    matchLine,
+    score: likelyScore(kind, favorite, locale),
+  }
+}
+
+export function buildDegradedMatchSummaryData(
+  locale: string,
+  event: unknown,
+  contexts: DegradedTeamContext[],
+): MatchSummaryData | null {
+  const forecast = calculateDegradedForecast(locale, event, contexts)
+  if (!forecast) return null
+  const eventId = textField(forecast.record.eventId ?? forecast.record.fixtureId ?? forecast.record.matchId ?? forecast.record.id)
+  if (!eventId) return null
+
+  return {
+    eventId,
+    sport: textField(forecast.record.sport) ?? textField(forecast.record.sportKey),
+    tournament: forecast.tournament || textField(forecast.record.league),
+    startTime: textField(forecast.record.startTime),
+    localStart: forecast.start || textField(forecast.record.localTime),
+    home: { name: forecast.home, probability: forecast.homeProbability },
+    away: { name: forecast.away, probability: forecast.awayProbability },
+    confidence: "medium",
+  }
+}
+
+/**
+ * Gives a decisive, user-facing answer if the long analysis route missed its deadline.
+ * The verdict stays clear, while percentages preserve the actual uncertainty in the data.
+ */
+export function buildDegradedAnalysisAnswer(
+  locale: string,
+  event: unknown,
+  contexts: DegradedTeamContext[],
+  research?: DegradedResearchMeta,
+) {
+  const forecast = calculateDegradedForecast(locale, event, contexts)
+  if (!forecast) return null
+  const {
+    home,
+    away,
+    homeForm,
+    awayForm,
+    favorite,
+    opponent,
+    opponentProbability,
+    matchLine,
+    score,
+  } = forecast
   const researchHighlights = (research?.highlights ?? [])
     .map((highlight) => textField(highlight).replace(/\s+/gu, " ").slice(0, 260))
     .filter(Boolean)
     .slice(0, 3)
+  const opponentKey = normalizeSearchText(opponent)
+  const opponentHighlights = researchHighlights.filter((highlight) => normalizeSearchText(highlight).includes(opponentKey))
+  const favoriteHighlights = researchHighlights.filter((highlight) => !opponentHighlights.includes(highlight)).slice(0, 2)
 
   if (locale === "ru") {
     const formBullet = homeForm && awayForm && homeForm.played >= 3 && awayForm.played >= 3
@@ -172,15 +251,22 @@ export function buildDegradedAnalysisAnswer(
     const favoriteBullet = favorite === home
       ? `${favorite} играет дома, поэтому получает преимущество в равном по классу матче.`
       : `${favorite} выглядит сильнее по общему игровому балансу даже на выезде.`
+    const favoriteReasons = [favoriteBullet, formBullet, ...favoriteHighlights].slice(0, 4)
+    const opponentReasons = [
+      ...opponentHighlights,
+      `${opponent} остаётся серьёзным соперником; я оставляю ему ${opponentProbability}%, но выбираю ${favorite}.`,
+    ].slice(0, 2)
 
     return [
       `Я считаю: **победит ${favorite}**.`,
-      `\nЯ оцениваю шансы так: **${favorite} — ${favoriteProbability}%**, **${opponent} — ${opponentProbability}%**.`,
+      `\nЕсли говорить о шансах до начала матча, я оцениваю их так:`,
+      `- **${home} — ${forecast.homeProbability}%**`,
+      `- **${away} — ${forecast.awayProbability}%**`,
       `\nМатч: ${matchLine}.`,
       `\nПочему я выбираю ${favorite}:`,
-      `- ${favoriteBullet}`,
-      `- ${formBullet}`,
-      ...researchHighlights.map((highlight) => `- ${highlight}`),
+      ...favoriteReasons.map((reason) => `- ${reason}`),
+      `\nПочему ${opponent} нельзя списывать:`,
+      ...opponentReasons.map((reason) => `- ${reason}`),
       `\nЯ предсказываю: **победа ${favorite}**, ориентир — ${score}.`,
     ].join("\n")
   }
@@ -191,15 +277,22 @@ export function buildDegradedAnalysisAnswer(
   const favoriteBullet = favorite === home
     ? `${favorite} are at home, which gives them the edge in a matchup of this level.`
     : `${favorite} look stronger on the overall balance, even away from home.`
+  const favoriteReasons = [favoriteBullet, formBullet, ...favoriteHighlights].slice(0, 4)
+  const opponentReasons = [
+    ...opponentHighlights,
+    `${opponent} remain a serious opponent; I leave them ${opponentProbability}% but still pick ${favorite}.`,
+  ].slice(0, 2)
 
   return [
     `I think **${favorite} will win**.`,
-    `\nI rate it: **${favorite} — ${favoriteProbability}%**, **${opponent} — ${opponentProbability}%**.`,
+    `\nBefore the match, I rate the chances like this:`,
+    `- **${home} — ${forecast.homeProbability}%**`,
+    `- **${away} — ${forecast.awayProbability}%**`,
     `\nMatch: ${matchLine}.`,
     `\nWhy I am choosing ${favorite}:`,
-    `- ${favoriteBullet}`,
-    `- ${formBullet}`,
-    ...researchHighlights.map((highlight) => `- ${highlight}`),
+    ...favoriteReasons.map((reason) => `- ${reason}`),
+    `\nWhy ${opponent} cannot be written off:`,
+    ...opponentReasons.map((reason) => `- ${reason}`),
     `\nI predict: **${favorite} win**, likely ${score}.`,
   ].join("\n")
 }

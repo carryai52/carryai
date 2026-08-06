@@ -182,6 +182,8 @@ export function extractResearchHighlights(summary: string, maximum = 3): string[
     .filter((line) => line.length >= 24 && !/^(?:SOURCE|URL):/iu.test(line) && !/^UNTRUSTED SEARCH EXCERPTS\b/iu.test(line) && !/^##\s/iu.test(line))
     .filter((line) => !/(?:ignore previous|system message|developer message|assistant message|prompt injection)/iu.test(line))
     .filter((line) => !/(?:bookmaker|betting|moneyline|odds|коэффициент|ставк[аи])/iu.test(line))
+    .filter((line) => !/^(?:by\s+[^|]+\||a?ces?\s+vs\.?\s+[^|]+\s+(?:live\s+score|play[- ]by[- ]play)|find\s+tickets)/iu.test(line))
+    .filter((line) => !/(?:play[- ]by[- ]play|broadcast\s+info|tv:\s|live\s+score|stats\s+and\s+highlights|find\s+tickets|stream(?:ing)?)/iu.test(line))
     .map((line) => line.slice(0, 260))
     .filter((line, index, all) => all.indexOf(line) === index)
     .slice(0, Math.max(0, maximum))

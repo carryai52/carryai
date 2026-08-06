@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { buildDegradedAnalysisAnswer } from "./degraded-analysis-answer"
+import { buildDegradedAnalysisAnswer, buildDegradedMatchSummaryData } from "./degraded-analysis-answer"
 
 const mlbEvent = {
   id: "fixture-mlb",
@@ -40,7 +40,7 @@ describe("degraded analysis answer", () => {
 
     expect(answer).toContain("Я считаю")
     expect(answer).toContain("победит New York Mets")
-    expect(answer).toContain("Я оцениваю шансы так")
+    expect(answer).toContain("оцениваю их так")
     expect(answer).toContain("Я предсказываю")
     expect(answer).not.toContain("По моей модели")
     expect(answer).toContain("New York Mets")
@@ -78,5 +78,16 @@ describe("degraded analysis answer", () => {
     expect(answer).not.toContain("Я сверил свежие публикации")
     expect(answer).not.toContain("Ключевой риск")
     expect(answer).not.toContain("в доступных результатах")
+  })
+
+  it("builds a match summary for the fallback card", () => {
+    const summary = buildDegradedMatchSummaryData("ru", mlbEvent, teamContexts)
+
+    expect(summary).toMatchObject({
+      eventId: "fixture-mlb",
+      tournament: "MLB",
+      home: { name: "New York Mets", probability: 63 },
+      away: { name: "Los Angeles Dodgers", probability: 37 },
+    })
   })
 })

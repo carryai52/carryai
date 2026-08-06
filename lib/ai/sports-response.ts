@@ -104,7 +104,7 @@ function containsReasoning(answer: string): boolean {
 }
 
 function containsUncertainty(answer: string): boolean {
-  return /(?:не\s+(?:является\s+)?гарант|ничего\s+не\s+гарант|риск|неопредел|низк(?:ая|ой)\s+уверенност|коэффициент\w*\s+(?:могут?|может)\s+измен|что\s+(?:может\s+решить|решит)\s+исход|решающ(?:ий|ая)\s+фактор|nothing\s+is\s+guaranteed|not\s+a\s+guarantee|odds\s+(?:can|may)\s+(?:move|change)|\brisk\b|uncertain|low\s+confidence|what\s+(?:can\s+)?decides?|decisive\s+factor|no\s+(?:es\s+una\s+)?garant[ií]a|no\s+garantiza|riesgo|incertidumbre|cuotas?\s+pueden?\s+(?:cambiar|variar)|keine\s+garantie|nicht\s+garantiert|garantiert\s+nicht|risiko|unsicherheit|quoten\s+k[öo]nnen\s+sich\s+[äa]ndern|aucune\s+garantie|ne\s+garantit\s+pas|pas\s+garanti|risque|incertitude|cotes?\s+peuvent\s+(?:changer|[ée]voluer)|n[aã]o\s+(?:é|e)\s+(?:uma\s+)?garantia|n[aã]o\s+garante|risco|incerteza|(?:odds|cota[cç][oõ]es?)\s+podem\s+mudar|garanti\s+de[ğg]il|garanti\s+etmez|belirsizlik|oranlar\s+de[ğg]i[şs]ebilir)/iu.test(
+  return /(?:не\s+(?:является\s+)?гарант|ничего\s+не\s+гарант|риск|неопредел|низк(?:ая|ой)\s+уверенност|не\s+списывать|коэффициент\w*\s+(?:могут?|может)\s+измен|что\s+(?:может\s+решить|решит)\s+исход|решающ(?:ий|ая)\s+фактор|nothing\s+is\s+guaranteed|not\s+a\s+guarantee|odds\s+(?:can|may)\s+(?:move|change)|\brisk\b|uncertain|low\s+confidence|cannot\s+be\s+written\s+off|can't\s+be\s+written\s+off|what\s+(?:can\s+)?decides?|decisive\s+factor|no\s+(?:es\s+una\s+)?garant[ií]a|no\s+garantiza|riesgo|incertidumbre|cuotas?\s+pueden?\s+(?:cambiar|variar)|keine\s+garantie|nicht\s+garantiert|garantiert\s+nicht|risiko|unsicherheit|quoten\s+k[öo]nnen\s+sich\s+[äa]ndern|aucune\s+garantie|ne\s+garantit\s+pas|pas\s+garanti|risque|incertitude|cotes?\s+peuvent\s+(?:changer|[ée]voluer)|n[aã]o\s+(?:é|e)\s+(?:uma\s+)?garantia|n[aã]o\s+garante|risco|incerteza|(?:odds|cota[cç][oõ]es?)\s+podem\s+mudar|garanti\s+de[ğg]il|garanti\s+etmez|belirsizlik|oranlar\s+de[ğg]i[şs]ebilir)/iu.test(
     answer,
   )
 }
@@ -354,7 +354,7 @@ export function sportsAnalysisRepairInstructions(issues: SportsAnalysisIssue[]):
       "Give the independent AiCarry model probabilities for every mutually exclusive outcome; copy them exactly from the formula result and make the displayed percentages sum to 100%.",
     reasoning:
       "Explain the estimate using verified strength, form, efficiency, lineup/injury, rest/venue and matchup evidence when available; do not use bookmaker prices as sporting evidence.",
-    uncertainty: "End with either one compact factual 'What decides the outcome' condition or a brief uncertainty statement. Never use generic 'key risk' boilerplate.",
+    uncertainty: "End with either one compact factual 'What decides the outcome' condition or a concise factual section explaining why the opponent cannot be written off. Never use generic risk boilerplate.",
   }
   return issues.map((issue) => requirements[issue]).join("\n")
 }
