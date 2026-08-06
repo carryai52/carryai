@@ -3,7 +3,7 @@ import { z } from "zod"
 import { summarizeH2HMarket } from "./odds"
 import { formatEventTime, isValidIanaTimeZone } from "../localization"
 import { FIXTURE_IDENTITY_EVIDENCE_SOURCE } from "./forecast-engine"
-import { calculateServerForecast } from "./statistical-forecast-service"
+import { getTheSportsDbTeamSnapshot } from "./the-sports-db"
 import { formatOddsApiTimestamp, normalizeUpcomingEvents, type UpcomingSport } from "./upcoming-events"
 
 const toolTimeoutMs = Math.min(Math.max(Number(process.env.CARRY_TOOL_TIMEOUT_MS) || 10_000, 2_000), 30_000)
@@ -84,6 +84,11 @@ export interface DailyFixture {
   round: string | null
   home: { id: number | null; name: string | null }
   away: { id: number | null; name: string | null }
+}
+
+export interface FootballDailyScheduleInput {
+  date: string
+  timezone: string
 }
 
 export function normalizeDailyFixtures(
@@ -177,6 +182,57 @@ export function rankDailySlateMatches<T extends UnknownRecord>(matches: T[], lim
         (Number.isFinite(rightTime) ? rightTime : Number.MAX_SAFE_INTEGER)
     })
     .slice(0, boundedLimit)
+}
+
+function serverConfirmedDailyFootballMatch(fixture: DailyFixture) {
+  const startsAt = fixture.date ? Date.parse(fixture.date) : Number.NaN
+  const isUpcoming =
+    ["NS", "TBD"].includes(fixture.status ?? "") &&
+    Number.isFinite(startsAt) &&
+    startsAt > Date.now()
+
+  return {
+    // These fields come only from the server-confirmed API-Football fixture.
+    // The route can therefore freeze a daily-match forecast before LLM
+    // generation instead of asking the model to select and calculate it.
+    eventId: fixture.id === null ? null : String(fixture.id),
+    sport: "Soccer",
+    sportKey: "soccer_api_football",
+    fixtureId: fixture.id,
+    startTime: fixture.date,
+    localTime: fixture.localTime,
+    status: fixture.status,
+    isUpcoming,
+    leagueId: fixture.leagueId,
+    tournament: fixture.tournament,
+    country: fixture.country,
+    round: fixture.round,
+    home: fixture.home,
+    away: fixture.away,
+  }
+}
+
+function serverConfirmedFallbackDailyFootballMatch(fixture: UnknownRecord): UnknownRecord {
+  const rawId = fixture.fixtureId ?? fixture.eventId ?? fixture.id
+  const eventId = typeof rawId === "string"
+    ? rawId.trim()
+    : typeof rawId === "number" && Number.isFinite(rawId)
+      ? String(rawId)
+      : ""
+  const startsAt = Date.parse(String(fixture.startTime ?? ""))
+  const isUpcoming = fixture.isUpcoming === true && Number.isFinite(startsAt) && startsAt > Date.now()
+
+  return {
+    ...fixture,
+    eventId: eventId || null,
+    sport: "Soccer",
+    // This is an internal server-side provider key, deliberately not an
+    // API-Football soccer_ key: the fallback event is confirmed by
+    // TheSportsDB and must use the generic model instead of re-running the
+    // unavailable API-Football resolver.
+    sportKey: "sportsdb_soccer",
+    isUpcoming,
+  }
 }
 
 function isCompletedFootballFixture(entry: UnknownRecord): boolean {
@@ -591,23 +647,24 @@ function buildFallbackDailySlate(args: {
   fallback: FallbackDailyFootballResult
 }): UnknownRecord {
   const { date, timezone, primaryError, fallback } = args
+  const confirmedMatches = fallback.matches.map(serverConfirmedFallbackDailyFootballMatch)
   const leagues = new Set(
-    fallback.matches.map((match) => `${String(match.country ?? "")}:${String(match.tournament ?? "")}`),
+    confirmedMatches.map((match) => `${String(match.country ?? "")}:${String(match.tournament ?? "")}`),
   )
-  const upcomingFixtures = fallback.matches.filter((match) => match.isUpcoming === true).length
-  const returnedMatches = rankDailySlateMatches(fallback.matches)
-  const crossCheckedEmpty = !primaryError && fallback.complete && fallback.matches.length === 0
+  const upcomingFixtures = confirmedMatches.filter((match) => match.isUpcoming === true).length
+  const returnedMatches = rankDailySlateMatches(confirmedMatches)
+  const crossCheckedEmpty = !primaryError && fallback.complete && confirmedMatches.length === 0
 
   return {
     ...provenance("TheSportsDB"),
     forecastEvidenceSource: FIXTURE_IDENTITY_EVIDENCE_SOURCE,
     date,
     timezone,
-    totalFixtures: fallback.matches.length,
-    leagueCount: fallback.matches.length > 0 ? leagues.size : 0,
+    totalFixtures: confirmedMatches.length,
+    leagueCount: confirmedMatches.length > 0 ? leagues.size : 0,
     upcomingFixtures,
     pricedFixtures: 0,
-    unpricedFixtures: fallback.matches.length,
+    unpricedFixtures: confirmedMatches.length,
     returnedFixtures: returnedMatches.length,
     matchesTruncated: returnedMatches.length < fallback.matches.length,
     oddsPages: { loaded: 0, attempted: 0, available: 0, complete: false },
@@ -629,54 +686,76 @@ function buildFallbackDailySlate(args: {
 }
 
 export async function searchAnyTeamData({ teamName, timeoutMs = toolTimeoutMs }: { teamName: string; timeoutMs?: number }) {
-  const deadline = Date.now() + Math.min(Math.max(timeoutMs, 1_000), toolTimeoutMs)
-  const signal = () => AbortSignal.timeout(Math.max(500, deadline - Date.now()))
+  const deadlineMs = Math.min(Math.max(timeoutMs, 1_000), toolTimeoutMs)
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    const res = await fetch(
-      `https://www.thesportsdb.com/api/v1/json/3/searchteams.php?t=${encodeURIComponent(teamName)}`,
-      { cache: "no-store", signal: signal() },
-    )
-    if (!res.ok) return { error: `TheSportsDB status ${res.status}` }
-    const data = (await res.json()) as { teams?: Array<Record<string, unknown>> | null }
-    if (!data.teams) return { info: "Team not found in TheSportsDB" }
-    const team = data.teams[0]
-    const eventsRes = await fetch(`https://www.thesportsdb.com/api/v1/json/3/eventslast.php?id=${team.idTeam}`, {
-      cache: "no-store",
-      signal: signal(),
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error("TheSportsDB context timeout")), deadlineMs)
     })
-    const events = eventsRes.ok ? ((await eventsRes.json()) as { results?: unknown }) : null
+    const snapshot = await Promise.race([getTheSportsDbTeamSnapshot(teamName), timeout])
+    if (!snapshot) return { info: "Team not found in TheSportsDB" }
     return {
       ...provenance("TheSportsDB"),
       team: {
-        name: team.strTeam,
-        sport: team.strSport,
-        league: team.strLeague,
-        logo: typeof team.strBadge === "string" && team.strBadge.trim()
-          ? team.strBadge.trim()
-          : typeof team.strLogo === "string" && team.strLogo.trim()
-            ? team.strLogo.trim()
-            : null,
+        name: snapshot.team.name,
+        sport: snapshot.team.sport,
+        league: snapshot.team.league,
+        logo: snapshot.team.logo ?? null,
       },
-      recentEvents: events?.results ?? [],
+      recentEvents: snapshot.recentEvents,
     }
   } catch (e) {
     return { error: e instanceof Error ? e.message : "fetch failed" }
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
+/**
+ * Server-side daily football resolver shared by the chat route and the LLM
+ * tool. Prediction requests use it before generation so the selected fixture
+ * is confirmed independently of the model.
+ */
+export async function getFootballDailyScheduleData({
+  date,
+  timezone,
+}: FootballDailyScheduleInput): Promise<UnknownRecord> {
+  const encodedDate = encodeURIComponent(date)
+  const encodedTimeZone = encodeURIComponent(timezone)
+  const fixturesData = await fetchWithKeyRotation(
+    (key) => ({
+      url: `https://v3.football.api-sports.io/fixtures?date=${encodedDate}&timezone=${encodedTimeZone}`,
+      headers: { "x-apisports-key": key },
+    }),
+    "API_SPORTS_KEY",
+  )
+  const fixturesError = apiFootballError(fixturesData, "Daily football fixtures unavailable")
+  const daily = fixturesError
+    ? { total: 0, leagueCount: 0, leagues: [] as string[], fixtures: [] as DailyFixture[] }
+    : normalizeDailyFixtures(fixturesData, { timeZone: timezone })
+  if (daily.total === 0) {
+    const fallback = await fetchTheSportsDbDailyFootball(date, timezone)
+    return buildFallbackDailySlate({ date, timezone, primaryError: fixturesError, fallback })
+  }
+
+  const allMatches = daily.fixtures.map(serverConfirmedDailyFootballMatch)
+  const matches = rankDailySlateMatches(allMatches)
+  return {
+    ...provenance("API-Football"),
+    forecastEvidenceSource: FIXTURE_IDENTITY_EVIDENCE_SOURCE,
+    date,
+    timezone,
+    marketIndependent: true,
+    totalFixtures: daily.total,
+    leagueCount: daily.leagueCount,
+    upcomingFixtures: allMatches.filter((match) => match.isUpcoming).length,
+    returnedFixtures: matches.length,
+    matchesTruncated: matches.length < allMatches.length,
+    matches,
   }
 }
 
 export const sportsTools = {
-  calculateAiCarryForecast: tool({
-    description:
-      "Calculate Carry's server-side statistical forecast for an exact future fixture. This is the only prediction calculator. It accepts fixture identity only: no factor scores, probabilities, quality values, bookmaker data or evidence notes may be supplied by the language model. For football it resolves server data, builds Elo/form/attack/defence features and derives 1X2 from an expected-goals Poisson score distribution. For other sports it uses server-collected completed results and an Elo rating model. Call only after an exact isUpcoming=true non-market fixture has been resolved. Copy startTime, home and away exactly from that fixture, then quote the returned probabilities exactly.",
-    inputSchema: z.object({
-      eventId: z.string().min(1).max(120).describe("Exact event/fixture ID copied from a prior non-market schedule result"),
-      home: z.string().min(1).describe("First participant exactly as named in the verified fixture"),
-      away: z.string().min(1).describe("Second participant exactly as named in the verified fixture"),
-      startTime: z.string().min(10).max(80).describe("Exact ISO start time copied from the verified fixture"),
-    }).strict(),
-    execute: async (input) => calculateServerForecast(input),
-  }),
-
   searchEsportsMatches: tool({
     description:
       "Search upcoming and recent esports matches (CS2, Dota 2, LoL, Valorant) for one or two teams via PandaScore, with kickoff rendered in the user's timezone. Use this FIRST for any esports query to find the exact match.",
@@ -862,52 +941,7 @@ export const sportsTools = {
       date: isoDateSchema.describe("Local calendar date in YYYY-MM-DD format"),
       timezone: timeZoneSchema.describe("User's IANA timezone"),
     }),
-    execute: async ({ date, timezone }) => {
-      const encodedDate = encodeURIComponent(date)
-      const encodedTimeZone = encodeURIComponent(timezone)
-      const fixturesData = await fetchWithKeyRotation(
-        (key) => ({
-          url: `https://v3.football.api-sports.io/fixtures?date=${encodedDate}&timezone=${encodedTimeZone}`,
-          headers: { "x-apisports-key": key },
-        }),
-        "API_SPORTS_KEY",
-      )
-      const fixturesError = apiFootballError(fixturesData, "Daily football fixtures unavailable")
-      const daily = fixturesError
-        ? { total: 0, leagueCount: 0, leagues: [] as string[], fixtures: [] as DailyFixture[] }
-        : normalizeDailyFixtures(fixturesData, { timeZone: timezone })
-      if (daily.total === 0) {
-        const fallback = await fetchTheSportsDbDailyFootball(date, timezone)
-        return buildFallbackDailySlate({ date, timezone, primaryError: fixturesError, fallback })
-      }
-      const allMatches = daily.fixtures.map((fixture) => ({
-        fixtureId: fixture.id,
-        startTime: fixture.date,
-        localTime: fixture.localTime,
-        status: fixture.status,
-        isUpcoming: fixture.status === "NS" || fixture.status === "TBD",
-        leagueId: fixture.leagueId,
-        tournament: fixture.tournament,
-        country: fixture.country,
-        round: fixture.round,
-        home: fixture.home,
-        away: fixture.away,
-      }))
-      const matches = rankDailySlateMatches(allMatches)
-      return {
-        ...provenance("API-Football"),
-        forecastEvidenceSource: FIXTURE_IDENTITY_EVIDENCE_SOURCE,
-        date,
-        timezone,
-        marketIndependent: true,
-        totalFixtures: daily.total,
-        leagueCount: daily.leagueCount,
-        upcomingFixtures: allMatches.filter((match) => match.isUpcoming).length,
-        returnedFixtures: matches.length,
-        matchesTruncated: matches.length < allMatches.length,
-        matches,
-      }
-    },
+    execute: getFootballDailyScheduleData,
   }),
 
   getFootballDailySlate: tool({

@@ -15,16 +15,20 @@ import {
   rebuildModelMetrics,
   saveHistoryImportProgress,
 } from "./model-store"
+import { getTheSportsDbTeamSnapshot } from "./the-sports-db"
 
 type UnknownRecord = Record<string, unknown>
 
 const API_FOOTBALL_BASE_URL = "https://v3.football.api-sports.io"
-const THE_SPORTS_DB_BASE_URL = "https://www.thesportsdb.com/api/v1/json/3"
 const serviceTimeoutMs = Math.min(Math.max(Number(process.env.CARRY_STAT_MODEL_TIMEOUT_MS) || 9_000, 2_000), 20_000)
 const fixtureStartToleranceMs = 36 * 60 * 60_000
 
 export interface ServerForecastRequest {
   eventId: string
+  /** Server-confirmed sport group copied from the resolved upcoming event. */
+  sport: string
+  /** Server-confirmed Odds API key copied from the resolved upcoming event. */
+  sportKey: string
   home: string
   away: string
   startTime: string
@@ -423,54 +427,34 @@ interface SportsDbTeamHistory {
 }
 
 async function fetchTheSportsDbTeamHistory(name: string): Promise<SportsDbTeamHistory | null> {
-  try {
-    const searchResponse = await fetch(`${THE_SPORTS_DB_BASE_URL}/searchteams.php?t=${encodeURIComponent(name)}`, {
-      cache: "no-store",
-      signal: AbortSignal.timeout(serviceTimeoutMs),
-    })
-    if (!searchResponse.ok) return null
-    const searchData = asRecord(await searchResponse.json())
-    const teams = Array.isArray(searchData.teams) ? searchData.teams.map(asRecord) : []
-    const selected = teams.find((team) => sameTeam(team.strTeam, name)) ?? teams[0]
-    const id = typeof selected?.idTeam === "string" ? selected.idTeam : ""
-    const teamName = typeof selected?.strTeam === "string" ? selected.strTeam : name
-    if (!id) return null
-    const eventsResponse = await fetch(`${THE_SPORTS_DB_BASE_URL}/eventslast.php?id=${encodeURIComponent(id)}`, {
-      cache: "no-store",
-      signal: AbortSignal.timeout(serviceTimeoutMs),
-    })
-    if (!eventsResponse.ok) return { team: { id, name: teamName }, history: [] }
-    const eventsData = asRecord(await eventsResponse.json())
-    const results = Array.isArray(eventsData.results) ? eventsData.results.map(asRecord) : []
-    const history = results.flatMap((event): HistoricalFootballMatch[] => {
-      const idEvent = typeof event.idEvent === "string" ? event.idEvent : ""
-      const kickoffAt = typeof event.strTimestamp === "string"
-        ? event.strTimestamp
-        : typeof event.dateEvent === "string"
-          ? `${event.dateEvent}T12:00:00Z`
-          : ""
-      const homeGoals = finiteNumber(event.intHomeScore)
-      const awayGoals = finiteNumber(event.intAwayScore)
-      const homeTeamId = typeof event.idHomeTeam === "string" ? event.idHomeTeam : normalized(event.strHomeTeam)
-      const awayTeamId = typeof event.idAwayTeam === "string" ? event.idAwayTeam : normalized(event.strAwayTeam)
-      if (!idEvent || !kickoffAt || homeGoals === null || awayGoals === null || !homeTeamId || !awayTeamId) return []
-      return [{
-        id: idEvent,
-        kickoffAt,
-        homeTeamId,
-        awayTeamId,
-        homeGoals,
-        awayGoals,
-        homeTeamName: typeof event.strHomeTeam === "string" ? event.strHomeTeam : homeTeamId,
-        awayTeamName: typeof event.strAwayTeam === "string" ? event.strAwayTeam : awayTeamId,
-        provider: "TheSportsDB",
-        status: "finished",
-      }]
-    })
-    return { team: { id, name: teamName }, history }
-  } catch {
-    return null
-  }
+  const snapshot = await getTheSportsDbTeamSnapshot(name)
+  if (!snapshot) return null
+  const history = snapshot.recentEvents.flatMap((event): HistoricalFootballMatch[] => {
+    const idEvent = typeof event.idEvent === "string" ? event.idEvent : ""
+    const kickoffAt = typeof event.strTimestamp === "string"
+      ? event.strTimestamp
+      : typeof event.dateEvent === "string"
+        ? `${event.dateEvent}T12:00:00Z`
+        : ""
+    const homeGoals = finiteNumber(event.intHomeScore)
+    const awayGoals = finiteNumber(event.intAwayScore)
+    const homeTeamId = typeof event.idHomeTeam === "string" ? event.idHomeTeam : normalized(event.strHomeTeam)
+    const awayTeamId = typeof event.idAwayTeam === "string" ? event.idAwayTeam : normalized(event.strAwayTeam)
+    if (!idEvent || !kickoffAt || homeGoals === null || awayGoals === null || !homeTeamId || !awayTeamId) return []
+    return [{
+      id: idEvent,
+      kickoffAt,
+      homeTeamId,
+      awayTeamId,
+      homeGoals,
+      awayGoals,
+      homeTeamName: typeof event.strHomeTeam === "string" ? event.strHomeTeam : homeTeamId,
+      awayTeamName: typeof event.strAwayTeam === "string" ? event.strAwayTeam : awayTeamId,
+      provider: "TheSportsDB",
+      status: "finished",
+    }]
+  })
+  return { team: { id: snapshot.team.id, name: snapshot.team.name }, history }
 }
 
 async function collectGenericForecast(request: ServerForecastRequest): Promise<AiCarryForecast> {
@@ -488,12 +472,13 @@ async function collectGenericForecast(request: ServerForecastRequest): Promise<A
     history,
     sources: [{ source: "TheSportsDB", detail: "completed team results" }],
   })
-  const forecast = await applyStoredCalibration(rawForecast, { sport: "other" })
+  const sport = normalized(request.sport) || "other"
+  const forecast = await applyStoredCalibration(rawForecast, { sport })
   try {
     await persistStatisticalForecast({
       forecast,
       history,
-      sport: "other",
+      sport,
       kickoffAt: request.startTime,
     })
   } catch (error) {
@@ -503,19 +488,25 @@ async function collectGenericForecast(request: ServerForecastRequest): Promise<A
 }
 
 /**
- * The only forecast entry point exposed to a language model. Its payload has
- * no factor scores, quality values, probabilities, odds or market features.
+ * Server-only forecast entry point. The route calls it only after it has
+ * independently confirmed an upcoming event and copied its sport metadata.
  */
 export async function calculateServerForecast(request: ServerForecastRequest): Promise<AiCarryForecast> {
-  if (!request.eventId.trim() || !request.home.trim() || !request.away.trim() || request.home === request.away) {
+  if (
+    !request.eventId.trim() || !request.sport.trim() || !request.sportKey.trim() ||
+    !request.home.trim() || !request.away.trim() || request.home === request.away
+  ) {
     throw new Error("server_forecast_identity_invalid")
   }
-  // Sport selection is server-resolved. A language model cannot choose the
-  // probability model by supplying a format flag.
-  const football = await collectFootballForecast(request)
-  if (football.forecast) return football.forecast
-  if (football.recognizedFootball) {
-    throw new Error("football_statistical_data_unavailable")
+  // API-Football is only a soccer provider. A confirmed sportKey makes this
+  // dispatch deterministic, so WNBA and every non-soccer event skip all
+  // football lookups instead of consuming the model's answer budget.
+  if (request.sportKey.trim().toLocaleLowerCase("en").startsWith("soccer_")) {
+    const football = await collectFootballForecast(request)
+    if (football.forecast) return football.forecast
+    if (football.recognizedFootball) {
+      throw new Error("football_statistical_data_unavailable")
+    }
   }
   return collectGenericForecast(request)
 }

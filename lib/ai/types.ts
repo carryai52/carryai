@@ -27,6 +27,7 @@ export interface ProgressData {
 export interface MatchSummaryData {
   eventId: string
   sport?: string
+  sportKey?: string
   tournament?: string
   startTime?: string
   localStart?: string

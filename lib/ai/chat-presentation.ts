@@ -124,6 +124,7 @@ export function buildMatchSummaryData(
   return {
     eventId: forecast.eventId,
     sport: textValue(event.sport) ?? textValue(event.sportKey) ?? toolSport,
+    sportKey: textValue(event.sportKey),
     tournament: textValue(event.tournament) ?? textValue(event.league),
     startTime: textValue(event.startTime),
     localStart: textValue(event.localStart) ?? textValue(event.localTime),

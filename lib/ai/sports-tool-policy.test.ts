@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 import {
   allowedSportsTools,
+  canFinishSportsAnalysis,
   collectEligibleUpcomingEventIds,
   createSportsToolEvidence,
   evidenceAuthorizesUpcomingEvent,
@@ -19,33 +20,44 @@ describe("sports tool access policy", () => {
     expect(allowedSportsTools(tools, {
       analysis: true,
       resolvedEventSeen: false,
-      forecastCalled: false,
+      forecastReady: false,
       allowMarketComparison: true,
     })).toEqual(["searchUpcomingEvents"])
   })
 
-  it("allows the independent forecast but not market data after event resolution", () => {
+  it("keeps the statistical forecast out of LLM tools after event resolution", () => {
     expect(allowedSportsTools(tools, {
       analysis: true,
       resolvedEventSeen: true,
-      forecastCalled: false,
+      forecastReady: false,
       allowMarketComparison: true,
-    })).toEqual(["calculateAiCarryForecast"])
+    })).toEqual([])
   })
 
   it("allows market tools only after a frozen forecast and an explicit comparison request", () => {
     expect(allowedSportsTools(tools, {
       analysis: true,
       resolvedEventSeen: true,
-      forecastCalled: true,
+      forecastReady: true,
       allowMarketComparison: false,
     })).not.toContain("getMatchOdds")
     expect(allowedSportsTools(tools, {
       analysis: true,
       resolvedEventSeen: true,
-      forecastCalled: true,
+      forecastReady: true,
       allowMarketComparison: true,
     })).toEqual(["getMatchOdds", "getFootballDailySlate"])
+  })
+
+  it("lets a frozen server forecast finish LLM generation without calculateAiCarryForecast", () => {
+    const frozenServerForecast = {
+      analysis: true,
+      resolvedEventSeen: true,
+      forecastReady: true,
+      allowMarketComparison: false,
+    }
+    expect(canFinishSportsAnalysis(frozenServerForecast)).toBe(true)
+    expect(allowedSportsTools(tools, frozenServerForecast)).toEqual([])
   })
 
   it("authorizes only an exact explicitly-upcoming fixture from a non-market resolver", () => {
@@ -80,13 +92,13 @@ describe("sports tool access policy", () => {
     expect(allowedSportsTools(tools, {
       analysis: true,
       resolvedEventSeen: true,
-      forecastCalled: true,
+      forecastReady: true,
       allowMarketComparison: false,
     })).not.toContain("calculateAiCarryForecast")
     expect(allowedSportsTools(tools, {
       analysis: true,
       resolvedEventSeen: true,
-      forecastCalled: true,
+      forecastReady: true,
       allowMarketComparison: true,
     })).not.toContain("calculateAiCarryForecast")
   })

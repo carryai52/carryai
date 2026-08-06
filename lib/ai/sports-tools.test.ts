@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import {
   filterOddsEventsByTeam,
   formatKickoffForTimeZone,
+  getFootballDailyScheduleData,
   normalizeDailyFixtures,
   normalizeHeadToHead,
   normalizeTheSportsDbDailyEvents,
@@ -22,20 +23,8 @@ afterEach(() => {
 })
 
 describe("sports provider normalization", () => {
-  it("does not let the language model choose a forecast model or numeric factors", () => {
-    const schema = sportsTools.calculateAiCarryForecast.inputSchema as unknown as {
-      safeParse: (value: unknown) => { success: boolean }
-    }
-    const identity = {
-      eventId: "fixture-1",
-      home: "Home FC",
-      away: "Away FC",
-      startTime: "2031-08-19T12:00:00Z",
-    }
-
-    expect(schema.safeParse(identity).success).toBe(true)
-    expect(schema.safeParse({ ...identity, format: "football_1x2" }).success).toBe(false)
-    expect(schema.safeParse({ ...identity, home: 0.8, away: 0.2, quality: 0.9 }).success).toBe(false)
+  it("does not expose the server forecast calculation as an LLM tool", () => {
+    expect("calculateAiCarryForecast" in sportsTools).toBe(false)
   })
 
   it("keeps the complete date-wide fixture count across leagues", () => {
@@ -173,24 +162,24 @@ describe("sports provider normalization", () => {
     })
     vi.stubGlobal("fetch", fetchMock)
 
-    const execute = sportsTools.getFootballDailySlate.execute
-    expect(execute).toBeTypeOf("function")
-    const run = execute as unknown as (
-      input: { date: string; timezone: string },
-      options: { toolCallId: string; messages: []; abortSignal: AbortSignal },
-    ) => Promise<{
+    const result = await getFootballDailyScheduleData({
+      date: "2031-08-19",
+      timezone: "Asia/Qyzylorda",
+    }) as {
       totalFixtures: number
       fallback: { used: boolean; coverage: string }
-      matches: Array<{ home: { name: string }; away: { name: string } }>
-    }>
-    const result = await run(
-      { date: "2031-08-19", timezone: "Asia/Qyzylorda" },
-      { toolCallId: "test-daily-fallback", messages: [], abortSignal: new AbortController().signal },
-    )
+      matches: Array<{ eventId: string; sport: string; sportKey: string; home: { name: string }; away: { name: string } }>
+    }
 
     expect(result.totalFixtures).toBeGreaterThan(0)
     expect(result.fallback).toMatchObject({ used: true, coverage: "partial" })
-    expect(result.matches[0]).toMatchObject({ home: { name: "Alpha FC" }, away: { name: "Beta FC" } })
+    expect(result.matches[0]).toMatchObject({
+      eventId: "fallback-1",
+      sport: "Soccer",
+      sportKey: "sportsdb_soccer",
+      home: { name: "Alpha FC" },
+      away: { name: "Beta FC" },
+    })
   })
 
   it("returns an authorizable upcoming event shape from the 30-day cross-sport resolver", async () => {

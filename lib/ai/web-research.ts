@@ -11,6 +11,7 @@ const MAX_BRAVE_EXCERPT_CHARS = 1_200
 // research well inside the route's 45-second analysis budget. If focused
 // passes time out, the remaining budget is reserved for the broad retry.
 export const SPORTS_WEB_RESEARCH_BUDGET_MS = 15_000
+export const MEDIUM_SPORTS_WEB_RESEARCH_BUDGET_MS = 5_000
 const SPORTS_WEB_RESEARCH_ATTEMPT_MS = 8_000
 const BRAVE_SEARCH_ENDPOINT = "https://api.search.brave.com/res/v1/web/search"
 
@@ -32,7 +33,12 @@ const RESEARCH_PASSES = [
   },
 ] as const
 
-const researchInFlight = new Map<string, Promise<SportsWebResearch | null>>()
+interface InFlightSportsResearch {
+  research: SportsWebResearch | null
+  unavailableError?: Error
+}
+
+const researchInFlight = new Map<string, Promise<InFlightSportsResearch>>()
 
 export type SportsWebResearchQueryKind = "general" | "factual-sports" | "analysis"
 
@@ -74,8 +80,10 @@ interface GroundedSearchRequest {
   query: string
 }
 
-interface SportsWebResearchDependencies {
+export interface SportsWebResearchDependencies {
   now?: () => Date
+  /** Called when Brave cannot provide research; callers may continue independently. */
+  onUnavailable?: (error: unknown) => void
   readCachedResearch?: (cacheKey: string, now: Date) => Promise<SportsWebResearch | null>
   runGroundedSearch?: (request: GroundedSearchRequest, signal?: AbortSignal) => Promise<GroundedSearchResult>
   writeCachedResearch?: (cacheKey: string, research: SportsWebResearch, expiresAt: Date) => Promise<void>
@@ -332,7 +340,14 @@ function mergeResearchPasses(results: GroundedResearchPassResult[]): SportsWebRe
   }
 }
 
-async function runWithResearchDeadline<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+function researchBudgetMs(input: Pick<SportsWebResearchInput, "mode">): number {
+  return input.mode === "medium" ? MEDIUM_SPORTS_WEB_RESEARCH_BUDGET_MS : SPORTS_WEB_RESEARCH_BUDGET_MS
+}
+
+async function runWithResearchDeadline<T>(
+  run: (signal: AbortSignal) => Promise<T>,
+  budgetMs: number,
+): Promise<T> {
   const controller = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
   const deadline = new Promise<never>((_resolve, reject) => {
@@ -340,7 +355,7 @@ async function runWithResearchDeadline<T>(run: (signal: AbortSignal) => Promise<
       const error = new Error("Grounded research timed out")
       reject(error)
       controller.abort(error)
-    }, SPORTS_WEB_RESEARCH_BUDGET_MS)
+    }, budgetMs)
   })
 
   try {
@@ -375,10 +390,14 @@ export async function researchSportsWebContext(
   const researchKey = input.cacheKey ? `${RESEARCH_PROVIDER}:${input.cacheKey}` : undefined
   if (researchKey) {
     const running = researchInFlight.get(researchKey)
-    if (running) return running
+    if (running) {
+      const result = await running
+      if (result.unavailableError) dependencies.onUnavailable?.(result.unavailableError)
+      return result.research
+    }
   }
 
-  const execute = async (): Promise<SportsWebResearch | null> => {
+  const execute = async (): Promise<InFlightSportsResearch> => {
     try {
       const results = await runWithResearchDeadline(async (signal) => {
         const queries = buildBraveSportsResearchQueries(input)
@@ -410,9 +429,9 @@ export async function researchSportsWebContext(
 
         const failure = settled.find((result) => result.status === "rejected")
         throw failure?.reason ?? new Error("Grounded research returned no usable passes")
-      })
+      }, researchBudgetMs(input))
       const research = mergeResearchPasses(results)
-      if (!research.summary) return null
+      if (!research.summary) return { research: null }
 
       if (input.cacheKey && writeCachedResearch) {
         try {
@@ -421,10 +440,13 @@ export async function researchSportsWebContext(
           console.warn("[aicarry:web-research] Match cache write unavailable", error instanceof Error ? error.message : error)
         }
       }
-      return research
+      return { research }
     } catch (error) {
       console.warn("[aicarry:web-research] Grounded research unavailable", error instanceof Error ? error.message : error)
-      return null
+      const unavailableError = new Error(
+        `provider_unavailable:web_research:${error instanceof Error ? error.message : String(error)}`,
+      )
+      return { research: null, unavailableError }
     }
   }
 
@@ -436,5 +458,7 @@ export async function researchSportsWebContext(
     })
   }
 
-  return pending
+  const result = await pending
+  if (result.unavailableError) dependencies.onUnavailable?.(result.unavailableError)
+  return result.research
 }

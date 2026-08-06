@@ -14,6 +14,14 @@ export interface SportsToolEvidenceEntry {
   output: unknown
 }
 
+export interface SportsAnalysisToolState {
+  analysis: boolean
+  resolvedEventSeen: boolean
+  /** A server-calculated frozen forecast was seeded before LLM generation. */
+  forecastReady: boolean
+  allowMarketComparison: boolean
+}
+
 interface EligibleUpcomingEvent {
   id: string
   home: string
@@ -162,21 +170,27 @@ export function evidenceAuthorizesUpcomingForecast(
   })
 }
 
+/** A frozen server forecast is sufficient for the LLM to produce final text. */
+export function canFinishSportsAnalysis(state: Readonly<SportsAnalysisToolState>): boolean {
+  return !state.analysis || (state.resolvedEventSeen && state.forecastReady)
+}
+
 export function allowedSportsTools<T extends string>(
   allTools: readonly T[],
-  state: Readonly<{
-    analysis: boolean
-    resolvedEventSeen: boolean
-    forecastCalled: boolean
-    allowMarketComparison: boolean
-  }>,
+  state: Readonly<SportsAnalysisToolState>,
 ): T[] {
   if (!state.analysis) return [...allTools]
 
-  const nonMarket = allTools.filter((name) => !isSportsMarketTool(name))
-  if (!state.resolvedEventSeen) return nonMarket.filter((name) => name !== SPORTS_FORECAST_TOOL_NAME)
+  // The statistical forecast is calculated by the route immediately after a
+  // server-confirmed fixture is selected. It must never be an LLM tool call:
+  // the model has no authority to choose the sport metadata used by the
+  // calculation or to repeat an already frozen result.
+  const nonMarket = allTools.filter((name) =>
+    !isSportsMarketTool(name) && name !== SPORTS_FORECAST_TOOL_NAME,
+  )
+  if (!state.resolvedEventSeen) return nonMarket
   const afterResolution = nonMarket.filter((name) => name !== "searchUpcomingEvents")
-  if (!state.forecastCalled) return afterResolution
+  if (!state.forecastReady) return afterResolution
   const afterForecast = afterResolution.filter((name) => name !== SPORTS_FORECAST_TOOL_NAME)
   if (!state.allowMarketComparison) return afterForecast
   return allTools.filter((name) =>

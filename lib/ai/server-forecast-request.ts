@@ -1,0 +1,54 @@
+import type { ServerForecastRequest } from "./statistical-forecast-service"
+
+function textField(value: unknown) {
+  return typeof value === "string" ? value.trim() : ""
+}
+
+function identifierField(value: unknown) {
+  if (typeof value === "string") return value.trim()
+  return typeof value === "number" && Number.isFinite(value) ? String(value) : ""
+}
+
+function participantName(value: unknown) {
+  if (typeof value === "string") return value.trim()
+  if (!value || typeof value !== "object" || Array.isArray(value)) return ""
+  const record = value as Record<string, unknown>
+  return textField(record.name) || textField(record.teamName) || textField(record.displayName)
+}
+
+function eventParticipantNames(value: Record<string, unknown>) {
+  const direct = [
+    participantName(value.home),
+    participantName(value.away),
+    participantName(value.homeTeam),
+    participantName(value.awayTeam),
+  ]
+  const participants = Array.isArray(value.participants)
+    ? value.participants.map(participantName)
+    : []
+  return [...direct, ...participants].filter(Boolean)
+}
+
+/**
+ * Converts only a server-resolved, explicitly upcoming event into the input
+ * accepted by the statistical service. Browser hints and LLM tool arguments
+ * never reach this boundary.
+ */
+export function serverForecastRequestFromConfirmedEvent(event: unknown): ServerForecastRequest | null {
+  if (!event || typeof event !== "object" || Array.isArray(event)) return null
+  const record = event as Record<string, unknown>
+  if (record.isUpcoming !== true) return null
+
+  const eventId = identifierField(record.eventId)
+    || identifierField(record.fixtureId)
+    || identifierField(record.matchId)
+    || identifierField(record.id)
+  const sport = textField(record.sport)
+  const sportKey = textField(record.sportKey)
+  const startTime = textField(record.startTime)
+  const [home, away] = eventParticipantNames(record)
+  if (!eventId || !sport || !sportKey || !home || !away || home === away || !Number.isFinite(Date.parse(startTime))) {
+    return null
+  }
+  return { eventId, sport, sportKey, home, away, startTime }
+}

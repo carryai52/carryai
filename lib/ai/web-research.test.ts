@@ -4,6 +4,7 @@ import {
   extractResearchHighlights,
   isBraveSearchStorageAllowed,
   parseBraveSearchResults,
+  MEDIUM_SPORTS_WEB_RESEARCH_BUDGET_MS,
   researchSportsWebContext,
   SPORTS_WEB_RESEARCH_BUDGET_MS,
 } from "./web-research"
@@ -187,6 +188,24 @@ describe("sports web research", () => {
     expect(result).toBeNull()
   })
 
+  it("reports a shared Brave failure to every concurrent caller", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {})
+    const onFirstUnavailable = vi.fn()
+    const onSecondUnavailable = vi.fn()
+    const input = { ...analyticalInput, cacheKey: "fixture:shared-brave-failure" }
+    const runGroundedSearch = vi.fn().mockRejectedValue(new Error("quota"))
+
+    const [first, second] = await Promise.all([
+      researchSportsWebContext(input, { onUnavailable: onFirstUnavailable, runGroundedSearch }),
+      researchSportsWebContext(input, { onUnavailable: onSecondUnavailable, runGroundedSearch }),
+    ])
+
+    expect(first).toBeNull()
+    expect(second).toBeNull()
+    expect(onFirstUnavailable).toHaveBeenCalledTimes(1)
+    expect(onSecondUnavailable).toHaveBeenCalledTimes(1)
+  })
+
   it("retries one broad match query when every focused pass fails", async () => {
     const runGroundedSearch = vi.fn()
       .mockResolvedValueOnce({ text: "", sources: [] })
@@ -223,5 +242,20 @@ describe("sports web research", () => {
     await expect(pending).resolves.toBeNull()
     expect(SPORTS_WEB_RESEARCH_BUDGET_MS).toBeLessThanOrEqual(15_000)
     expect(researchSignal?.aborted).toBe(true)
+  })
+
+  it("limits Medium Brave research to five seconds without blocking the forecast path", async () => {
+    vi.useFakeTimers()
+    vi.spyOn(console, "warn").mockImplementation(() => {})
+    const runGroundedSearch = vi.fn(() => new Promise<{ text: string; sources: [] }>(() => {}))
+
+    const pending = researchSportsWebContext(
+      { ...analyticalInput, mode: "medium" },
+      { runGroundedSearch },
+    )
+    await vi.advanceTimersByTimeAsync(MEDIUM_SPORTS_WEB_RESEARCH_BUDGET_MS)
+
+    await expect(pending).resolves.toBeNull()
+    expect(MEDIUM_SPORTS_WEB_RESEARCH_BUDGET_MS).toBe(5_000)
   })
 })

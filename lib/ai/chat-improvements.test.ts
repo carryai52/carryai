@@ -106,11 +106,13 @@ describe("chat reliability improvements", () => {
     expect(routeSource).toContain("refundAnalysisReservation")
   })
 
-  it("uses the already loaded featured match without a degraded answer path", () => {
+  it("re-resolves a featured match on the server before freezing its forecast", () => {
     const routeSource = readFileSync(new URL("../../app/api/chat/route.ts", import.meta.url), "utf8")
     const chatAreaSource = readFileSync(new URL("../../components/chat-area.tsx", import.meta.url), "utf8")
     expect(routeSource).toContain("hintedFeaturedEvent.home")
     expect(routeSource).toContain("startTime: new Date(start).toISOString()")
+    expect(routeSource).toContain("sportKey: featuredMatchHint.sportKey")
+    expect(routeSource).toContain("serverForecastRequestFromConfirmedEvent(exactEvent)")
     expect(routeSource).toContain("forecastEvidenceSource: FIXTURE_IDENTITY_EVIDENCE_SOURCE")
     expect(chatAreaSource).toContain("home: featuredMatch.home")
     expect(chatAreaSource).toContain("startTime: featuredMatch.startTime")
