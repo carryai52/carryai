@@ -67,6 +67,13 @@ describe("chat reliability improvements", () => {
     expect(routeSource).toContain("SERVER-PREFETCHED TEAM CONTEXT")
     expect(routeSource).toContain("buildDegradedAnalysisAnswer")
   })
+
+  it("requires current web research in every analysis mode", () => {
+    const routeSource = readFileSync(new URL("../../app/api/chat/route.ts", import.meta.url), "utf8")
+    expect(routeSource).toContain("In EVERY analysis mode, use the supplied current web research")
+    expect(routeSource).toContain("use at least two relevant concrete facts from different excerpts")
+    expect(routeSource).toContain("CURRENT MULTI-SOURCE WEB RESEARCH — MANDATORY INPUT")
+  })
   it("replaces the retired OpenRouter slug without overriding a custom model", () => {
     expect(resolveOpenRouterModel(undefined)).toBe("openrouter/free")
     expect(resolveOpenRouterModel("meta-llama/llama-3.3-70b-instruct:free")).toBe("openrouter/free")
