@@ -173,6 +173,27 @@ describe("sports web research", () => {
     expect(result).toBeNull()
   })
 
+  it("retries one broad match query when every focused pass fails", async () => {
+    const runGroundedSearch = vi.fn()
+      .mockResolvedValueOnce({ text: "", sources: [] })
+      .mockResolvedValueOnce({ text: "", sources: [] })
+      .mockResolvedValueOnce({ text: "", sources: [] })
+      .mockResolvedValueOnce({
+        text: "Broad match preview and confirmed team update.",
+        sources: [{ title: "Match preview", url: "https://example.com/match" }],
+      })
+
+    const result = await researchSportsWebContext(
+      { ...analyticalInput, matchContext: "New York Mets — Los Angeles Dodgers, MLB, 2026-07-26" },
+      { runGroundedSearch },
+    )
+
+    expect(result?.summary).toContain("Broad match preview")
+    expect(runGroundedSearch).toHaveBeenCalledTimes(4)
+    expect(runGroundedSearch.mock.calls[3][0].query).toContain("New York Mets")
+    expect(runGroundedSearch.mock.calls[3][0].freshness).toBeUndefined()
+  })
+
   it("fails open at a bounded deadline well below the route duration", async () => {
     vi.useFakeTimers()
     vi.spyOn(console, "warn").mockImplementation(() => {})
@@ -186,7 +207,7 @@ describe("sports web research", () => {
     await vi.advanceTimersByTimeAsync(SPORTS_WEB_RESEARCH_BUDGET_MS)
 
     await expect(pending).resolves.toBeNull()
-    expect(SPORTS_WEB_RESEARCH_BUDGET_MS).toBeLessThanOrEqual(10_000)
+    expect(SPORTS_WEB_RESEARCH_BUDGET_MS).toBeLessThanOrEqual(15_000)
     expect(researchSignal?.aborted).toBe(true)
   })
 })

@@ -7,8 +7,11 @@ const MAX_RESEARCH_CHARS = 12_000
 const MAX_RESEARCH_PASS_CHARS = 4_000
 const MAX_BRAVE_RESULTS_PER_PASS = 6
 const MAX_BRAVE_EXCERPT_CHARS = 1_200
-export const SPORTS_WEB_RESEARCH_BUDGET_MS = 8_000
-const SPORTS_WEB_RESEARCH_ATTEMPT_MS = 5_000
+// Give the provider enough time for a cold serverless request, while keeping
+// research well inside the route's 45-second analysis budget. If focused
+// passes time out, the remaining budget is reserved for the broad retry.
+export const SPORTS_WEB_RESEARCH_BUDGET_MS = 15_000
+const SPORTS_WEB_RESEARCH_ATTEMPT_MS = 8_000
 const BRAVE_SEARCH_ENDPOINT = "https://api.search.brave.com/res/v1/web/search"
 
 const RESEARCH_PASSES = [
@@ -100,7 +103,7 @@ export function isBraveSearchStorageAllowed(): boolean {
 function braveSearchKeys(): string[] {
   const values: string[] = []
   for (let index = 1; index <= 10; index++) {
-    const key = process.env[index === 1 ? "BRAVE_SEARCH_API_KEY" : `BRAVE_SEARCH_API_KEY_${index}`]
+    const key = process.env[index === 1 ? "BRAVE_SEARCH_API_KEY" : `BRAVE_SEARCH_API_KEY_${index}`]?.trim()
     if (key) values.push(key)
   }
   return values
@@ -179,6 +182,12 @@ function searchLanguage(locale: string): string {
 export function buildBraveSportsResearchQueries(input: SportsWebResearchInput): string[] {
   const match = cleanSearchText(input.matchContext || input.query, 280)
   return RESEARCH_PASSES.map((pass) => `${match} ${pass.searchTerms}`.trim().slice(0, 400))
+}
+
+/** A deliberately broad retry for providers that return no usable focused pass. */
+export function buildBroadBraveResearchQuery(input: SportsWebResearchInput): string {
+  const match = cleanSearchText(input.matchContext || input.query, 280)
+  return `${match} latest match preview team news lineup form`.trim().slice(0, 400)
 }
 
 async function runBraveGroundedSearch(request: GroundedSearchRequest, signal?: AbortSignal): Promise<GroundedSearchResult> {
@@ -369,13 +378,23 @@ export async function researchSportsWebContext(
           )),
         )
         const fulfilled = settled.flatMap((result, index): GroundedResearchPassResult[] =>
-          result.status === "fulfilled" ? [{ label: RESEARCH_PASSES[index].label, result: result.value }] : [],
+          result.status === "fulfilled" && result.value.text.trim()
+            ? [{ label: RESEARCH_PASSES[index].label, result: result.value }]
+            : [],
         )
-        if (fulfilled.length === 0) {
-          const failure = settled.find((result) => result.status === "rejected")
-          throw failure?.reason ?? new Error("Grounded research returned no usable passes")
+        if (fulfilled.length > 0) return fulfilled
+
+        const broadResult = await runGroundedSearch({
+          locale: input.locale,
+          query: buildBroadBraveResearchQuery(input),
+          freshness: undefined,
+        }, signal)
+        if (broadResult.text.trim()) {
+          return [{ label: "BROAD MATCH SEARCH", result: broadResult }]
         }
-        return fulfilled
+
+        const failure = settled.find((result) => result.status === "rejected")
+        throw failure?.reason ?? new Error("Grounded research returned no usable passes")
       })
       const research = mergeResearchPasses(results)
       if (!research.summary) return null
