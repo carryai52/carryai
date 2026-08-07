@@ -2,13 +2,30 @@ import {
   NFL_PRESEASON_MODEL_VERSION,
   type HistoricalFootballMatch,
   type NflPreseasonForecast,
+  type NflPreseasonContextFact,
   type NflPreseasonPresentationSignal,
   type NflPreseasonPresentationSignalKind,
   type NflQuarterbackRoom,
   type NflQuarterbackStatus,
 } from "./forecast-engine"
+import { collectNflPreseasonContext } from "./nfl-preseason-context"
 
 type UnknownRecord = Record<string, unknown>
+const EXTERNAL_CONTEXT_TTL_MS = 45 * 60 * 1_000
+const MAX_EXTERNAL_CONTEXT_CACHE_ENTRIES = 100
+const externalContextCache = new Map<string, { expiresAt: number; context: NflPreseasonContext | null }>()
+
+function pruneExternalContextCache(now: number): void {
+  for (const [key, cached] of externalContextCache) {
+    if (cached.expiresAt <= now) externalContextCache.delete(key)
+  }
+  while (externalContextCache.size > MAX_EXTERNAL_CONTEXT_CACHE_ENTRIES) {
+    const oldest = [...externalContextCache.entries()]
+      .sort((left, right) => left[1].expiresAt - right[1].expiresAt)[0]
+    if (!oldest) break
+    externalContextCache.delete(oldest[0])
+  }
+}
 
 export interface NflPreseasonForecastRequest {
   eventId: string
@@ -35,6 +52,10 @@ export interface NflPreseasonTeamContext {
   previousSeasonEfficiency?: number
   strengthOfSchedule?: number
   rookieOrNewStaff?: number
+  /** Confirmed preseason W/L signal on a -1..1 scale. */
+  preseasonForm?: number
+  /** Confirmed days of rest; absent means unavailable rather than equal. */
+  restDays?: number
 }
 
 export interface NflPreseasonContext {
@@ -48,6 +69,10 @@ export interface NflPreseasonCalculationInput extends NflPreseasonForecastReques
   awayTeam: { id: string; name: string }
   history: HistoricalFootballMatch[]
   context?: NflPreseasonContext | null
+  contextFacts?: readonly NflPreseasonContextFact[]
+  contextCoverage?: number
+  contextSources?: Array<{ title: string; url: string }>
+  externalFeedUsed?: boolean
 }
 
 function asRecord(value: unknown): UnknownRecord {
@@ -68,6 +93,11 @@ function signedValue(value: unknown): number | null {
 function boundedStrength(value: unknown): number | null {
   const number = finiteNumber(value)
   return number === null ? null : Math.max(0, Math.min(100, number))
+}
+
+function boundedRestDays(value: unknown): number | null {
+  const number = finiteNumber(value)
+  return number === null ? null : Math.max(0, Math.min(21, Math.round(number)))
 }
 
 function quarterBackStatus(value: unknown): NflQuarterbackStatus {
@@ -125,8 +155,8 @@ function teamHistory(history: HistoricalFootballMatch[], teamId: string): Histor
 /**
  * NFL preseason uses a bounded team-strength signal rather than the generic
  * team Elo path. It deliberately downweights recent exhibition results and
- * leaves player/coach inputs at zero until a verified NFL context feed
- * supplies them.
+ * leaves player/coach inputs unavailable until verified internal research or
+ * an optional external context feed supplies them.
  */
 function derivedStrength(history: HistoricalFootballMatch[], teamId: string): number | null {
   const matches = teamHistory(history, teamId).slice(-16)
@@ -209,8 +239,9 @@ function hasExternalContext(context: NflPreseasonTeamContext | undefined): boole
   return boundedStrength(context.strengthRating) !== null ||
     hasQuarterbackEvidence(context) ||
     depthChart(context.depthChart) !== "unknown" ||
-    ["rosterChangeScore", "injuryImpact", "coachPreseasonTendency", "previousSeasonEfficiency", "strengthOfSchedule", "rookieOrNewStaff"]
+    ["rosterChangeScore", "injuryImpact", "coachPreseasonTendency", "previousSeasonEfficiency", "strengthOfSchedule", "rookieOrNewStaff", "preseasonForm"]
       .some((field) => signedValue(context[field as keyof NflPreseasonTeamContext]) !== null)
+    || boundedRestDays(context.restDays) !== null
 }
 
 function signalStrength(
@@ -235,11 +266,14 @@ function presentationSignal(
   homeValue: number | null,
   awayValue: number | null,
 ): NflPreseasonPresentationSignal | null {
-  if (homeValue === null || awayValue === null || homeValue === awayValue) return null
+  if (homeValue === null && awayValue === null) return null
+  const resolvedHome = homeValue ?? 0
+  const resolvedAway = awayValue ?? 0
+  if (resolvedHome === resolvedAway) return null
   return {
     kind,
-    favoredSide: homeValue > awayValue ? "home" : "away",
-    strength: signalStrength(kind, homeValue - awayValue),
+    favoredSide: resolvedHome > resolvedAway ? "home" : "away",
+    strength: signalStrength(kind, resolvedHome - resolvedAway),
   }
 }
 
@@ -251,19 +285,27 @@ function probabilityCoverage(
   history: HistoricalFootballMatch[],
   homeContext: NflPreseasonTeamContext | undefined,
   awayContext: NflPreseasonTeamContext | undefined,
+  nflContextCoverage = 0,
 ): number {
   const derivedGroups = [
     history.length > 0,
     Boolean(homeContext && hasExternalContext(homeContext)),
     Boolean(awayContext && hasExternalContext(awayContext)),
   ].filter(Boolean).length
-  return Math.round(Math.min(1, 0.22 + derivedGroups * 0.22) * 1_000) / 1_000
+  return Math.round(Math.min(1, 0.22 + derivedGroups * 0.22 + Math.max(0, Math.min(1, nflContextCoverage)) * 0.3) * 1_000) / 1_000
+}
+
+/** A single confirmed disadvantage may be used; two missing inputs are unavailable. */
+function featureDifference(home: number | null, away: number | null): number | "unavailable" {
+  if (home === null && away === null) return "unavailable"
+  return Math.round(((home ?? 0) - (away ?? 0)) * 1_000) / 1_000
 }
 
 export function calculateNflPreseasonForecast(input: NflPreseasonCalculationInput): NflPreseasonForecast {
   const history = stableHistory(input.history, input.startTime)
   const homeContext = input.context?.home
   const awayContext = input.context?.away
+  const contextFacts = [...(input.contextFacts ?? [])]
   const homeDerivedStrength = derivedStrength(history, input.homeTeam.id)
   const awayDerivedStrength = derivedStrength(history, input.awayTeam.id)
   const homeStrength = boundedStrength(homeContext?.strengthRating) ?? homeDerivedStrength
@@ -274,10 +316,10 @@ export function calculateNflPreseasonForecast(input: NflPreseasonCalculationInpu
 
   const resolvedHomeStrength = homeStrength ?? 50
   const resolvedAwayStrength = awayStrength ?? 50
-  const homeRest = restDays(history, input.homeTeam.id, input.startTime)
-  const awayRest = restDays(history, input.awayTeam.id, input.startTime)
-  const homeForm = preseasonForm(history, input.homeTeam.id)
-  const awayForm = preseasonForm(history, input.awayTeam.id)
+  const homeRest = boundedRestDays(homeContext?.restDays) ?? restDays(history, input.homeTeam.id, input.startTime)
+  const awayRest = boundedRestDays(awayContext?.restDays) ?? restDays(history, input.awayTeam.id, input.startTime)
+  const homeForm = signedValue(homeContext?.preseasonForm) ?? preseasonForm(history, input.homeTeam.id)
+  const awayForm = signedValue(awayContext?.preseasonForm) ?? preseasonForm(history, input.awayTeam.id)
   const homeQuarterbacks = quarterbackRoom(homeContext)
   const awayQuarterbacks = quarterbackRoom(awayContext)
   const homeQuarterbackValue = hasQuarterbackEvidence(homeContext) ? quarterbackSignal(homeContext) : null
@@ -296,6 +338,18 @@ export function calculateNflPreseasonForecast(input: NflPreseasonCalculationInpu
   const awayScheduleStrength = signedValue(awayContext?.strengthOfSchedule)
   const homeRookieOrNewStaff = signedValue(homeContext?.rookieOrNewStaff)
   const awayRookieOrNewStaff = signedValue(awayContext?.rookieOrNewStaff)
+  const quarterbackAvailability = featureDifference(homeQuarterbackValue, awayQuarterbackValue)
+  const quarterbackPlayingTime = featureDifference(
+    homeQuarterbacks.qb1.projectedSnaps,
+    awayQuarterbacks.qb1.projectedSnaps,
+  )
+  const depthChartStrength = featureDifference(homeDepthValue, awayDepthValue)
+  const injuryImpact = featureDifference(homeInjuries, awayInjuries)
+  const rosterContinuity = featureDifference(homeRoster, awayRoster)
+  const coachingPreseasonTendency = featureDifference(homeCoachTendency, awayCoachTendency)
+  const previousSeasonStrength = featureDifference(homePreviousEfficiency, awayPreviousEfficiency)
+  const preseasonFormDifference = featureDifference(homeForm, awayForm)
+  const restDifference = featureDifference(homeRest, awayRest)
   const score =
     (resolvedHomeStrength - resolvedAwayStrength) * 0.075 +
     0.16 + // verified home designation, intentionally small in preseason
@@ -338,7 +392,7 @@ export function calculateNflPreseasonForecast(input: NflPreseasonCalculationInpu
       { key: input.homeTeam.name, value: homeProbability * 100 },
       { key: input.awayTeam.name, value: (1 - homeProbability) * 100 },
     ]),
-    coverage: probabilityCoverage(history, homeContext, awayContext),
+    coverage: probabilityCoverage(history, homeContext, awayContext, input.contextCoverage),
     features: {
       model: "nfl-preseason-signals",
       historyMatchCount: history.length,
@@ -359,6 +413,20 @@ export function calculateNflPreseasonForecast(input: NflPreseasonCalculationInpu
       strengthOfSchedule: { home: homeScheduleStrength, away: awayScheduleStrength },
       preseasonForm: { home: homeForm, away: awayForm },
       rookieOrNewStaff: { home: homeRookieOrNewStaff, away: awayRookieOrNewStaff },
+      qbAvailabilityDiff: quarterbackAvailability,
+      qbProjectedPlayingTimeDiff: quarterbackPlayingTime,
+      depthChartStrengthDiff: depthChartStrength,
+      injuryImpactDiff: injuryImpact,
+      rosterContinuityDiff: rosterContinuity,
+      coachingPreseasonTendencyDiff: coachingPreseasonTendency,
+      previousSeasonStrengthDiff: previousSeasonStrength,
+      preseasonFormDiff: preseasonFormDifference,
+      restDiff: restDifference,
+      homeAdvantage: 0.16,
+      nflContextFacts: contextFacts,
+      nflContextCoverage: Math.max(0, Math.min(1, input.contextCoverage ?? 0)),
+      nflContextSources: input.contextSources ?? [],
+      nflExternalFeedUsed: Boolean(input.externalFeedUsed),
       presentationSignals,
       sources,
     },
@@ -374,24 +442,57 @@ function contextFromPayload(payload: unknown, eventId: string): NflPreseasonCont
 }
 
 export class NFLForecastService {
-  async loadContext(eventId: string): Promise<NflPreseasonContext | null> {
+  async loadExternalContext(eventId: string): Promise<NflPreseasonContext | null> {
     const url = process.env.CARRY_NFL_PRESEASON_CONTEXT_URL?.trim()
     if (!url) return null
+    const cacheKey = `${url}:${eventId}`
+    pruneExternalContextCache(Date.now())
+    const cached = externalContextCache.get(cacheKey)
+    if (cached && cached.expiresAt > Date.now()) return cached.context
+    let context: NflPreseasonContext | null = null
     try {
       const response = await fetch(url, {
         cache: "no-store",
         signal: AbortSignal.timeout(Math.min(Math.max(Number(process.env.CARRY_STAT_MODEL_TIMEOUT_MS) || 9_000, 2_000), 20_000)),
       })
-      if (!response.ok) return null
-      return contextFromPayload(await response.json(), eventId)
+      if (response.ok) context = contextFromPayload(await response.json(), eventId)
     } catch {
-      return null
+      context = null
     }
+    externalContextCache.set(cacheKey, { expiresAt: Date.now() + EXTERNAL_CONTEXT_TTL_MS, context })
+    pruneExternalContextCache(Date.now())
+    return context
   }
 
   async calculate(input: Omit<NflPreseasonCalculationInput, "context"> & { context?: NflPreseasonContext | null }): Promise<NflPreseasonForecast> {
-    const context = input.context === undefined ? await this.loadContext(input.eventId) : input.context
-    return calculateNflPreseasonForecast({ ...input, context })
+    if (input.context !== undefined) return calculateNflPreseasonForecast({ ...input, context: input.context })
+
+    const externalContext = await this.loadExternalContext(input.eventId)
+    const collected = await collectNflPreseasonContext({
+      eventId: input.eventId,
+      home: input.home,
+      away: input.away,
+      startTime: input.startTime,
+      externalContext,
+      externalSourceUrl: process.env.CARRY_NFL_PRESEASON_CONTEXT_URL?.trim() || undefined,
+    })
+    console.info("[aicarry:nfl-context]", {
+      eventId: input.eventId,
+      nflContextCollectionMs: collected.collectionMs,
+      nflContextFactsFound: collected.facts.length,
+      nflContextConfirmedFacts: collected.facts.filter((fact) => fact.confirmed).length,
+      nflContextCoverage: collected.coverage,
+      nflContextSources: collected.sources.map((source) => source.url),
+      nflExternalFeedUsed: collected.externalFeedUsed,
+    })
+    return calculateNflPreseasonForecast({
+      ...input,
+      context: collected,
+      contextFacts: collected.facts,
+      contextCoverage: collected.coverage,
+      contextSources: collected.sources,
+      externalFeedUsed: collected.externalFeedUsed,
+    })
   }
 }
 

@@ -13,8 +13,10 @@ import { and, eq } from "drizzle-orm"
 import { headers } from "next/headers"
 import { getModelCandidates, withModelFallback } from "@/lib/ai/providers"
 import {
+  ANALYSIS_ROUTE_BUDGET_MS,
   CLASSIFICATION_STAGE_BUDGET_MS,
-  FINAL_GENERATION_BUDGET_MS,
+  FINAL_PROVIDER_BUDGET_MS,
+  FINAL_PROVIDER_REMAINING_RESERVE_MS,
   MODEL_CANDIDATE_BUDGET_MS,
   QUALITY_REPAIR_BUDGET_MS,
   createAnalysisAbortSignal,
@@ -43,7 +45,10 @@ import {
   finalFrozenForecastGeneration,
   frozenReasoningPolicyFor,
   isValidFrozenForecastRender,
+  type FinalGenerationProviderAttempt,
+  type FrozenFallbackReason,
 } from "@/lib/ai/final-frozen-forecast"
+import { recordFinalGenerationOutcome } from "@/lib/ai/final-generation-metrics"
 import { confirmedTeamContextFacts } from "@/lib/ai/frozen-forecast-context"
 import { buildFollowUpsData, buildMatchSummaryData } from "@/lib/ai/chat-presentation"
 import {
@@ -115,6 +120,32 @@ interface AnalysisTiming {
   statisticalForecastMs: number
   researchMs: number
   teamContextMs: number
+  finalGenerationProviderAttempts: FinalGenerationProviderAttempt[]
+  fallbackReason?: FrozenFallbackReason
+  fallbackRate24h?: number
+  fallbackRateByProvider?: Record<string, number>
+  fallbackRateByMode?: Record<AnalysisMode, number>
+}
+
+function frozenProviderBudgetMs(
+  provider: string,
+  providerStartedAt: number,
+  analysisStartedAt: number,
+  stage: "generation" | "repair",
+): number {
+  const globalRemaining = ANALYSIS_ROUTE_BUDGET_MS - (Date.now() - analysisStartedAt) - FINAL_PROVIDER_REMAINING_RESERVE_MS
+  if (globalRemaining <= 0) return 1
+  const configured = FINAL_PROVIDER_BUDGET_MS[provider as keyof typeof FINAL_PROVIDER_BUDGET_MS]
+  // Rotation keys are retries for the same provider, not a new 10-second
+  // provider tier. This protects Gemini/Groq/OpenRouter from starvation when
+  // several DeepSeek keys time out in a row.
+  const providerRemaining = configured === undefined
+    ? globalRemaining
+    : configured - (Date.now() - providerStartedAt)
+  if (providerRemaining <= 0) return 1
+  const providerCap = configured ?? globalRemaining
+  const stageCap = stage === "repair" ? QUALITY_REPAIR_BUDGET_MS : providerCap
+  return Math.max(1, Math.min(globalRemaining, providerRemaining, providerCap, stageCap))
 }
 
 function errorMessage(error: unknown): string {
@@ -808,6 +839,7 @@ export async function POST(req: Request) {
         statisticalForecastMs: 0,
         researchMs: 0,
         teamContextMs: 0,
+        finalGenerationProviderAttempts: [],
       }
       let timingEventId: string | undefined
       const sourceNames = new Set<string>()
@@ -1099,11 +1131,9 @@ export async function POST(req: Request) {
 
         if (useFinalFrozenForecastGeneration && exactEvent && frozenForecast) {
           writer.write({ type: "data-progress", data: { label: analysisProgressLabel(requestContext.locale, "analyzing") } })
-          const candidate = candidates[0]
-          const provider = candidate?.label.split("-key")[0] ?? "server-renderer"
           const responseMessageId = crypto.randomUUID()
           const llmGenerationStartedAt = Date.now()
-          analysisTiming.generationProvider = provider
+          analysisTiming.generationProvider = "not_started"
           sourceNames.clear()
           seededToolEvidence.forEach((entry) => collectSourceNames(entry, sourceNames))
 
@@ -1116,21 +1146,45 @@ export async function POST(req: Request) {
               verifiedFacts: [...trustedWebFacts, ...confirmedContextFacts],
               researchDossier: [...trustedWebFacts, ...confirmedContextFacts].join("\n"),
             }, {
-              generateReasoning: async ({ system, prompt }) => {
-                if (!candidate) throw new Error("No AI provider keys configured")
-                const generationSignal = createAnalysisAbortSignal(analysisSignal, FINAL_GENERATION_BUDGET_MS)
-                const result = await generateText({
-                  model: candidate.model,
-                  system,
-                  messages: [...modelMessages, { role: "user", content: prompt }],
-                  abortSignal: generationSignal,
+              providers: (() => {
+                const providerStartedAt = new Map<string, number>()
+                return candidates.map((candidate) => {
+                  const provider = candidate.label.split("-key")[0]
+                  const run = async (
+                    request: { system: string; prompt: string },
+                    stage: "generation" | "repair",
+                  ) => {
+                    const startedAt = providerStartedAt.get(provider) ?? Date.now()
+                    providerStartedAt.set(provider, startedAt)
+                    const budgetMs = frozenProviderBudgetMs(provider, startedAt, analysisStartedAt, stage)
+                    if (budgetMs <= 1) {
+                      throw analysisSignal.reason ?? new DOMException("final provider budget timed out", "AbortError")
+                    }
+                    const generationSignal = createAnalysisAbortSignal(analysisSignal, budgetMs)
+                    const result = await generateText({
+                      model: candidate.model,
+                      system: request.system,
+                      messages: [...modelMessages, { role: "user", content: request.prompt }],
+                      abortSignal: generationSignal,
+                    })
+                    return result.text
+                  }
+                  return {
+                    provider,
+                    keyLabel: candidate.label,
+                    generateReasoning: (request: { system: string; prompt: string }) => run(request, "generation"),
+                    repairReasoning: (request: { system: string; prompt: string }) => run(request, "repair"),
+                  }
                 })
-                return result.text
-              },
+              })(),
             })
             analysisTiming.generationAttemptMs = Date.now() - llmGenerationStartedAt
             analysisTiming.generationTimedOut = generated.generationTimedOut
             analysisTiming.fallbackRendererUsed = generated.fallbackRendererUsed
+            analysisTiming.generationProvider = generated.generationProvider ?? "server-renderer"
+            analysisTiming.qualityRepairMs = generated.qualityRepairMs
+            analysisTiming.finalGenerationProviderAttempts = generated.providerAttempts
+            analysisTiming.fallbackReason = generated.fallbackReason
             if (req.signal.aborted) throw analysisSignal.reason ?? new Error("request_aborted")
 
             answer = generated.answer.trim()
@@ -1146,32 +1200,38 @@ export async function POST(req: Request) {
             const candidateMatchSummary = buildMatchSummaryData(frozenForecast, frozenToolEvidence)
             if (candidateMatchSummary) writer.write({ type: "data-matchSummary", data: candidateMatchSummary })
 
-            const qualityGateStartedAt = Date.now()
-            // The server validates its immutable verdict and probabilities;
-            // optional wording has already been locally constrained, so this
-            // path has no repair round-trip.
-            logAnalysisStage("quality_gate", qualityGateStartedAt, { eventId: confirmedEventId })
+            const deterministicValidationStartedAt = Date.now()
+            // The server validates immutable fixture/probability ownership;
+            // provider formatting and repair are tracked independently above.
+            logAnalysisStage("quality_gate", deterministicValidationStartedAt, { eventId: confirmedEventId })
 
             writer.write({ type: "text-start", id: responseMessageId })
             writer.write({ type: "text-delta", id: responseMessageId, delta: answer })
             writer.write({ type: "text-end", id: responseMessageId })
 
-            if (candidate) {
-              if (generated.generationError) {
-                const message = errorMessage(generated.generationError)
-                trackApiUsage({
-                  provider,
-                  keyLabel: candidate.label,
+            for (const attempt of generated.providerAttempts) {
+              if (!attempt.keyLabel) continue
+              const failed = !attempt.generationSuccess
+              trackApiUsage({
+                provider: attempt.provider,
+                keyLabel: attempt.keyLabel,
+                ...(failed ? {
                   error: true,
-                  rateLimited: /429|rate.?limit|quota|exhausted/iu.test(message),
-                })
-              } else {
-                trackApiUsage({ provider, keyLabel: candidate.label })
-              }
+                  rateLimited: attempt.rejectionReasons.some((reason) => /429|rate.?limit|quota|exhausted/iu.test(reason)),
+                } : {}),
+              })
             }
+            const fallbackMetrics = recordFinalGenerationOutcome({
+              fallbackRendererUsed: generated.fallbackRendererUsed,
+              mode,
+              provider: generated.generationProvider ?? "server-renderer",
+              attemptedProviders: generated.providerAttempts.map((attempt) => attempt.provider),
+            })
+            analysisTiming.fallbackRate24h = fallbackMetrics.fallbackRate24h
+            analysisTiming.fallbackRateByProvider = fallbackMetrics.fallbackRateByProvider
+            analysisTiming.fallbackRateByMode = fallbackMetrics.fallbackRateByMode
             logAnalysisStage("llm_generation", llmGenerationStartedAt, {
               eventId: confirmedEventId,
-              error: generated.generationError,
             })
             matchSummary = candidateMatchSummary
             completed = true

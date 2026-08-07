@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest"
 import {
   ANALYSIS_ROUTE_BUDGET_MS,
   FINAL_GENERATION_BUDGET_MS,
+  FINAL_PROVIDER_BUDGET_MS,
   PLATFORM_ROUTE_LIMIT_MS,
   QUALITY_REPAIR_BUDGET_MS,
   createAnalysisAbortSignal,
@@ -19,8 +20,11 @@ describe("analysis request deadline", () => {
     expect(providerSource).toContain("if (options.abortSignal?.aborted)")
     expect(ANALYSIS_ROUTE_BUDGET_MS).toBeLessThanOrEqual(PLATFORM_ROUTE_LIMIT_MS - 15_000)
     expect(FINAL_GENERATION_BUDGET_MS).toBe(12_000)
+    expect(FINAL_PROVIDER_BUDGET_MS).toMatchObject({ deepseek: 10_000, gemini: 8_000, groq: 7_000 })
     expect(QUALITY_REPAIR_BUDGET_MS).toBe(6_000)
-    expect(routeSource).toContain("createAnalysisAbortSignal(analysisSignal, FINAL_GENERATION_BUDGET_MS)")
+    expect(routeSource).toContain("frozenProviderBudgetMs(provider, startedAt, analysisStartedAt, stage)")
+    expect(routeSource).toContain("const providerStartedAt = new Map<string, number>()")
+    expect(routeSource).toContain("createAnalysisAbortSignal(analysisSignal, budgetMs)")
     expect(routeSource).toContain("createAnalysisAbortSignal(analysisSignal, QUALITY_REPAIR_BUDGET_MS)")
 
     const client = new AbortController()

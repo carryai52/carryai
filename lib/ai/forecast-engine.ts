@@ -61,6 +61,21 @@ export interface NflPreseasonForecast {
     strengthOfSchedule: { home: number | null; away: number | null }
     preseasonForm: { home: number | null; away: number | null }
     rookieOrNewStaff: { home: number | null; away: number | null }
+    /** NFL-specific inputs are unavailable rather than silently treated as equal. */
+    qbAvailabilityDiff: number | "unavailable"
+    qbProjectedPlayingTimeDiff: number | "unavailable"
+    depthChartStrengthDiff: number | "unavailable"
+    injuryImpactDiff: number | "unavailable"
+    rosterContinuityDiff: number | "unavailable"
+    coachingPreseasonTendencyDiff: number | "unavailable"
+    previousSeasonStrengthDiff: number | "unavailable"
+    preseasonFormDiff: number | "unavailable"
+    restDiff: number | "unavailable"
+    homeAdvantage: number
+    nflContextFacts: NflPreseasonContextFact[]
+    nflContextCoverage: number
+    nflContextSources: Array<{ title: string; url: string }>
+    nflExternalFeedUsed: boolean
     /**
      * Stable semantic output from the NFL model. The renderer consumes these
      * labels instead of re-deriving meaning from raw player/context values.
@@ -94,6 +109,30 @@ export interface NflPreseasonPresentationSignal {
   kind: NflPreseasonPresentationSignalKind
   favoredSide: "home" | "away"
   strength: "tiny" | "small" | "moderate" | "strong"
+}
+
+export type NflPreseasonContextFactType =
+  | "qb_situation"
+  | "qb_playing_time"
+  | "depth_chart"
+  | "injury"
+  | "roster"
+  | "coach_tendency"
+  | "previous_season"
+  | "preseason_form"
+  | "rest"
+
+/** A server-validated source fact. It is never a model instruction. */
+export interface NflPreseasonContextFact {
+  type: NflPreseasonContextFactType
+  team: string
+  player?: string
+  value: string
+  confidence: "low" | "medium" | "high"
+  sourceUrl: string
+  sourceTitle: string
+  publishedAt?: string
+  confirmed: boolean
 }
 
 export type AiCarryForecast = StatisticalFootballForecast | GenericRatingForecast | NflPreseasonForecast

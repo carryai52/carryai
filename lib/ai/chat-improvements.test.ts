@@ -143,7 +143,9 @@ describe("chat reliability improvements", () => {
     const frozenPath = routeSource.slice(start, end)
 
     expect(frozenPath).toContain("finalFrozenForecastGeneration")
-    expect(frozenPath).toContain("FINAL_GENERATION_BUDGET_MS")
+    expect(frozenPath).toContain("frozenProviderBudgetMs")
+    expect(frozenPath).toContain("const providerStartedAt = new Map<string, number>()")
+    expect(frozenPath).toContain("return candidates.map")
     expect(frozenPath).toContain("generateText({")
     expect(frozenPath).not.toContain("tools:")
     expect(frozenPath).not.toContain("prepareStep")

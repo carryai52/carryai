@@ -178,6 +178,16 @@ describe("final frozen forecast generation", () => {
     expect(result.answer).toContain("**Indiana Fever 61% — Las Vegas Aces 39%**")
   })
 
+  it("does not let LLM reasoning replace the server-owned winner", async () => {
+    const result = await finalFrozenForecastGeneration({ ...input, locale: "en", mode: "medium" }, {
+      generateReasoning: async () => "MODEL: Las Vegas Aces will win because base strength gives them the decisive advantage in this game.",
+    })
+
+    expect(result.fallbackRendererUsed).toBe(true)
+    expect(result.answer).toContain("I think Indiana Fever will win.")
+    expect(result.answer).not.toContain("Las Vegas Aces will win")
+  })
+
   it("keeps a mode-aware contextual section in the full server renderer after a model timeout", async () => {
     const result = await finalFrozenForecastGeneration({
       ...input,
@@ -274,5 +284,88 @@ describe("final frozen forecast generation", () => {
       expect(answer).not.toMatch(/серию результатов|завершённых матчей|рейтинг/iu)
       expect(answer).toMatch(/базов/iu)
     }
+  })
+
+  it("continues from a timed-out DeepSeek attempt to Gemini without using the renderer", async () => {
+    const result = await finalFrozenForecastGeneration({ ...input, locale: "en" }, {
+      providers: [
+        {
+          provider: "deepseek",
+          generateReasoning: async () => { throw new DOMException("timed out", "AbortError") },
+        },
+        {
+          provider: "gemini",
+          generateReasoning: async () => "MODEL: Indiana Fever's base strength gives them an advantage in this game, so it supports my pick.",
+        },
+      ],
+    })
+
+    expect(result.fallbackRendererUsed).toBe(false)
+    expect(result.generationProvider).toBe("gemini")
+    expect(result.providerAttempts).toHaveLength(2)
+    expect(result.providerAttempts[0]).toMatchObject({ provider: "deepseek", generationSuccess: false })
+    expect(result.answer).toContain("Indiana Fever's base strength")
+  })
+
+  it("normalizes a safe model sentence that omits the internal provenance prefix", async () => {
+    const result = await finalFrozenForecastGeneration({ ...input, locale: "en" }, {
+      providers: [{
+        provider: "deepseek",
+        generateReasoning: async () => "Indiana Fever's base strength gives them an advantage in this game, so it supports my pick.",
+      }],
+    })
+
+    expect(result.fallbackRendererUsed).toBe(false)
+    expect(result.providerAttempts[0]).toMatchObject({ acceptedBlocks: 1, rejectedBlocks: 0 })
+    expect(result.answer).toContain("Indiana Fever's base strength")
+  })
+
+  it("keeps the four safe FULL paragraphs when one generated paragraph is unsafe", async () => {
+    const result = await finalFrozenForecastGeneration({ ...input, locale: "en", mode: "full" }, {
+      providers: [{
+        provider: "deepseek",
+        generateReasoning: async () => [
+          "MODEL: Indiana Fever's base strength gives them an advantage in this game, so it supports my pick.",
+          "MODEL: Home conditions give Indiana Fever a small lift, which helps them sustain that advantage.",
+          "MODEL: The edge remains meaningful because the overall gap favors Indiana Fever, so I keep them ahead.",
+          "MODEL: Indiana Fever's base strength remains the clearest signal, which supports my pick.",
+          "MODEL: Las Vegas Aces have a 99% chance according to bookmaker odds.",
+        ].join("\n"),
+      }],
+    })
+
+    expect(result.fallbackRendererUsed).toBe(false)
+    expect(result.providerAttempts[0]).toMatchObject({ acceptedBlocks: 4, rejectedBlocks: 1 })
+    expect(result.answer).toContain("Home conditions give Indiana Fever")
+    expect(result.answer).not.toContain("99%")
+  })
+
+  it("continues to Groq after DeepSeek and Gemini fail", async () => {
+    const result = await finalFrozenForecastGeneration({ ...input, locale: "en" }, {
+      providers: [
+        { provider: "deepseek", generateReasoning: async () => { throw new Error("provider unavailable") } },
+        { provider: "gemini", generateReasoning: async () => { throw new Error("provider unavailable") } },
+        { provider: "groq", generateReasoning: async () => "MODEL: Indiana Fever's base strength gives them an advantage in this game, so it supports my pick." },
+      ],
+    })
+
+    expect(result.fallbackRendererUsed).toBe(false)
+    expect(result.generationProvider).toBe("groq")
+    expect(result.providerAttempts).toHaveLength(3)
+  })
+
+  it("uses the deterministic renderer only after every provider fails", async () => {
+    const result = await finalFrozenForecastGeneration({ ...input, locale: "en" }, {
+      providers: [
+        { provider: "deepseek", generateReasoning: async () => { throw new Error("provider unavailable") } },
+        { provider: "gemini", generateReasoning: async () => { throw new Error("provider unavailable") } },
+        { provider: "groq", generateReasoning: async () => { throw new Error("provider unavailable") } },
+        { provider: "openrouter", generateReasoning: async () => { throw new Error("provider unavailable") } },
+      ],
+    })
+
+    expect(result.fallbackRendererUsed).toBe(true)
+    expect(result.fallbackReason).toBe("all_providers_failed")
+    expect(result.providerAttempts).toHaveLength(4)
   })
 })
