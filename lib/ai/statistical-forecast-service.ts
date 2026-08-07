@@ -16,6 +16,7 @@ import {
   saveHistoryImportProgress,
 } from "./model-store"
 import { getTheSportsDbTeamSnapshot } from "./the-sports-db"
+import { tennisForecastService } from "./tennis-forecast-service"
 
 type UnknownRecord = Record<string, unknown>
 
@@ -45,6 +46,13 @@ function normalized(value: unknown): string {
     .toLocaleLowerCase("en")
     .replace(/[^a-z0-9\p{L}]+/gu, " ")
     .trim()
+}
+
+function isIndividualSportWithoutModel(request: ServerForecastRequest): boolean {
+  const sport = normalized(request.sport)
+  const sportKey = request.sportKey.trim().toLocaleLowerCase("en")
+  return ["tennis", "mma", "boxing", "golf", "darts", "badminton", "squash", "table tennis"].includes(sport)
+    || /^(?:tennis|mma|boxing|golf|darts|badminton|squash)_/u.test(sportKey)
 }
 
 function sameTeam(left: unknown, right: unknown): boolean {
@@ -497,6 +505,14 @@ export async function calculateServerForecast(request: ServerForecastRequest): P
     !request.home.trim() || !request.away.trim() || request.home === request.away
   ) {
     throw new Error("server_forecast_identity_invalid")
+  }
+  // TheSportsDB's team search/history endpoints are not player history. A
+  // tennis draw's listing order must never become an invented home advantage.
+  if (normalized(request.sport) === "tennis" || request.sportKey.trim().toLocaleLowerCase("en").startsWith("tennis_")) {
+    return tennisForecastService.calculate(request)
+  }
+  if (isIndividualSportWithoutModel(request)) {
+    throw new Error("individual_statistical_data_unavailable")
   }
   // API-Football is only a soccer provider. A confirmed sportKey makes this
   // dispatch deterministic, so WNBA and every non-soccer event skip all

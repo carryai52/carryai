@@ -120,6 +120,20 @@ describe("chat reliability improvements", () => {
     expect(routeSource).not.toContain("buildDegradedFollowUpAnswer")
     expect(routeSource).not.toContain("persistFreeAnalysisAnswer")
   })
+
+  it("uses one tool-free final generation after a server forecast is frozen", () => {
+    const routeSource = readFileSync(new URL("../../app/api/chat/route.ts", import.meta.url), "utf8")
+    const start = routeSource.indexOf("const useFinalFrozenForecastGeneration")
+    const end = routeSource.indexOf("if (!completed) {", start)
+    const frozenPath = routeSource.slice(start, end)
+
+    expect(frozenPath).toContain("finalFrozenForecastGeneration")
+    expect(frozenPath).toContain("FINAL_GENERATION_BUDGET_MS")
+    expect(frozenPath).toContain("generateText({")
+    expect(frozenPath).not.toContain("tools:")
+    expect(frozenPath).not.toContain("prepareStep")
+    expect(frozenPath).not.toContain("stopWhen")
+  })
   it("replaces the retired OpenRouter slug without overriding a custom model", () => {
     expect(resolveOpenRouterModel(undefined)).toBe("openrouter/free")
     expect(resolveOpenRouterModel("meta-llama/llama-3.3-70b-instruct:free")).toBe("openrouter/free")

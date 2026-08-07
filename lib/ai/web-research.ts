@@ -197,6 +197,48 @@ export function extractResearchHighlights(summary: string, maximum = 3): string[
     .slice(0, Math.max(0, maximum))
 }
 
+const TRUSTED_SPORTS_FACT_HOST = /(?:^|\.)(?:apnews\.com|reuters\.com|bbc\.com|espn\.com|theathletic\.com|skysports\.com|sportsillustrated\.com|sbnation\.com|wnba\.com|nba\.com|nfl\.com|mlb\.com|nhl\.com|fifa\.com|uefa\.com|fiba\.basketball|euroleaguebasketball\.net|atptour\.com|wtatennis\.com|itftennis\.com|wimbledon\.com|usta\.com)$/u
+
+function normalizedResearchText(value: string): string {
+  return value
+    .normalize("NFKD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLocaleLowerCase("en")
+    .replace(/[^a-z0-9\p{L}]+/gu, " ")
+    .trim()
+}
+
+/**
+ * Produces bounded facts only from a known sports or news publisher and a
+ * match-relevant excerpt. Unknown sites stay as untrusted leads and never
+ * reach the one-shot frozen forecast renderer.
+ */
+export function extractTrustedSportsFacts(
+  research: SportsWebResearch | null,
+  participants: readonly string[],
+  maximum = 3,
+): string[] {
+  if (!research?.summary.trim()) return []
+  const participantNames = participants
+    .map(normalizedResearchText)
+    .filter((name) => name.length >= 3)
+  if (participantNames.length === 0) return []
+
+  return research.summary
+    .split(/\r?\n\r?\n(?=SOURCE:)/gu)
+    .flatMap((block) => {
+      const urlMatch = block.match(/(?:^|\n)URL:\s*(https?:\/\/\S+)/iu)
+      const url = safeHttpUrl(urlMatch?.[1])
+      if (!url || !TRUSTED_SPORTS_FACT_HOST.test(new URL(url).hostname)) return []
+      const excerpt = extractResearchHighlights(block, 1)[0]
+      if (!excerpt) return []
+      const normalizedExcerpt = normalizedResearchText(excerpt)
+      return participantNames.some((name) => normalizedExcerpt.includes(name)) ? [excerpt] : []
+    })
+    .filter((fact, index, all) => all.indexOf(fact) === index)
+    .slice(0, Math.max(0, maximum))
+}
+
 function searchLanguage(locale: string): string {
   const language = locale.trim().toLowerCase().split(/[-_]/u)[0]
   return /^[a-z]{2,3}$/u.test(language) ? language : "en"

@@ -58,4 +58,36 @@ describe("server statistical forecast dispatch", () => {
     await searchAnyTeamData({ teamName: "Indiana Fever", timeoutMs: 5_000 })
     expect(fetchMock.mock.calls).toHaveLength(4)
   })
+
+  it("does not turn a tennis player order into a generic 55/45 forecast without player history", async () => {
+    const fetchMock = vi.fn(async () => ({ ok: true, json: async () => ({ teams: [], results: [] }) }))
+    vi.stubGlobal("fetch", fetchMock)
+
+    await expect(calculateServerForecast({
+      eventId: "wta-sakkari-gauff",
+      sport: "tennis",
+      sportKey: "tennis_wta",
+      home: "Maria Sakkari",
+      away: "Coco Gauff",
+      startTime: "2031-08-19T12:00:00Z",
+    })).rejects.toThrow("statistical_data_unavailable")
+
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it("fails closed for other individual sports until a sport-specific model exists", async () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal("fetch", fetchMock)
+
+    await expect(calculateServerForecast({
+      eventId: "mma-fighter-a-fighter-b",
+      sport: "mma",
+      sportKey: "mma_mixed_martial_arts",
+      home: "Fighter A",
+      away: "Fighter B",
+      startTime: "2031-08-19T12:00:00Z",
+    })).rejects.toThrow("statistical_data_unavailable")
+
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
 })

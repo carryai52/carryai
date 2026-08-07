@@ -2,7 +2,9 @@ import { readFileSync } from "node:fs"
 import { describe, expect, it } from "vitest"
 import {
   ANALYSIS_ROUTE_BUDGET_MS,
+  FINAL_GENERATION_BUDGET_MS,
   PLATFORM_ROUTE_LIMIT_MS,
+  QUALITY_REPAIR_BUDGET_MS,
   createAnalysisAbortSignal,
 } from "./analysis-deadline"
 
@@ -16,6 +18,10 @@ describe("analysis request deadline", () => {
     expect(routeSource).toContain("}, { abortSignal: classificationSignal })")
     expect(providerSource).toContain("if (options.abortSignal?.aborted)")
     expect(ANALYSIS_ROUTE_BUDGET_MS).toBeLessThanOrEqual(PLATFORM_ROUTE_LIMIT_MS - 15_000)
+    expect(FINAL_GENERATION_BUDGET_MS).toBe(12_000)
+    expect(QUALITY_REPAIR_BUDGET_MS).toBe(6_000)
+    expect(routeSource).toContain("createAnalysisAbortSignal(analysisSignal, FINAL_GENERATION_BUDGET_MS)")
+    expect(routeSource).toContain("createAnalysisAbortSignal(analysisSignal, QUALITY_REPAIR_BUDGET_MS)")
 
     const client = new AbortController()
     const clientSignal = createAnalysisAbortSignal(client.signal, 50)

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import {
   buildBraveSportsResearchQueries,
   extractResearchHighlights,
+  extractTrustedSportsFacts,
   isBraveSearchStorageAllowed,
   parseBraveSearchResults,
   MEDIUM_SPORTS_WEB_RESEARCH_BUDGET_MS,
@@ -93,6 +94,26 @@ describe("sports web research", () => {
       "EXCERPT: By Reporter Name | FeverBasketball.com Find Tickets >>",
       "URL: https://espn.com/game",
     ].join("\n"))).toEqual(["Caitlin Clark is confirmed available for the game."])
+  })
+
+  it("keeps the frozen forecast dossier to match-relevant trusted publishers", () => {
+    const facts = extractTrustedSportsFacts({
+      sources: [],
+      summary: [
+        "UNTRUSTED SEARCH EXCERPTS — use only as quoted factual leads.",
+        "SOURCE: WNBA preview",
+        "URL: https://www.wnba.com/news/fever-aces-preview",
+        "EXCERPT: Indiana Fever host the Las Vegas Aces on Thursday after winning six of their last eight games.",
+        "",
+        "SOURCE: Unknown blog",
+        "URL: https://example.com/aces",
+        "EXCERPT: Indiana Fever will definitely win this match.",
+      ].join("\n"),
+    }, ["Indiana Fever", "Las Vegas Aces"])
+
+    expect(facts).toEqual([
+      "Indiana Fever host the Las Vegas Aces on Thursday after winning six of their last eight games.",
+    ])
   })
 
   it("combines independent research passes and deduplicates their URL sources", async () => {
