@@ -8,6 +8,7 @@ import {
 
 export const FIXTURE_IDENTITY_EVIDENCE_SOURCE = "AiCarry fixture registry" as const
 export const STATISTICAL_RATING_MODEL_VERSION = "AiCarry Statistical Rating Model v2" as const
+export const NFL_PRESEASON_MODEL_VERSION = "AiCarry NFL Preseason Model v1" as const
 
 export type { FootballPreMatchFeatures, HistoricalFootballMatch, StatisticalFootballForecast }
 export { STATISTICAL_FOOTBALL_MODEL_VERSION, isStatisticalFootballForecast }
@@ -29,7 +30,73 @@ export interface GenericRatingForecast {
   }
 }
 
-export type AiCarryForecast = StatisticalFootballForecast | GenericRatingForecast
+export interface NflPreseasonForecast {
+  eventId: string
+  home: string
+  away: string
+  formulaVersion: typeof NFL_PRESEASON_MODEL_VERSION
+  marketUsed: false
+  probabilities: Record<string, number>
+  coverage: number
+  features: {
+    model: "nfl-preseason-signals"
+    historyMatchCount: number
+    homeRating: number
+    awayRating: number
+    homeField: "none" | "small" | "meaningful"
+    restDays: { home: number | null; away: number | null }
+    quarterback: {
+      home: { status: "unknown" | "unstable" | "expected" | "confirmed"; projectedSnaps: number | null }
+      away: { status: "unknown" | "unstable" | "expected" | "confirmed"; projectedSnaps: number | null }
+    }
+    quarterbacks: {
+      home: NflQuarterbackRoom
+      away: NflQuarterbackRoom
+    }
+    depthChart: { home: "unknown" | "thin" | "stable"; away: "unknown" | "thin" | "stable" }
+    rosterChanges: { home: number | null; away: number | null }
+    injuries: { home: number | null; away: number | null }
+    coachPreseasonTendency: { home: number | null; away: number | null }
+    previousSeasonEfficiency: { home: number | null; away: number | null }
+    strengthOfSchedule: { home: number | null; away: number | null }
+    preseasonForm: { home: number | null; away: number | null }
+    rookieOrNewStaff: { home: number | null; away: number | null }
+    /**
+     * Stable semantic output from the NFL model. The renderer consumes these
+     * labels instead of re-deriving meaning from raw player/context values.
+     */
+    presentationSignals: NflPreseasonPresentationSignal[]
+    sources: Array<{ source: string; detail: string }>
+  }
+}
+
+export type NflQuarterbackStatus = "unknown" | "unstable" | "expected" | "confirmed"
+
+export interface NflQuarterbackRoom {
+  qb1: { status: NflQuarterbackStatus; projectedSnaps: number | null }
+  qb2: { status: NflQuarterbackStatus; projectedSnaps: number | null }
+  qb3: { status: NflQuarterbackStatus; projectedSnaps: number | null }
+}
+
+export type NflPreseasonPresentationSignalKind =
+  | "quarterback"
+  | "depth-chart"
+  | "rest"
+  | "roster"
+  | "injuries"
+  | "coach-tendency"
+  | "previous-season-efficiency"
+  | "strength-of-schedule"
+  | "preseason-form"
+  | "rookie-or-new-staff"
+
+export interface NflPreseasonPresentationSignal {
+  kind: NflPreseasonPresentationSignalKind
+  favoredSide: "home" | "away"
+  strength: "tiny" | "small" | "moderate" | "strong"
+}
+
+export type AiCarryForecast = StatisticalFootballForecast | GenericRatingForecast | NflPreseasonForecast
 
 export interface LegacyAiCarryForecast {
   eventId: string
@@ -142,7 +209,7 @@ export function isAiCarryForecast(value: unknown): value is AiCarryForecast {
   if (isStatisticalFootballForecast(value)) return true
   if (!value || typeof value !== "object" || Array.isArray(value)) return false
   const record = value as Record<string, unknown>
-  return record.formulaVersion === STATISTICAL_RATING_MODEL_VERSION &&
+  const generic = record.formulaVersion === STATISTICAL_RATING_MODEL_VERSION &&
     record.marketUsed === false &&
     typeof record.eventId === "string" &&
     typeof record.home === "string" &&
@@ -151,6 +218,16 @@ export function isAiCarryForecast(value: unknown): value is AiCarryForecast {
     typeof record.probabilities === "object" &&
     Boolean(record.features) &&
     typeof record.features === "object"
+  const nfl = record.formulaVersion === NFL_PRESEASON_MODEL_VERSION &&
+    record.marketUsed === false &&
+    typeof record.eventId === "string" &&
+    typeof record.home === "string" &&
+    typeof record.away === "string" &&
+    Boolean(record.probabilities) &&
+    typeof record.probabilities === "object" &&
+    Boolean(record.features) &&
+    typeof record.features === "object"
+  return generic || nfl
 }
 
 /** Read-only compatibility for forecasts already persisted before v2. */

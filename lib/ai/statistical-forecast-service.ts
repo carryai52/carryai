@@ -16,6 +16,7 @@ import {
   saveHistoryImportProgress,
 } from "./model-store"
 import { getTheSportsDbTeamSnapshot } from "./the-sports-db"
+import { nflForecastService } from "./nfl-forecast-service"
 import { tennisForecastService } from "./tennis-forecast-service"
 
 type UnknownRecord = Record<string, unknown>
@@ -30,6 +31,8 @@ export interface ServerForecastRequest {
   sport: string
   /** Server-confirmed Odds API key copied from the resolved upcoming event. */
   sportKey: string
+  /** Server-confirmed competition name when the resolver exposes one. */
+  tournament?: string
   home: string
   away: string
   startTime: string
@@ -53,6 +56,12 @@ function isIndividualSportWithoutModel(request: ServerForecastRequest): boolean 
   const sportKey = request.sportKey.trim().toLocaleLowerCase("en")
   return ["tennis", "mma", "boxing", "golf", "darts", "badminton", "squash", "table tennis"].includes(sport)
     || /^(?:tennis|mma|boxing|golf|darts|badminton|squash)_/u.test(sportKey)
+}
+
+function isNflPreseason(request: ServerForecastRequest): boolean {
+  const sport = normalized(request.sport)
+  const descriptor = `${request.sportKey} ${request.tournament ?? ""}`.toLocaleLowerCase("en")
+  return (sport.includes("american football") || request.sportKey.toLocaleLowerCase("en").includes("nfl")) && /preseason/u.test(descriptor)
 }
 
 function sameTeam(left: unknown, right: unknown): boolean {
@@ -448,6 +457,8 @@ async function fetchTheSportsDbTeamHistory(name: string): Promise<SportsDbTeamHi
     const awayGoals = finiteNumber(event.intAwayScore)
     const homeTeamId = typeof event.idHomeTeam === "string" ? event.idHomeTeam : normalized(event.strHomeTeam)
     const awayTeamId = typeof event.idAwayTeam === "string" ? event.idAwayTeam : normalized(event.strAwayTeam)
+    const competition = typeof event.strLeague === "string" ? event.strLeague.trim() : ""
+    const eventName = typeof event.strEvent === "string" ? event.strEvent.trim() : ""
     if (!idEvent || !kickoffAt || homeGoals === null || awayGoals === null || !homeTeamId || !awayTeamId) return []
     return [{
       id: idEvent,
@@ -460,6 +471,8 @@ async function fetchTheSportsDbTeamHistory(name: string): Promise<SportsDbTeamHi
       awayTeamName: typeof event.strAwayTeam === "string" ? event.strAwayTeam : awayTeamId,
       provider: "TheSportsDB",
       status: "finished",
+      ...(competition ? { competition } : {}),
+      ...(/preseason/iu.test(`${competition} ${eventName}`) ? { isPreseason: true } : {}),
     }]
   })
   return { team: { id: snapshot.team.id, name: snapshot.team.name }, history }
@@ -495,6 +508,37 @@ async function collectGenericForecast(request: ServerForecastRequest): Promise<A
   return forecast
 }
 
+async function collectNflPreseasonForecast(request: ServerForecastRequest): Promise<AiCarryForecast> {
+  const [home, away] = await Promise.all([
+    fetchTheSportsDbTeamHistory(request.home),
+    fetchTheSportsDbTeamHistory(request.away),
+  ])
+  const homeTeam = home?.team ?? { id: normalized(request.home) || request.home, name: request.home }
+  const awayTeam = away?.team ?? { id: normalized(request.away) || request.away, name: request.away }
+  const history = [...new Map([...(home?.history ?? []), ...(away?.history ?? [])].map((match) => [match.id, match])).values()]
+  const rawForecast = await nflForecastService.calculate({
+    eventId: request.eventId,
+    home: request.home,
+    away: request.away,
+    startTime: request.startTime,
+    homeTeam,
+    awayTeam,
+    history,
+  })
+  const forecast = await applyStoredCalibration(rawForecast, { sport: "american-football" })
+  try {
+    await persistStatisticalForecast({
+      forecast,
+      history,
+      sport: "american-football",
+      kickoffAt: request.startTime,
+    })
+  } catch (error) {
+    console.warn("[aicarry] Unable to persist NFL preseason model snapshot:", error)
+  }
+  return forecast
+}
+
 /**
  * Server-only forecast entry point. The route calls it only after it has
  * independently confirmed an upcoming event and copied its sport metadata.
@@ -513,6 +557,9 @@ export async function calculateServerForecast(request: ServerForecastRequest): P
   }
   if (isIndividualSportWithoutModel(request)) {
     throw new Error("individual_statistical_data_unavailable")
+  }
+  if (isNflPreseason(request)) {
+    return collectNflPreseasonForecast(request)
   }
   // API-Football is only a soccer provider. A confirmed sportKey makes this
   // dispatch deterministic, so WNBA and every non-soccer event skip all

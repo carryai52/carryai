@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vitest"
 import {
+  buildFrozenForecastPresentation,
   finalFrozenForecastGeneration,
   frozenReasoningPolicyFor,
   isValidFrozenForecastRender,
+  renderFrozenForecastFallback,
 } from "./final-frozen-forecast"
 
 const input = {
@@ -57,21 +59,22 @@ describe("final frozen forecast generation", () => {
     expect(result.generationTimedOut).toBe(true)
     expect(result.answer).toContain("Я считаю, что победит Indiana Fever.")
     expect(result.answer).toContain("**Indiana Fever 61% — Las Vegas Aces 39%**")
-    expect(result.answer).toContain("В моём расчёте Indiana Fever имеет более высокий рейтинг")
-    expect(result.answer).toContain("Indiana Fever — Chicago Sky 91:84")
+    expect(result.answer).toContain("базовой силы")
+    expect(result.answer).not.toMatch(/рейтинг|завершённых матчей|подтверждённой истории/iu)
   })
 
   it("passes no sports tools to final frozen generation", async () => {
     const generateReasoning = vi.fn(async (request: { system: string; prompt: string }) => {
       expect(request).not.toHaveProperty("tools")
-      return "• MODEL: Разница рейтингов 1535 против 1490 важна, потому что она поддерживает преимущество Indiana Fever."
+      return "• MODEL: Базовая сила Indiana Fever даёт им преимущество, поэтому я выбираю их в этой паре."
     })
 
     const result = await finalFrozenForecastGeneration(input, { generateReasoning })
 
     expect(generateReasoning).toHaveBeenCalledOnce()
     expect(result.fallbackRendererUsed).toBe(false)
-    expect(result.answer).toContain("Разница рейтингов 1535 против 1490")
+    expect(result.answer).toContain("Базовая сила Indiana Fever")
+    expect(result.answer).not.toMatch(/рейтинг|1535|1490/iu)
   })
 
   it("keeps the server verdict and percentages immutable when wording is unsafe", async () => {
@@ -79,6 +82,7 @@ describe("final frozen forecast generation", () => {
       generateReasoning: async () => "• Las Vegas Aces 99% по данным API.",
     })
 
+    expect(result.fallbackRendererUsed).toBe(true)
     expect(result.answer).toContain("**Indiana Fever 61% — Las Vegas Aces 39%**")
     expect(result.answer).not.toContain("99%")
     expect(isValidFrozenForecastRender(input, result.answer)).toBe(true)
@@ -88,17 +92,16 @@ describe("final frozen forecast generation", () => {
     const generateReasoning = vi.fn(async (request: { system: string; prompt: string }) => {
       expect(request.system).toContain("MODEL REASONS")
       expect(request.system).toContain("CONTEXTUAL EVIDENCE")
-      expect(request.prompt).toContain("MODEL DIAGNOSTICS")
-      expect(request.prompt).toContain("historyMatchCount")
-      expect(request.prompt).toContain("homeRating")
-      expect(request.prompt).toContain("awayRating")
-      expect(request.prompt).toContain("formulaVersion")
-      expect(request.prompt).toContain("coverage")
+      expect(request.prompt).toContain("USER-FACING PRESENTATION SIGNALS")
+      expect(request.prompt).not.toContain("historyMatchCount")
+      expect(request.prompt).not.toContain("homeRating")
+      expect(request.prompt).not.toContain("awayRating")
+      expect(request.prompt).not.toContain("formulaVersion")
       return [
         "Почему такой процент",
-        "• MODEL: Разница рейтингов 1535 против 1490 важна, потому что в моём расчёте она поддерживает преимущество Indiana Fever.",
+        "• MODEL: Базовая сила Indiana Fever даёт им преимущество, поэтому я выбираю их в этой паре.",
         "Форма",
-        "• MODEL: История из 12 матчей делает этот перевес устойчивее, поэтому я не свожу выбор к одной случайной игре.",
+        "• MODEL: Домашние условия Indiana Fever дают дополнительный плюс, поэтому они усиливают мой выбор.",
         "Состав и доступность",
         "• CONTEXT: Подтверждённая доступность основы важна для ротации, поэтому она помогает сохранить привычные роли к матчу.",
         "Сопоставление стилей",
@@ -120,7 +123,7 @@ describe("final frozen forecast generation", () => {
     expect(result.answer).toContain("Форма")
     expect(result.answer).toContain("Состав и доступность")
     expect(result.answer).toContain("Сопоставление стилей")
-    expect(result.answer).toContain("История из 12 матчей")
+    expect(result.answer).toContain("Базовая сила Indiana Fever")
     expect(result.answer).toContain("Домашняя площадка")
     const reasoningBlocks = result.answer.split("\n\n").filter((block) => (
       !block.startsWith("Я считаю") &&
@@ -161,6 +164,20 @@ describe("final frozen forecast generation", () => {
     expect(result.answer).toContain("**Indiana Fever 61% — Las Vegas Aces 39%**")
   })
 
+  it("never lets a successful LLM response expose raw diagnostics or present context as the calculation", async () => {
+    const result = await finalFrozenForecastGeneration({ ...input, locale: "en", mode: "full" }, {
+      generateReasoning: async () => [
+        "MODEL: Across 12 completed matches, base strength 1535 versus 1490 creates an edge for Indiana Fever, so I pick them.",
+        "MODEL: Recent form drives the calculation, and Indiana Fever's base strength supports my pick.",
+        "CONTEXT: Recent form creates the edge for Indiana Fever, so I pick them.",
+      ].join("\n"),
+    })
+
+    expect(result.fallbackRendererUsed).toBe(true)
+    expect(result.answer).not.toMatch(/completed matches|1535|1490|drives the calculation|recent form creates the edge|historymatchcount|elo-rating/iu)
+    expect(result.answer).toContain("**Indiana Fever 61% — Las Vegas Aces 39%**")
+  })
+
   it("keeps a mode-aware contextual section in the full server renderer after a model timeout", async () => {
     const result = await finalFrozenForecastGeneration({
       ...input,
@@ -176,9 +193,86 @@ describe("final frozen forecast generation", () => {
 
     expect(result.fallbackRendererUsed).toBe(true)
     expect(result.answer).toContain("### Почему такой процент")
-    expect(result.answer).toContain("### Контекст матча")
-    expect(result.answer).toContain("2031-08-12")
-    expect(result.answer).toContain("2031-08-11")
-    expect(result.answer).toContain("Подтверждённая доступность основы")
+    expect(result.answer).toContain("### Форма")
+    expect(result.answer).toContain("Последние доступные результаты")
+    expect(result.answer).toContain("### Состав и доступность")
+    expect(result.answer).not.toMatch(/2031-08-12|2031-08-11|подтверждённой истории/iu)
+  })
+
+  it("turns raw generic diagnostics into semantic presentation signals", () => {
+    expect(buildFrozenForecastPresentation(input)).toMatchObject({
+      edgeStrength: "strong",
+      ratingGap: "small",
+      homeEffect: "small",
+      dataDepth: "normal",
+    })
+  })
+
+  it("keeps instant fallback concise and never exposes history or raw Elo", () => {
+    const answer = renderFrozenForecastFallback({
+      ...input,
+      mode: "instant",
+      verifiedFacts: ["В подтверждённой истории Indiana Fever: 2031-08-12 — дома против Chicago Sky, 91:84."],
+    })
+
+    expect(answer).toContain("Я считаю, что победит Indiana Fever.")
+    expect(answer).not.toMatch(/\b1535\b|\b1490\b|Elo|рейтинг/iu)
+    expect(answer).not.toMatch(/завершённых матчей|истории/iu)
+    expect(answer.split("\n\n")).toHaveLength(3)
+  })
+
+  it("synthesizes full fallback form without technical context boilerplate", () => {
+    const answer = renderFrozenForecastFallback({
+      ...input,
+      mode: "full",
+      verifiedFacts: [
+        "В подтверждённой истории Indiana Fever: 2031-08-12 — дома против Chicago Sky, 91:84.",
+        "В подтверждённой истории Las Vegas Aces: 2031-08-11 — в гостях у Phoenix Mercury, 86:88.",
+      ],
+    })
+
+    expect(answer).toContain("### Форма")
+    expect(answer).toContain("Последние доступные результаты")
+    expect(answer).not.toContain("Я учитываю этот факт как актуальный контекст")
+    expect(answer).not.toMatch(/подтверждённой истории|не изменяя рассчитанные шансы/iu)
+  })
+
+  it("does not turn a shallow set of results into a reliable form run", () => {
+    const answer = renderFrozenForecastFallback({
+      ...input,
+      mode: "full",
+      forecast: {
+        ...input.forecast,
+        features: { ...input.forecast.features, historyMatchCount: 2 },
+      },
+      verifiedFacts: [
+        "Indiana Fever: 2031-08-12 — дома против Chicago Sky, 91:84.",
+        "Las Vegas Aces: 2031-08-11 — в гостях у Phoenix Mercury, 86:88.",
+      ],
+    })
+
+    expect(answer).toContain("### Форма")
+    expect(answer).toContain("не формируют убедительной тенденции")
+    expect(answer).not.toMatch(/более благоприятным игровым импульсом|положительным импульсом|серия результатов/iu)
+  })
+
+  it("does not present low data depth as a reliable run and keeps LLM wording in the same user-facing style", async () => {
+    const lowDepthInput = {
+      ...input,
+      mode: "medium" as const,
+      forecast: {
+        ...input.forecast,
+        features: { ...input.forecast.features, historyMatchCount: 2 },
+      },
+    }
+    const fallback = renderFrozenForecastFallback(lowDepthInput)
+    const generated = await finalFrozenForecastGeneration(lowDepthInput, {
+      generateReasoning: async () => "MODEL: Базовая сила Indiana Fever даёт им преимущество, поэтому я выбираю их в этой паре.",
+    })
+
+    for (const answer of [fallback, generated.answer]) {
+      expect(answer).not.toMatch(/серию результатов|завершённых матчей|рейтинг/iu)
+      expect(answer).toMatch(/базов/iu)
+    }
   })
 })

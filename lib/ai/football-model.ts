@@ -26,6 +26,8 @@ export interface HistoricalFootballMatch {
   status?: string
   leagueId?: string | number | null
   season?: number | null
+  competition?: string | null
+  isPreseason?: boolean
 }
 
 /**

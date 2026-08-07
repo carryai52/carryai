@@ -45,10 +45,11 @@ export function serverForecastRequestFromConfirmedEvent(event: unknown): ServerF
     || identifierField(record.id)
   const sport = textField(record.sport)
   const sportKey = textField(record.sportKey)
+  const tournament = textField(record.tournament) || textField(record.league)
   const startTime = textField(record.startTime)
   const [home, away] = eventParticipantNames(record)
   if (!eventId || !sport || !sportKey || !home || !away || home === away || !Number.isFinite(Date.parse(startTime))) {
     return null
   }
-  return { eventId, sport, sportKey, home, away, startTime }
+  return { eventId, sport, sportKey, ...(tournament ? { tournament } : {}), home, away, startTime }
 }

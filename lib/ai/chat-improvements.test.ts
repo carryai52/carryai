@@ -66,6 +66,21 @@ describe("chat reliability improvements", () => {
     expect(followUps.items.every((item) => item.prompt.includes("FIFA World Cup") && item.prompt.includes("same confirmed match"))).toBe(true)
   })
 
+  it("never offers soccer goals, penalties, or goalscorers follow-ups for NFL", () => {
+    const summary = {
+      eventId: "nfl-preseason-1",
+      sport: "American Football",
+      sportKey: "americanfootball_nfl_preseason",
+      tournament: "NFL Preseason",
+      home: { name: "New England Patriots", probability: 58 },
+      away: { name: "New York Giants", probability: 42 },
+    }
+
+    const followUps = buildFollowUpsData(summary, "ru")
+    expect(followUps.items.map((item) => item.id)).toEqual(["points", "quarterbacks", "key-matchups"])
+    expect(followUps.items.map((item) => item.label).join(" ")).not.toMatch(/гол|пенальт|goalscorer|penalty/iu)
+  })
+
   it("does not render a confidence label in the match card", () => {
     const source = readFileSync(new URL("../../components/chat-messages.tsx", import.meta.url), "utf8")
     expect(source).not.toContain("confidenceTitle")

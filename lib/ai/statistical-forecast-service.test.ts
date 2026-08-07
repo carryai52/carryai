@@ -90,4 +90,38 @@ describe("server statistical forecast dispatch", () => {
 
     expect(fetchMock).not.toHaveBeenCalled()
   })
+
+  it("dispatches a confirmed NFL preseason event to the dedicated preseason service", async () => {
+    vi.stubEnv("CARRY_NFL_PRESEASON_CONTEXT_URL", "")
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input)
+      if (url.includes("searchteams.php")) {
+        const team = url.includes("Patriots")
+          ? { idTeam: "ne", strTeam: "New England Patriots" }
+          : { idTeam: "nyg", strTeam: "New York Giants" }
+        return { ok: true, json: async () => ({ teams: [team] }) }
+      }
+      if (url.includes("eventslast.php?id=ne")) {
+        return { ok: true, json: async () => ({ results: [{ idEvent: "ne-1", strTimestamp: "2031-08-05T00:00:00Z", idHomeTeam: "ne", idAwayTeam: "other", strHomeTeam: "New England Patriots", strAwayTeam: "Other", intHomeScore: "24", intAwayScore: "13" }] }) }
+      }
+      if (url.includes("eventslast.php?id=nyg")) {
+        return { ok: true, json: async () => ({ results: [{ idEvent: "nyg-1", strTimestamp: "2031-08-06T00:00:00Z", idHomeTeam: "other", idAwayTeam: "nyg", strHomeTeam: "Other", strAwayTeam: "New York Giants", intHomeScore: "21", intAwayScore: "14" }] }) }
+      }
+      return { ok: false, json: async () => ({}) }
+    })
+    vi.stubGlobal("fetch", fetchMock)
+
+    const forecast = await calculateServerForecast({
+      eventId: "nfl-preseason-patriots-giants",
+      sport: "American Football",
+      sportKey: "americanfootball_nfl_preseason",
+      tournament: "NFL Preseason",
+      home: "New England Patriots",
+      away: "New York Giants",
+      startTime: "2031-08-20T00:00:00Z",
+    })
+
+    expect(forecast.formulaVersion).toBe("AiCarry NFL Preseason Model v1")
+    expect(fetchMock.mock.calls.map(([input]) => String(input)).some((url) => url.includes("football.api-sports.io"))).toBe(false)
+  })
 })

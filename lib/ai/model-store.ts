@@ -10,7 +10,7 @@ import {
   preMatchFeatures,
   teamRatings,
 } from "../db/schema"
-import type { AiCarryForecast, HistoricalFootballMatch, StatisticalFootballForecast } from "./forecast-engine"
+import type { AiCarryForecast, HistoricalFootballMatch, NflPreseasonForecast, StatisticalFootballForecast } from "./forecast-engine"
 import { applyTemperatureCalibration, calculateCalibrationMetrics } from "./model-calibration"
 
 function safeDate(value: string, fallback = new Date()): Date {
@@ -24,6 +24,10 @@ function modelRecordId(eventId: string, version: string): string {
 
 function isFootballForecast(forecast: AiCarryForecast): forecast is StatisticalFootballForecast {
   return forecast.formulaVersion === "AiCarry Statistical Football Model v2"
+}
+
+function isNflPreseasonForecast(forecast: AiCarryForecast): forecast is NflPreseasonForecast {
+  return forecast.formulaVersion === "AiCarry NFL Preseason Model v1"
 }
 
 async function upsertHistoricalMatches(
@@ -332,6 +336,8 @@ export async function persistStatisticalForecast(input: {
         status: "active",
         parameters: isFootballForecast(forecast)
           ? { engine: "elo-poisson", maxGoals: 10, expectedGoals: true }
+          : isNflPreseasonForecast(forecast)
+            ? { engine: "nfl-preseason-signals", expectedGoals: false }
           : { engine: "elo-rating", expectedGoals: false },
         activatedAt: now,
       })
