@@ -39,7 +39,11 @@ import {
 } from "@/lib/ai/sports-tools"
 import { calculateServerForecast } from "@/lib/ai/statistical-forecast-service"
 import { serverForecastRequestFromConfirmedEvent } from "@/lib/ai/server-forecast-request"
-import { finalFrozenForecastGeneration, isValidFrozenForecastRender } from "@/lib/ai/final-frozen-forecast"
+import {
+  finalFrozenForecastGeneration,
+  frozenReasoningPolicyFor,
+  isValidFrozenForecastRender,
+} from "@/lib/ai/final-frozen-forecast"
 import { confirmedTeamContextFacts } from "@/lib/ai/frozen-forecast-context"
 import { buildFollowUpsData, buildMatchSummaryData } from "@/lib/ai/chat-presentation"
 import {
@@ -977,6 +981,7 @@ export async function POST(req: Request) {
         let teamContexts: TeamContextEvidence[] = []
         let confirmedContextFacts: string[] = []
         let trustedWebFacts: string[] = []
+        const frozenReasoningPolicy = frozenReasoningPolicyFor(mode)
         writer.write({ type: "data-progress", data: { label: analysisProgressLabel(requestContext.locale, "researching") } })
         if (exactEvent) {
           researchTarget = matchResearchTarget(exactEvent)
@@ -1048,8 +1053,15 @@ export async function POST(req: Request) {
           teamContexts.forEach(({ evidence }) => {
             seededToolEvidence.push(createSportsToolEvidence("searchAnyTeam", evidence))
           })
-          confirmedContextFacts = confirmedTeamContextFacts(teamContexts, requestContext.locale)
-          trustedWebFacts = extractTrustedSportsFacts(webResearch, eventParticipantNames(exactEvent), 2)
+          confirmedContextFacts = confirmedTeamContextFacts(teamContexts, requestContext.locale, {
+            maximum: frozenReasoningPolicy.teamContextFactLimit,
+            matchesPerTeam: frozenReasoningPolicy.teamContextMatchesPerTeam,
+          })
+          trustedWebFacts = extractTrustedSportsFacts(
+            webResearch,
+            eventParticipantNames(exactEvent),
+            frozenReasoningPolicy.trustedFactLimit,
+          )
           verifiedFeaturedPrompt = `\n\nSERVER-CONFIRMED UPCOMING EVENT (facts only; do not alter identity):\n${JSON.stringify(exactEvent)}\n\nFROZEN SERVER FORECAST (the independent statistical calculation is already complete; copy these probabilities exactly and do not recalculate or change them):\n${frozenForecast ? JSON.stringify(frozenForecast) : "not required for this request"}${teamContexts.length > 0 ? `\n\nSERVER-PREFETCHED TEAM CONTEXT:\n${JSON.stringify(teamContexts)}` : ""}`
         } else if (queryKind !== "general") {
           // Factual sports requests do not necessarily identify one fixture,
@@ -1098,6 +1110,7 @@ export async function POST(req: Request) {
           try {
             const generated = await finalFrozenForecastGeneration({
               locale: requestContext.locale,
+              mode,
               exactEvent,
               forecast: frozenForecast,
               verifiedFacts: [...trustedWebFacts, ...confirmedContextFacts],
@@ -1124,6 +1137,7 @@ export async function POST(req: Request) {
             if (!answer) throw new Error("empty_analysis")
             if (!isValidFrozenForecastRender({
               locale: requestContext.locale,
+              mode,
               exactEvent,
               forecast: frozenForecast,
             }, answer)) {
