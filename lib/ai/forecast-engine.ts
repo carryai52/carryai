@@ -22,10 +22,20 @@ export interface GenericRatingForecast {
   probabilities: Record<string, number>
   coverage: number
   features: {
-    model: "elo-rating"
+    /** A limited team-history baseline; never used for individual athletes. */
+    model: "elo-rating" | "team-baseline-rating" | "tennis-player-model"
     historyMatchCount: number
     homeRating: number
     awayRating: number
+    /** Applied only for team sports with a server-confirmed home designation. */
+    homeAdvantage?: number
+    sportProfile?: string
+    featureAvailability?: Record<string, {
+      value?: number
+      available: boolean
+      confidence: number
+      evidenceIds: string[]
+    }>
     sources: Array<{ source: string; detail: string }>
   }
 }
@@ -156,6 +166,12 @@ export interface GenericPreMatchInput {
   away: { id: string; name: string }
   history: HistoricalFootballMatch[]
   sources?: Array<{ source: string; detail: string }>
+  /** A server-confirmed home-team convention for team sports only. */
+  homeAdvantage?: number
+  /** Profiles use this marker so the baseline never masquerades as a generic answer. */
+  sportProfile?: string
+  /** Team profiles must fail closed rather than manufacture a 55/45 from listing order. */
+  minimumTeamHistory?: number
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -202,13 +218,20 @@ export function calculateGenericRatingForecast(input: GenericPreMatchInput): Gen
     throw new Error("generic_pre_match_input_invalid")
   }
   const history = completedHistory(input.history)
+  const homeHistory = history.filter((match) => match.homeTeamId === input.home.id || match.awayTeamId === input.home.id).length
+  const awayHistory = history.filter((match) => match.homeTeamId === input.away.id || match.awayTeamId === input.away.id).length
+  const minimumTeamHistory = Math.max(0, Math.floor(input.minimumTeamHistory ?? 0))
+  if (minimumTeamHistory > 0 && (homeHistory < minimumTeamHistory || awayHistory < minimumTeamHistory)) {
+    throw new Error("team_history_statistical_data_unavailable")
+  }
+  const homeAdvantage = Number.isFinite(input.homeAdvantage) ? input.homeAdvantage! : 35
   const ratings = new Map<string, number>()
   const ratingFor = (teamId: string) => ratings.get(teamId) ?? 1_500
 
   for (const match of history) {
     const homeRating = ratingFor(match.homeTeamId)
     const awayRating = ratingFor(match.awayTeamId)
-    const expectedHome = 1 / (1 + 10 ** ((awayRating - homeRating - 35) / 400))
+    const expectedHome = 1 / (1 + 10 ** ((awayRating - homeRating - homeAdvantage) / 400))
     const actualHome = match.homeGoals === match.awayGoals ? 0.5 : match.homeGoals > match.awayGoals ? 1 : 0
     const margin = 1 + Math.min(0.25, Math.max(0, Math.abs(match.homeGoals - match.awayGoals) - 1) * 0.06)
     const delta = 22 * margin * (actualHome - expectedHome)
@@ -218,9 +241,7 @@ export function calculateGenericRatingForecast(input: GenericPreMatchInput): Gen
 
   const homeRating = ratings.get(input.home.id) ?? 1_500
   const awayRating = ratings.get(input.away.id) ?? 1_500
-  const homeShare = clamp(1 / (1 + 10 ** ((awayRating - homeRating - 35) / 400)), 0.08, 0.92)
-  const homeHistory = history.filter((match) => match.homeTeamId === input.home.id || match.awayTeamId === input.home.id).length
-  const awayHistory = history.filter((match) => match.homeTeamId === input.away.id || match.awayTeamId === input.away.id).length
+  const homeShare = clamp(1 / (1 + 10 ** ((awayRating - homeRating - homeAdvantage) / 400)), 0.08, 0.92)
   const coverage = clamp((Math.min(homeHistory, 12) + Math.min(awayHistory, 12)) / 24, 0, 1)
 
   return {
@@ -235,10 +256,28 @@ export function calculateGenericRatingForecast(input: GenericPreMatchInput): Gen
     ]),
     coverage: Math.round(coverage * 1_000) / 1_000,
     features: {
-      model: "elo-rating",
+      model: input.sportProfile ? "team-baseline-rating" : "elo-rating",
       historyMatchCount: history.length,
       homeRating: Math.round(homeRating),
       awayRating: Math.round(awayRating),
+      homeAdvantage,
+      ...(input.sportProfile ? {
+        sportProfile: input.sportProfile,
+        featureAvailability: {
+          teamStrength: {
+            value: Math.round(Math.abs(homeRating - awayRating)),
+            available: true,
+            confidence: Math.round(coverage * 1_000) / 1_000,
+            evidenceIds: history.map((match) => `history:${match.id}`).slice(0, 24),
+          },
+          homeField: {
+            value: homeAdvantage,
+            available: homeAdvantage > 0,
+            confidence: homeAdvantage > 0 ? 1 : 0,
+            evidenceIds: homeAdvantage > 0 ? [`fixture:${input.eventId}`] : [],
+          },
+        },
+      } : {}),
       sources: input.sources ?? [],
     },
   }

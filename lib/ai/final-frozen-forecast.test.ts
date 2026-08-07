@@ -5,10 +5,11 @@ import {
   frozenReasoningPolicyFor,
   isValidFrozenForecastRender,
   renderFrozenForecastFallback,
+  type FrozenReasoningOutput,
 } from "./final-frozen-forecast"
 
 const input = {
-  locale: "ru",
+  locale: "en",
   mode: "medium" as const,
   exactEvent: {
     eventId: "wnba-fever-aces",
@@ -32,320 +33,130 @@ const input = {
       historyMatchCount: 12,
       homeRating: 1535,
       awayRating: 1490,
+      featureAvailability: {
+        teamStrength: { value: 45, available: true, confidence: 0.5, evidenceIds: ["history:1"] },
+      },
       sources: [],
     },
   },
 }
 
+function modelBlock(text: string, signalIds = ["base_strength"]): FrozenReasoningOutput {
+  return {
+    blocks: [{ type: "model", signalIds, factIds: [], text }],
+  }
+}
+
 describe("final frozen forecast generation", () => {
-  it("uses distinct reasoning policies for medium and full analysis", () => {
-    expect(frozenReasoningPolicyFor("instant")).toMatchObject({ maxReasoningBlocks: 1, targetWords: [40, 80], trustedFactLimit: 2 })
-    expect(frozenReasoningPolicyFor("medium")).toMatchObject({ maxReasoningBlocks: 3, targetWords: [100, 180], trustedFactLimit: 3 })
-    expect(frozenReasoningPolicyFor("high")).toMatchObject({ maxReasoningBlocks: 5, targetWords: [180, 300], trustedFactLimit: 5 })
-    expect(frozenReasoningPolicyFor("full")).toMatchObject({ maxReasoningBlocks: 8, targetWords: [300, 550], trustedFactLimit: 10 })
+  it("keeps distinct depth policies", () => {
+    expect(frozenReasoningPolicyFor("instant")).toMatchObject({ maxReasoningBlocks: 1, targetWords: [40, 80] })
+    expect(frozenReasoningPolicyFor("medium")).toMatchObject({ maxReasoningBlocks: 3, targetWords: [100, 180] })
+    expect(frozenReasoningPolicyFor("high")).toMatchObject({ maxReasoningBlocks: 5, targetWords: [180, 300] })
+    expect(frozenReasoningPolicyFor("full")).toMatchObject({ maxReasoningBlocks: 8, targetWords: [300, 550] })
   })
 
-  it("renders immutable server probabilities when DeepSeek times out", async () => {
-    const generateReasoning = vi.fn(async () => {
-      throw new DOMException("generation timed out", "AbortError")
+  it("accepts structured reasoning by allowed IDs without user-facing provenance prefixes", async () => {
+    const result = await finalFrozenForecastGeneration(input, {
+      generateReasoning: async () => modelBlock(
+        "Indiana Fever's stronger baseline is the clearest separator in this matchup, which supports the pick.",
+      ),
     })
 
-    const result = await finalFrozenForecastGeneration({
-      ...input,
-      verifiedFacts: ["В подтверждённой истории Indiana Fever: Indiana Fever — Chicago Sky 91:84"],
-    }, { generateReasoning })
-
-    expect(result.fallbackRendererUsed).toBe(true)
-    expect(result.generationTimedOut).toBe(true)
-    expect(result.answer).toContain("Я считаю, что победит Indiana Fever.")
-    expect(result.answer).toContain("**Indiana Fever 61% — Las Vegas Aces 39%**")
-    expect(result.answer).toContain("базовой силы")
-    expect(result.answer).not.toMatch(/рейтинг|завершённых матчей|подтверждённой истории/iu)
+    expect(result.fallbackRendererUsed).toBe(false)
+    expect(result.answer).toContain("stronger baseline")
+    expect(result.answer).not.toContain("MODEL:")
+    expect(result.answer).toContain("Indiana Fever 61%")
   })
 
-  it("passes no sports tools to final frozen generation", async () => {
-    const generateReasoning = vi.fn(async (request: { system: string; prompt: string }) => {
-      expect(request).not.toHaveProperty("tools")
-      return "• MODEL: Базовая сила Indiana Fever даёт им преимущество, поэтому я выбираю их в этой паре."
+  it("does not depend on the former wording regex", async () => {
+    const result = await finalFrozenForecastGeneration(input, {
+      generateReasoning: async () => modelBlock(
+        "The opening environment favors Indiana's profile, so the available signal still points toward the Fever.",
+        ["home_advantage"],
+      ),
     })
 
+    expect(result.fallbackRendererUsed).toBe(false)
+    expect(result.answer).toContain("opening environment")
+  })
+
+  it("keeps a natural model explanation when it does not use a canned causal keyword", async () => {
+    const generateReasoning = vi.fn(async (request) => {
+      expect(Object.keys(request).sort()).toEqual(["prompt", "system"])
+      expect(request.prompt).toContain('"formulaVersion"')
+      expect(request.prompt).toContain('"featureAvailability"')
+      return modelBlock("Indiana Fever look better equipped across the court for this particular matchup.")
+    })
     const result = await finalFrozenForecastGeneration(input, { generateReasoning })
 
-    expect(generateReasoning).toHaveBeenCalledOnce()
     expect(result.fallbackRendererUsed).toBe(false)
-    expect(result.answer).toContain("Базовая сила Indiana Fever")
-    expect(result.answer).not.toMatch(/рейтинг|1535|1490/iu)
+    expect(result.answer).toContain("better equipped")
   })
 
-  it("keeps the server verdict and percentages immutable when wording is unsafe", async () => {
-    const result = await finalFrozenForecastGeneration(input, {
-      generateReasoning: async () => "• Las Vegas Aces 99% по данным API.",
+  it("does not accept a raw context fact as FULL reasoning without an explanation", async () => {
+    const fact = "Indiana Fever won their last verified game by 89:77."
+    const result = await finalFrozenForecastGeneration({ ...input, mode: "full", verifiedFacts: [fact] }, {
+      generateReasoning: async () => ({
+        sections: [{
+          title: "Form",
+          blocks: [{ type: "context", signalIds: [], factIds: ["fact_1"], text: fact }],
+        }],
+      }),
     })
 
     expect(result.fallbackRendererUsed).toBe(true)
-    expect(result.answer).toContain("**Indiana Fever 61% — Las Vegas Aces 39%**")
-    expect(result.answer).not.toContain("99%")
-    expect(isValidFrozenForecastRender(input, result.answer)).toBe(true)
+    expect(result.providerAttempts[0]).toMatchObject({ acceptedBlocks: 0, rejectionReasons: ["non_causal"] })
   })
 
-  it("gives full analysis model diagnostics and permits more than two causal reasoning blocks", async () => {
-    const generateReasoning = vi.fn(async (request: { system: string; prompt: string }) => {
-      expect(request.system).toContain("MODEL REASONS")
-      expect(request.system).toContain("CONTEXTUAL EVIDENCE")
-      expect(request.prompt).toContain("USER-FACING PRESENTATION SIGNALS")
-      expect(request.prompt).not.toContain("historyMatchCount")
-      expect(request.prompt).not.toContain("homeRating")
-      expect(request.prompt).not.toContain("awayRating")
-      expect(request.prompt).not.toContain("formulaVersion")
-      return [
-        "Почему такой процент",
-        "• MODEL: Базовая сила Indiana Fever даёт им преимущество, поэтому я выбираю их в этой паре.",
-        "Форма",
-        "• MODEL: Домашние условия Indiana Fever дают дополнительный плюс, поэтому они усиливают мой выбор.",
-        "Состав и доступность",
-        "• CONTEXT: Подтверждённая доступность основы важна для ротации, поэтому она помогает сохранить привычные роли к матчу.",
-        "Сопоставление стилей",
-        "• CONTEXT: Домашняя площадка помогает Indiana Fever реализовать привычный темп, поэтому этот сценарий поддерживает мой выбор.",
-      ].join("\n\n")
-    })
-
-    const result = await finalFrozenForecastGeneration({
-      ...input,
-      mode: "full",
-      verifiedFacts: [
-        "Подтверждённая доступность основы Indiana Fever сохраняет привычную ротацию.",
-        "Indiana Fever провели последний матч дома.",
-        "Las Vegas Aces сыграли выездной матч накануне.",
-      ],
-    }, { generateReasoning })
-
-    expect(result.answer).toContain("Почему такой процент")
-    expect(result.answer).toContain("Форма")
-    expect(result.answer).toContain("Состав и доступность")
-    expect(result.answer).toContain("Сопоставление стилей")
-    expect(result.answer).toContain("Базовая сила Indiana Fever")
-    expect(result.answer).toContain("Домашняя площадка")
-    const reasoningBlocks = result.answer.split("\n\n").filter((block) => (
-      !block.startsWith("Я считаю") &&
-      !block.startsWith("Я оцениваю") &&
-      !block.startsWith("###")
+  it("uses one repair for malformed structured output before falling through", async () => {
+    const repairReasoning = vi.fn(async () => modelBlock(
+      "Indiana Fever retain the stronger baseline signal, so it remains the best support for the selection.",
     ))
-    expect(reasoningBlocks.length).toBeGreaterThan(2)
-  })
-
-  it("keeps more than two trusted facts in a full contextual dossier", async () => {
-    const generateReasoning = vi.fn(async (request: { prompt: string }) => {
-      expect(request.prompt).toContain("Факт один")
-      expect(request.prompt).toContain("Факт четыре")
-      return "• MODEL: Разница рейтингов важна, потому что она поддерживает перевес Indiana Fever."
+    const result = await finalFrozenForecastGeneration(input, {
+      providers: [{ provider: "deepseek", generateReasoning: async () => ({ invalid: true }), repairReasoning }],
     })
 
-    await finalFrozenForecastGeneration({
-      ...input,
-      mode: "full",
-      researchDossier: ["Факт один", "Факт два", "Факт три", "Факт четыре"].join("\n"),
-    }, { generateReasoning })
-
-    expect(generateReasoning).toHaveBeenCalledOnce()
+    expect(repairReasoning).toHaveBeenCalledOnce()
+    expect(result.fallbackRendererUsed).toBe(false)
+    expect(result.generationProvider).toBe("deepseek")
   })
 
-  it("rejects a bare external fact and a news claim falsely presented as a mathematical cause", async () => {
-    const result = await finalFrozenForecastGeneration({ ...input, mode: "full" }, {
-      generateReasoning: async () => [
-        "• CONTEXT: Patriots проиграли Seattle 13:29.",
-        "• CONTEXT: Новость о травме защитника сформировала мой модельный прогноз.",
-        "• MODEL: Новость о травме защитника поддерживает мой прогноз, потому что она важна для команды.",
-      ].join("\n"),
+  it("uses one repair when the structured-output SDK rejects a malformed provider response", async () => {
+    const repairReasoning = vi.fn(async () => modelBlock(
+      "Indiana Fever retain the stronger baseline signal, so the selection remains well supported.",
+    ))
+    const result = await finalFrozenForecastGeneration(input, {
+      providers: [{
+        provider: "deepseek",
+        generateReasoning: async () => { throw new Error("structured output JSON parse failed") },
+        repairReasoning,
+      }],
     })
 
-    expect(result.answer).not.toContain("Patriots проиграли Seattle 13:29")
-    expect(result.answer).not.toContain("сформировала мой модельный прогноз")
-    expect(result.answer).not.toContain("Новость о травме защитника поддерживает")
-    expect(result.answer).toContain("**Indiana Fever 61% — Las Vegas Aces 39%**")
+    expect(repairReasoning).toHaveBeenCalledOnce()
+    expect(result.fallbackRendererUsed).toBe(false)
+    expect(result.generationProvider).toBe("deepseek")
   })
 
-  it("never lets a successful LLM response expose raw diagnostics or present context as the calculation", async () => {
-    const result = await finalFrozenForecastGeneration({ ...input, locale: "en", mode: "full" }, {
-      generateReasoning: async () => [
-        "MODEL: Across 12 completed matches, base strength 1535 versus 1490 creates an edge for Indiana Fever, so I pick them.",
-        "MODEL: Recent form drives the calculation, and Indiana Fever's base strength supports my pick.",
-        "CONTEXT: Recent form creates the edge for Indiana Fever, so I pick them.",
-      ].join("\n"),
-    })
-
-    expect(result.fallbackRendererUsed).toBe(true)
-    expect(result.answer).not.toMatch(/completed matches|1535|1490|drives the calculation|recent form creates the edge|historymatchcount|elo-rating/iu)
-    expect(result.answer).toContain("**Indiana Fever 61% — Las Vegas Aces 39%**")
-  })
-
-  it("does not let LLM reasoning replace the server-owned winner", async () => {
-    const result = await finalFrozenForecastGeneration({ ...input, locale: "en", mode: "medium" }, {
-      generateReasoning: async () => "MODEL: Las Vegas Aces will win because base strength gives them the decisive advantage in this game.",
-    })
-
-    expect(result.fallbackRendererUsed).toBe(true)
-    expect(result.answer).toContain("I think Indiana Fever will win.")
-    expect(result.answer).not.toContain("Las Vegas Aces will win")
-  })
-
-  it("keeps a mode-aware contextual section in the full server renderer after a model timeout", async () => {
-    const result = await finalFrozenForecastGeneration({
-      ...input,
-      mode: "full",
-      verifiedFacts: [
-        "В подтверждённой истории Indiana Fever: 2031-08-12 — дома против Chicago Sky, 91:84.",
-        "В подтверждённой истории Las Vegas Aces: 2031-08-11 — в гостях у Phoenix Mercury, 86:88.",
-        "Подтверждённая доступность основы Indiana Fever сохраняет привычную ротацию.",
-      ],
-    }, {
-      generateReasoning: async () => { throw new DOMException("generation timed out", "AbortError") },
-    })
-
-    expect(result.fallbackRendererUsed).toBe(true)
-    expect(result.answer).toContain("### Почему такой процент")
-    expect(result.answer).toContain("### Форма")
-    expect(result.answer).toContain("Последние доступные результаты")
-    expect(result.answer).toContain("### Состав и доступность")
-    expect(result.answer).not.toMatch(/2031-08-12|2031-08-11|подтверждённой истории/iu)
-  })
-
-  it("turns raw generic diagnostics into semantic presentation signals", () => {
-    expect(buildFrozenForecastPresentation(input)).toMatchObject({
-      edgeStrength: "strong",
-      ratingGap: "small",
-      homeEffect: "small",
-      dataDepth: "normal",
-    })
-  })
-
-  it("keeps instant fallback concise and never exposes history or raw Elo", () => {
-    const answer = renderFrozenForecastFallback({
-      ...input,
-      mode: "instant",
-      verifiedFacts: ["В подтверждённой истории Indiana Fever: 2031-08-12 — дома против Chicago Sky, 91:84."],
-    })
-
-    expect(answer).toContain("Я считаю, что победит Indiana Fever.")
-    expect(answer).not.toMatch(/\b1535\b|\b1490\b|Elo|рейтинг/iu)
-    expect(answer).not.toMatch(/завершённых матчей|истории/iu)
-    expect(answer.split("\n\n")).toHaveLength(3)
-  })
-
-  it("synthesizes full fallback form without technical context boilerplate", () => {
-    const answer = renderFrozenForecastFallback({
-      ...input,
-      mode: "full",
-      verifiedFacts: [
-        "В подтверждённой истории Indiana Fever: 2031-08-12 — дома против Chicago Sky, 91:84.",
-        "В подтверждённой истории Las Vegas Aces: 2031-08-11 — в гостях у Phoenix Mercury, 86:88.",
-      ],
-    })
-
-    expect(answer).toContain("### Форма")
-    expect(answer).toContain("Последние доступные результаты")
-    expect(answer).not.toContain("Я учитываю этот факт как актуальный контекст")
-    expect(answer).not.toMatch(/подтверждённой истории|не изменяя рассчитанные шансы/iu)
-  })
-
-  it("does not turn a shallow set of results into a reliable form run", () => {
-    const answer = renderFrozenForecastFallback({
-      ...input,
-      mode: "full",
-      forecast: {
-        ...input.forecast,
-        features: { ...input.forecast.features, historyMatchCount: 2 },
-      },
-      verifiedFacts: [
-        "Indiana Fever: 2031-08-12 — дома против Chicago Sky, 91:84.",
-        "Las Vegas Aces: 2031-08-11 — в гостях у Phoenix Mercury, 86:88.",
-      ],
-    })
-
-    expect(answer).toContain("### Форма")
-    expect(answer).toContain("не формируют убедительной тенденции")
-    expect(answer).not.toMatch(/более благоприятным игровым импульсом|положительным импульсом|серия результатов/iu)
-  })
-
-  it("does not present low data depth as a reliable run and keeps LLM wording in the same user-facing style", async () => {
-    const lowDepthInput = {
-      ...input,
-      mode: "medium" as const,
-      forecast: {
-        ...input.forecast,
-        features: { ...input.forecast.features, historyMatchCount: 2 },
-      },
-    }
-    const fallback = renderFrozenForecastFallback(lowDepthInput)
-    const generated = await finalFrozenForecastGeneration(lowDepthInput, {
-      generateReasoning: async () => "MODEL: Базовая сила Indiana Fever даёт им преимущество, поэтому я выбираю их в этой паре.",
-    })
-
-    for (const answer of [fallback, generated.answer]) {
-      expect(answer).not.toMatch(/серию результатов|завершённых матчей|рейтинг/iu)
-      expect(answer).toMatch(/базов/iu)
-    }
-  })
-
-  it("continues from a timed-out DeepSeek attempt to Gemini without using the renderer", async () => {
-    const result = await finalFrozenForecastGeneration({ ...input, locale: "en" }, {
+  it("continues from a timed-out DeepSeek attempt to Gemini without the renderer", async () => {
+    const result = await finalFrozenForecastGeneration(input, {
       providers: [
-        {
-          provider: "deepseek",
-          generateReasoning: async () => { throw new DOMException("timed out", "AbortError") },
-        },
-        {
-          provider: "gemini",
-          generateReasoning: async () => "MODEL: Indiana Fever's base strength gives them an advantage in this game, so it supports my pick.",
-        },
+        { provider: "deepseek", generateReasoning: async () => { throw new DOMException("timed out", "AbortError") } },
+        { provider: "gemini", generateReasoning: async () => modelBlock("Indiana Fever's baseline advantage remains decisive enough to support the pick.") },
       ],
     })
 
     expect(result.fallbackRendererUsed).toBe(false)
     expect(result.generationProvider).toBe("gemini")
     expect(result.providerAttempts).toHaveLength(2)
-    expect(result.providerAttempts[0]).toMatchObject({ provider: "deepseek", generationSuccess: false })
-    expect(result.answer).toContain("Indiana Fever's base strength")
-  })
-
-  it("normalizes a safe model sentence that omits the internal provenance prefix", async () => {
-    const result = await finalFrozenForecastGeneration({ ...input, locale: "en" }, {
-      providers: [{
-        provider: "deepseek",
-        generateReasoning: async () => "Indiana Fever's base strength gives them an advantage in this game, so it supports my pick.",
-      }],
-    })
-
-    expect(result.fallbackRendererUsed).toBe(false)
-    expect(result.providerAttempts[0]).toMatchObject({ acceptedBlocks: 1, rejectedBlocks: 0 })
-    expect(result.answer).toContain("Indiana Fever's base strength")
-  })
-
-  it("keeps the four safe FULL paragraphs when one generated paragraph is unsafe", async () => {
-    const result = await finalFrozenForecastGeneration({ ...input, locale: "en", mode: "full" }, {
-      providers: [{
-        provider: "deepseek",
-        generateReasoning: async () => [
-          "MODEL: Indiana Fever's base strength gives them an advantage in this game, so it supports my pick.",
-          "MODEL: Home conditions give Indiana Fever a small lift, which helps them sustain that advantage.",
-          "MODEL: The edge remains meaningful because the overall gap favors Indiana Fever, so I keep them ahead.",
-          "MODEL: Indiana Fever's base strength remains the clearest signal, which supports my pick.",
-          "MODEL: Las Vegas Aces have a 99% chance according to bookmaker odds.",
-        ].join("\n"),
-      }],
-    })
-
-    expect(result.fallbackRendererUsed).toBe(false)
-    expect(result.providerAttempts[0]).toMatchObject({ acceptedBlocks: 4, rejectedBlocks: 1 })
-    expect(result.answer).toContain("Home conditions give Indiana Fever")
-    expect(result.answer).not.toContain("99%")
   })
 
   it("continues to Groq after DeepSeek and Gemini fail", async () => {
-    const result = await finalFrozenForecastGeneration({ ...input, locale: "en" }, {
+    const result = await finalFrozenForecastGeneration(input, {
       providers: [
         { provider: "deepseek", generateReasoning: async () => { throw new Error("provider unavailable") } },
         { provider: "gemini", generateReasoning: async () => { throw new Error("provider unavailable") } },
-        { provider: "groq", generateReasoning: async () => "MODEL: Indiana Fever's base strength gives them an advantage in this game, so it supports my pick." },
+        { provider: "groq", generateReasoning: async () => modelBlock("Indiana Fever have the stronger baseline signal because it separates the sides and supports the pick.") },
       ],
     })
 
@@ -354,18 +165,153 @@ describe("final frozen forecast generation", () => {
     expect(result.providerAttempts).toHaveLength(3)
   })
 
-  it("uses the deterministic renderer only after every provider fails", async () => {
-    const result = await finalFrozenForecastGeneration({ ...input, locale: "en" }, {
-      providers: [
-        { provider: "deepseek", generateReasoning: async () => { throw new Error("provider unavailable") } },
-        { provider: "gemini", generateReasoning: async () => { throw new Error("provider unavailable") } },
-        { provider: "groq", generateReasoning: async () => { throw new Error("provider unavailable") } },
-        { provider: "openrouter", generateReasoning: async () => { throw new Error("provider unavailable") } },
-      ],
+  it("keeps valid FULL blocks when one block is unsafe", async () => {
+    const result = await finalFrozenForecastGeneration({ ...input, mode: "full" }, {
+      providers: [{
+        provider: "deepseek",
+        generateReasoning: async () => ({
+          sections: [{
+            title: "Why this percentage",
+            blocks: [
+              { type: "model", signalIds: ["base_strength"], factIds: [], text: "Indiana Fever's stronger baseline is the clearest separator in this matchup, which supports the pick." },
+              { type: "model", signalIds: ["base_strength"], factIds: [], text: "Indiana Fever's stronger baseline is the clearest separator in this matchup, which supports the pick." },
+              { type: "model", signalIds: ["base_strength"], factIds: [], text: "Indiana Fever's stronger baseline is the clearest separator in this matchup, which supports the pick." },
+              { type: "model", signalIds: ["base_strength"], factIds: [], text: "Indiana Fever's stronger baseline is the clearest separator in this matchup, which supports the pick." },
+              { type: "model", signalIds: ["base_strength"], factIds: [], text: "Las Vegas Aces have a 99% chance according to bookmaker odds." },
+            ],
+          }],
+        }),
+      }],
+    })
+
+    expect(result.fallbackRendererUsed).toBe(false)
+    expect(result.providerAttempts[0]).toMatchObject({ acceptedBlocks: 4, rejectedBlocks: 1 })
+    expect(result.answer).not.toContain("99%")
+  })
+
+  it("keeps a sparse but safe FULL explanation instead of replacing it with deterministic prose", async () => {
+    const result = await finalFrozenForecastGeneration({ ...input, mode: "full" }, {
+      generateReasoning: async () => ({
+        sections: [{
+          title: "Why this percentage",
+          blocks: [
+            { type: "model", signalIds: ["base_strength"], factIds: [], text: "Indiana Fever's stronger baseline is the clearest separator in this matchup." },
+          ],
+        }],
+      }),
+    })
+
+    expect(result.fallbackRendererUsed).toBe(false)
+    expect(result.answer).toContain("Why this percentage")
+  })
+
+  it("does not replace several safe blocks with a poorer repair", async () => {
+    const repairReasoning = vi.fn(async () => modelBlock(
+      "Indiana Fever's baseline signal remains a valid reason to favor the selection.",
+    ))
+    const result = await finalFrozenForecastGeneration({ ...input, mode: "full" }, {
+      providers: [{
+        provider: "deepseek",
+        repairReasoning,
+        generateReasoning: async () => ({
+          sections: [{
+            title: "Why this percentage",
+            blocks: [
+              { type: "model", signalIds: ["base_strength"], factIds: [], text: "Indiana Fever's stronger baseline is the clearest separator in this matchup." },
+              { type: "model", signalIds: ["base_strength"], factIds: [], text: "Indiana Fever have a more stable baseline profile, which keeps the edge on their side." },
+              { type: "model", signalIds: ["base_strength"], factIds: [], text: "Indiana Fever's core strength still separates the teams, which supports the selection." },
+              { type: "model", signalIds: ["unknown_signal"], factIds: [], text: "An unsupported signal changes the game, which should decide the matchup." },
+            ],
+          }],
+        }),
+      }],
+    })
+
+    expect(repairReasoning).toHaveBeenCalledOnce()
+    expect(result.fallbackRendererUsed).toBe(false)
+    expect(result.providerAttempts[0]).toMatchObject({ acceptedBlocks: 3 })
+  })
+
+  it("rejects changed server-owned probabilities and winner claims", async () => {
+    const result = await finalFrozenForecastGeneration(input, {
+      generateReasoning: async () => modelBlock("Las Vegas Aces will win with a 99% chance because their odds make them decisive."),
+    })
+
+    expect(result.fallbackRendererUsed).toBe(true)
+    expect(result.answer).toContain("Indiana Fever 61%")
+    expect(result.answer).not.toContain("99%")
+    expect(isValidFrozenForecastRender(input, result.answer)).toBe(true)
+  })
+
+  it("rejects raw model diagnostics rather than leaking them to the user", async () => {
+    const result = await finalFrozenForecastGeneration(input, {
+      generateReasoning: async () => modelBlock(
+        "Across 12 completed matches, a rating of 1535 versus 1490 creates the edge for Indiana Fever.",
+      ),
+    })
+
+    expect(result.fallbackRendererUsed).toBe(true)
+    expect(result.answer).not.toContain("1535")
+    expect(result.answer).not.toContain("completed matches")
+  })
+
+  it("does not allow contextual news to be presented as the mathematical cause of a frozen percentage", async () => {
+    const result = await finalFrozenForecastGeneration({
+      ...input,
+      verifiedFacts: ["Indiana Fever reported a confirmed absence before the game."],
+    }, {
+      generateReasoning: async () => ({
+        blocks: [{
+          type: "context",
+          signalIds: [],
+          factIds: ["fact_1"],
+          text: "The confirmed absence mathematically drives the model probability toward Indiana Fever.",
+        }],
+      }),
+    })
+
+    expect(result.fallbackRendererUsed).toBe(true)
+    expect(result.answer).not.toContain("mathematically drives")
+  })
+
+  it("rejects an invented team or player claim even when its evidence ID is allowed", async () => {
+    const result = await finalFrozenForecastGeneration(input, {
+      generateReasoning: async () => modelBlock("Boston Celtics will win because an invented quarterback gives them an advantage."),
+    })
+
+    expect(result.fallbackRendererUsed).toBe(true)
+    expect(result.answer).not.toContain("Boston Celtics")
+  })
+
+  it("uses the renderer only after every provider fails", async () => {
+    const result = await finalFrozenForecastGeneration(input, {
+      providers: ["deepseek", "gemini", "groq", "openrouter"].map((provider) => ({
+        provider,
+        generateReasoning: async () => { throw new Error("provider unavailable") },
+      })),
     })
 
     expect(result.fallbackRendererUsed).toBe(true)
     expect(result.fallbackReason).toBe("all_providers_failed")
-    expect(result.providerAttempts).toHaveLength(4)
+  })
+
+  it("marks the renderer as the result of total timeouts only", async () => {
+    const result = await finalFrozenForecastGeneration(input, {
+      providers: ["deepseek", "gemini", "groq", "openrouter"].map((provider) => ({
+        provider,
+        generateReasoning: async () => { throw new DOMException("timed out", "AbortError") },
+      })),
+    })
+
+    expect(result.fallbackRendererUsed).toBe(true)
+    expect(result.generationTimedOut).toBe(true)
+    expect(result.fallbackReason).toBe("all_providers_timed_out")
+  })
+
+  it("keeps fallback presentation semantic rather than exposing diagnostics", () => {
+    const answer = renderFrozenForecastFallback({ ...input, mode: "instant" })
+    expect(answer).not.toMatch(/1535|1490|elo|historymatchcount|completed matches/iu)
+    expect(answer).toContain("I think Indiana Fever will win.")
+    expect(buildFrozenForecastPresentation(input)).toMatchObject({ ratingGap: "small", homeEffect: "small" })
   })
 })

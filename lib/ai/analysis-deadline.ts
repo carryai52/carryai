@@ -1,5 +1,11 @@
 export const PLATFORM_ROUTE_LIMIT_MS = 60_000
 export const ANALYSIS_ROUTE_BUDGET_MS = 45_000
+/** Server resolution, collection and statistical forecasting may not consume the final wording window. */
+export const SERVER_PREPARATION_BUDGET_MS = 25_000
+/** Reserved for the ordered final LLM provider chain after the forecast is frozen. */
+export const FINAL_GENERATION_RESERVED_MS = 15_000
+/** Reserve the tail of the route for validating, streaming and persisting the answer. */
+export const PERSISTENCE_RENDER_RESERVE_MS = 2_000
 export const CLASSIFICATION_STAGE_BUDGET_MS = 8_000
 export const MODEL_CANDIDATE_BUDGET_MS = 28_000
 /** One bounded inference after the server has already frozen a forecast. */
@@ -13,8 +19,8 @@ export const FINAL_PROVIDER_BUDGET_MS = {
   gemini: 8_000,
   groq: 7_000,
 } as const
-/** Keep a small window for render and persistence when OpenRouter gets the remainder. */
-export const FINAL_PROVIDER_REMAINING_RESERVE_MS = 1_500
+/** Keep the persistence window intact when OpenRouter gets the remaining final budget. */
+export const FINAL_PROVIDER_REMAINING_RESERVE_MS = PERSISTENCE_RENDER_RESERVE_MS
 
 export function createAnalysisAbortSignal(
   requestSignal: AbortSignal,

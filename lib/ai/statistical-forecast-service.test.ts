@@ -33,7 +33,24 @@ describe("server statistical forecast dispatch", () => {
         return { ok: true, json: async () => ({ teams: [team] }) }
       }
       if (url.includes("thesportsdb.com") && url.includes("eventslast.php")) {
-        return { ok: true, json: async () => ({ results: [] }) }
+        const fever = url.includes("wnba-fever")
+        const teamId = fever ? "wnba-fever" : "wnba-aces"
+        const teamName = fever ? "Indiana Fever" : "Las Vegas Aces"
+        return {
+          ok: true,
+          json: async () => ({
+            results: [0, 1, 2].map((index) => ({
+              idEvent: `${teamId}-${index}`,
+              strTimestamp: `2031-08-${String(10 - index).padStart(2, "0")}T00:00:00Z`,
+              idHomeTeam: index % 2 === 0 ? teamId : `opponent-${index}`,
+              idAwayTeam: index % 2 === 0 ? `opponent-${index}` : teamId,
+              strHomeTeam: index % 2 === 0 ? teamName : `Opponent ${index}`,
+              strAwayTeam: index % 2 === 0 ? `Opponent ${index}` : teamName,
+              intHomeScore: index % 2 === 0 ? "91" : "82",
+              intAwayScore: index % 2 === 0 ? "82" : "90",
+            })),
+          }),
+        }
       }
       return { ok: true, json: async () => ({ errors: [], response: [] }) }
     })
@@ -51,8 +68,10 @@ describe("server statistical forecast dispatch", () => {
     expect(request).toMatchObject({ sport: "basketball", sportKey: "basketball_wnba" })
 
     const forecast = await calculateServerForecast(request!)
+    const sameSnapshotForecast = await calculateServerForecast(request!)
 
     expect(forecast.formulaVersion).toBe("AiCarry Statistical Rating Model v2")
+    expect(sameSnapshotForecast.probabilities).toEqual(forecast.probabilities)
     expect(fetchMock.mock.calls.map(([input]) => String(input)).some((url) => url.includes("football.api-sports.io"))).toBe(false)
 
     await searchAnyTeamData({ teamName: "Indiana Fever", timeoutMs: 5_000 })
@@ -73,6 +92,37 @@ describe("server statistical forecast dispatch", () => {
     })).rejects.toThrow("statistical_data_unavailable")
 
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it("uses the player and surface model when a tennis-specific snapshot is available", async () => {
+    vi.stubEnv("CARRY_TENNIS_CONTEXT_URL", "https://tennis.example/context")
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        players: [
+          { player: "Maria Sakkari", overallElo: 1710, surfaceElo: 1660, holdRate: 0.68, breakRate: 0.39, evidenceIds: ["tennis:1"] },
+          { player: "Coco Gauff", overallElo: 1840, surfaceElo: 1790, holdRate: 0.7, breakRate: 0.44, evidenceIds: ["tennis:2"] },
+        ],
+      }),
+    }))
+    vi.stubGlobal("fetch", fetchMock)
+
+    const forecast = await calculateServerForecast({
+      eventId: "wta-sakkari-gauff-with-player-context",
+      sport: "tennis",
+      sportKey: "tennis_wta",
+      home: "Maria Sakkari",
+      away: "Coco Gauff",
+      startTime: "2031-08-19T12:00:00Z",
+    })
+
+    const features = forecast.features as {
+      model?: string
+      featureAvailability?: Record<string, { available?: boolean }>
+    }
+    expect(features.model).toBe("tennis-player-model")
+    expect(forecast.probabilities["Maria Sakkari"]).not.toBe(55)
+    expect(features.featureAvailability?.surfaceElo).toMatchObject({ available: true })
   })
 
   it("fails closed for other individual sports until a sport-specific model exists", async () => {

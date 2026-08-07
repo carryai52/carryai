@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { finalFrozenForecastGeneration, renderFrozenForecastFallback } from "./final-frozen-forecast"
+import { finalFrozenForecastGeneration, frozenReasoningEvidence, renderFrozenForecastFallback } from "./final-frozen-forecast"
 import { calculateNflPreseasonForecast } from "./nfl-forecast-service"
 import { collectNflPreseasonContext } from "./nfl-preseason-context"
 
@@ -143,15 +143,29 @@ describe("NFL preseason internal context", () => {
       research: research("New England Patriots quarterback Drake Maye will not play in the preseason opener."),
     })
     const forecast = calculateNflPreseasonForecast({ eventId: "full-evidence-2032", ...base, context, contextFacts: context.facts })
-    const generated = await finalFrozenForecastGeneration({
+    const generationInput = {
       locale: "en",
       mode: "full",
       exactEvent: { eventId: forecast.eventId, sport: "American Football", sportKey: "americanfootball_nfl_preseason", isUpcoming: true },
       forecast,
-    }, {
+    } as const
+    const [quarterbackFact] = frozenReasoningEvidence(generationInput).contextualFacts
+    expect(quarterbackFact?.text).toContain("Drake Maye will not play")
+
+    const generated = await finalFrozenForecastGeneration(generationInput, {
       generateReasoning: async ({ prompt }) => {
         expect(prompt).toContain("Drake Maye will not play")
-        return "MODEL: New England Patriots' quarterback rotation is less stable, so it limits their chances to control this game."
+        return {
+          sections: [{
+            title: "Availability",
+            blocks: [{
+              type: "context",
+              signalIds: [],
+              factIds: [quarterbackFact!.id],
+              text: "The quarterback absence removes continuity from New England's planned rotation, which makes their position less convincing in this matchup.",
+            }],
+          }],
+        }
       },
     })
 

@@ -15,10 +15,13 @@ import { getModelCandidates, withModelFallback } from "@/lib/ai/providers"
 import {
   ANALYSIS_ROUTE_BUDGET_MS,
   CLASSIFICATION_STAGE_BUDGET_MS,
+  FINAL_GENERATION_RESERVED_MS,
   FINAL_PROVIDER_BUDGET_MS,
   FINAL_PROVIDER_REMAINING_RESERVE_MS,
   MODEL_CANDIDATE_BUDGET_MS,
+  PERSISTENCE_RENDER_RESERVE_MS,
   QUALITY_REPAIR_BUDGET_MS,
+  SERVER_PREPARATION_BUDGET_MS,
   createAnalysisAbortSignal,
 } from "@/lib/ai/analysis-deadline"
 import { trackApiUsage } from "@/lib/ai/usage"
@@ -43,6 +46,7 @@ import { calculateServerForecast } from "@/lib/ai/statistical-forecast-service"
 import { serverForecastRequestFromConfirmedEvent } from "@/lib/ai/server-forecast-request"
 import {
   finalFrozenForecastGeneration,
+  frozenReasoningOutputSchema,
   frozenReasoningPolicyFor,
   isValidFrozenForecastRender,
   type FinalGenerationProviderAttempt,
@@ -112,6 +116,11 @@ type AnalysisErrorCode =
   | "analysis_failed"
 
 interface AnalysisTiming {
+  requestId: string
+  mode: AnalysisMode
+  eventId?: string
+  sport?: string
+  resolveEventMs: number
   generationAttemptMs: number
   qualityRepairMs: number
   generationProvider: string
@@ -120,11 +129,51 @@ interface AnalysisTiming {
   statisticalForecastMs: number
   researchMs: number
   teamContextMs: number
+  contextCollectionMs: number
+  webResearchMs: number
+  remainingBudgetBeforeFinalGeneration: number
   finalGenerationProviderAttempts: FinalGenerationProviderAttempt[]
   fallbackReason?: FrozenFallbackReason
   fallbackRate24h?: number
+  fallbackRate1h?: number
   fallbackRateByProvider?: Record<string, number>
   fallbackRateByMode?: Record<AnalysisMode, number>
+  fallbackRateBySport?: Record<string, number>
+}
+
+function serverPreparationRemainingMs(analysisStartedAt: number): number {
+  const reservedFinalWindow = FINAL_GENERATION_RESERVED_MS + PERSISTENCE_RENDER_RESERVE_MS
+  const allowedPreparation = Math.min(
+    SERVER_PREPARATION_BUDGET_MS,
+    ANALYSIS_ROUTE_BUDGET_MS - reservedFinalWindow,
+  )
+  return Math.max(0, allowedPreparation - (Date.now() - analysisStartedAt))
+}
+
+async function withinServerPreparationBudget<T>(
+  task: () => Promise<T>,
+  parentSignal: AbortSignal,
+  analysisStartedAt: number,
+): Promise<T> {
+  const budgetMs = serverPreparationRemainingMs(analysisStartedAt)
+  if (budgetMs <= 0) throw new Error("server_preparation_timeout")
+  const signal = createAnalysisAbortSignal(parentSignal, budgetMs)
+  if (signal.aborted) throw signal.reason ?? new Error("server_preparation_timeout")
+  return await new Promise<T>((resolve, reject) => {
+    let settled = false
+    const finish = (callback: () => void) => {
+      if (settled) return
+      settled = true
+      signal.removeEventListener("abort", onAbort)
+      callback()
+    }
+    const onAbort = () => finish(() => reject(signal.reason ?? new Error("server_preparation_timeout")))
+    signal.addEventListener("abort", onAbort, { once: true })
+    void task().then(
+      (value) => finish(() => resolve(value)),
+      (error) => finish(() => reject(error)),
+    )
+  })
 }
 
 function frozenProviderBudgetMs(
@@ -136,16 +185,24 @@ function frozenProviderBudgetMs(
   const globalRemaining = ANALYSIS_ROUTE_BUDGET_MS - (Date.now() - analysisStartedAt) - FINAL_PROVIDER_REMAINING_RESERVE_MS
   if (globalRemaining <= 0) return 1
   const configured = FINAL_PROVIDER_BUDGET_MS[provider as keyof typeof FINAL_PROVIDER_BUDGET_MS]
-  // Rotation keys are retries for the same provider, not a new 10-second
-  // provider tier. This protects Gemini/Groq/OpenRouter from starvation when
-  // several DeepSeek keys time out in a row.
+  // Rotation keys are retries for the same provider, not a new generation
+  // tier. This protects Gemini/Groq/OpenRouter from starvation when several
+  // DeepSeek keys time out in a row.
+  if (stage === "repair") {
+    // A repair has a fresh signal and its own six-second ceiling. It still
+    // shares this provider's wall-clock slot, so a slow malformed draft cannot
+    // consume Gemini/Groq/OpenRouter's chance to produce a normal answer.
+    const providerRemaining = configured === undefined
+      ? globalRemaining
+      : configured - (Date.now() - providerStartedAt)
+    return Math.max(1, Math.min(globalRemaining, QUALITY_REPAIR_BUDGET_MS, providerRemaining))
+  }
   const providerRemaining = configured === undefined
     ? globalRemaining
     : configured - (Date.now() - providerStartedAt)
   if (providerRemaining <= 0) return 1
   const providerCap = configured ?? globalRemaining
-  const stageCap = stage === "repair" ? QUALITY_REPAIR_BUDGET_MS : providerCap
-  return Math.max(1, Math.min(globalRemaining, providerRemaining, providerCap, stageCap))
+  return Math.max(1, Math.min(globalRemaining, providerRemaining, providerCap))
 }
 
 function errorMessage(error: unknown): string {
@@ -155,7 +212,7 @@ function errorMessage(error: unknown): string {
 function analysisErrorCode(error: unknown): AnalysisErrorCode {
   const message = errorMessage(error).toLocaleLowerCase("en")
   if (/match_not_found|independent_forecast_without_eligible_upcoming_event/u.test(message)) return "match_not_found"
-  if (/(?:football_)?statistical_data_unavailable|server_forecast_identity|generic_pre_match_input/u.test(message)) {
+  if (/(?:football_)?statistical_data_unavailable|server_forecast_identity|generic_pre_match_input|team_history_statistical_data_unavailable|server_preparation_timeout/u.test(message)) {
     return "statistical_data_unavailable"
   }
   if (/provider|api.?football|thesportsdb|brave|no ai provider|key.*configured|unauthorized|forbidden|rate.?limit/u.test(message)) {
@@ -188,6 +245,8 @@ function logAnalysisTiming(
 ) {
   console.info("[aicarry:analysis-timing]", {
     ...timing,
+    // Keep the production log contract concise and stable for Vercel queries.
+    providers: timing.finalGenerationProviderAttempts,
     totalAnalysisMs: Date.now() - startedAt,
     ...(input.eventId ? { eventId: input.eventId } : {}),
     ...(input.error ? { outcome: "error", errorCode: analysisErrorCode(input.error) } : { outcome: "ok" }),
@@ -831,6 +890,9 @@ export async function POST(req: Request) {
       let finalized = false
       const analysisStartedAt = Date.now()
       const analysisTiming: AnalysisTiming = {
+        requestId: crypto.randomUUID(),
+        mode,
+        resolveEventMs: 0,
         generationAttemptMs: 0,
         qualityRepairMs: 0,
         generationProvider: "not_started",
@@ -839,6 +901,9 @@ export async function POST(req: Request) {
         statisticalForecastMs: 0,
         researchMs: 0,
         teamContextMs: 0,
+        contextCollectionMs: 0,
+        webResearchMs: 0,
+        remainingBudgetBeforeFinalGeneration: 0,
         finalGenerationProviderAttempts: [],
       }
       let timingEventId: string | undefined
@@ -883,11 +948,15 @@ export async function POST(req: Request) {
           : inheritedTeams
         if (shouldValidateSportsAnswer && featuredMatchHint) {
           try {
-            const resolved = await searchUpcomingEventsData({
-              sportKey: featuredMatchHint.sportKey,
-              daysAhead: 30,
-              timezone: requestContext.timeZone,
-            })
+            const resolved = await withinServerPreparationBudget(
+              () => searchUpcomingEventsData({
+                sportKey: featuredMatchHint.sportKey,
+                daysAhead: 30,
+                timezone: requestContext.timeZone,
+              }),
+              analysisSignal,
+              analysisStartedAt,
+            )
             const resolvedRecord = resolved as Record<string, unknown>
             if (typeof resolvedRecord.error === "string" && resolvedRecord.error.trim()) {
               resolverFailure = new Error(`provider_unavailable:${resolvedRecord.error}`)
@@ -908,11 +977,15 @@ export async function POST(req: Request) {
         }
         if (shouldValidateSportsAnswer && !exactEvent && previousMatchSummary?.sportKey) {
           try {
-            const resolved = await searchUpcomingEventsData({
-              sportKey: previousMatchSummary.sportKey,
-              daysAhead: 30,
-              timezone: requestContext.timeZone,
-            })
+            const resolved = await withinServerPreparationBudget(
+              () => searchUpcomingEventsData({
+                sportKey: previousMatchSummary.sportKey,
+                daysAhead: 30,
+                timezone: requestContext.timeZone,
+              }),
+              analysisSignal,
+              analysisStartedAt,
+            )
             const resolvedRecord = resolved as Record<string, unknown>
             if (typeof resolvedRecord.error === "string" && resolvedRecord.error.trim()) {
               resolverFailure = new Error(`provider_unavailable:${resolvedRecord.error}`)
@@ -933,11 +1006,15 @@ export async function POST(req: Request) {
         }
         if (shouldValidateSportsAnswer && !exactEvent && resolverTeams.length >= 2) {
           try {
-            const resolved = await searchUpcomingEventsData({
-              teamFilter: resolverTeams[0],
-              daysAhead: 30,
-              timezone: requestContext.timeZone,
-            })
+            const resolved = await withinServerPreparationBudget(
+              () => searchUpcomingEventsData({
+                teamFilter: resolverTeams[0],
+                daysAhead: 30,
+                timezone: requestContext.timeZone,
+              }),
+              analysisSignal,
+              analysisStartedAt,
+            )
             const resolvedRecord = resolved as Record<string, unknown>
             if (typeof resolvedRecord.error === "string" && resolvedRecord.error.trim()) {
               resolverFailure = new Error(`provider_unavailable:${resolvedRecord.error}`)
@@ -955,10 +1032,14 @@ export async function POST(req: Request) {
 
         if (shouldValidateSportsAnswer && sportsIntent.forceDailyFootballSlate && !exactEvent) {
           try {
-            const dailySchedule = await getFootballDailyScheduleData({
-              date: requestedDailyFootballDate(userText, requestContext.localDate),
-              timezone: requestContext.timeZone,
-            })
+            const dailySchedule = await withinServerPreparationBudget(
+              () => getFootballDailyScheduleData({
+                date: requestedDailyFootballDate(userText, requestContext.localDate),
+                timezone: requestContext.timeZone,
+              }),
+              analysisSignal,
+              analysisStartedAt,
+            )
             const schedule = dailySchedule as Record<string, unknown>
             if (typeof schedule.error === "string" && schedule.error.trim()) {
               resolverFailure = new Error(`provider_unavailable:${schedule.error}`)
@@ -995,6 +1076,7 @@ export async function POST(req: Request) {
         const confirmedEventId = confirmedForecastRequest?.eventId
         timingEventId = confirmedEventId
         if (shouldValidateSportsAnswer && !exactEvent) {
+          analysisTiming.resolveEventMs = Date.now() - resolveEventStartedAt
           const error = resolverFailure
             ? analysisErrorCode(resolverFailure) === "statistical_data_unavailable"
               ? resolverFailure
@@ -1004,10 +1086,13 @@ export async function POST(req: Request) {
           throw error
         }
         if (shouldValidateSportsAnswer && exactEvent && !confirmedForecastRequest) {
+          analysisTiming.resolveEventMs = Date.now() - resolveEventStartedAt
           const error = new Error("statistical_data_unavailable")
           logAnalysisStage("resolve_event", resolveEventStartedAt, { eventId: confirmedEventId, error })
           throw error
         }
+        analysisTiming.resolveEventMs = Date.now() - resolveEventStartedAt
+        analysisTiming.eventId = confirmedEventId
         logAnalysisStage("resolve_event", resolveEventStartedAt, { eventId: confirmedEventId })
 
         let teamContexts: TeamContextEvidence[] = []
@@ -1032,7 +1117,11 @@ export async function POST(req: Request) {
             shouldValidateSportsAnswer && confirmedForecastRequest
               ? timedAnalysisStage(
                 "statistical_forecast",
-                () => calculateServerForecast(confirmedForecastRequest),
+                () => withinServerPreparationBudget(
+                  () => calculateServerForecast(confirmedForecastRequest),
+                  analysisSignal,
+                  analysisStartedAt,
+                ),
                 confirmedForecastRequest.eventId,
                 undefined,
                 (durationMs) => {
@@ -1043,26 +1132,36 @@ export async function POST(req: Request) {
           const researchTask: Promise<Awaited<ReturnType<typeof researchSportsWebContext>>> =
             queryKind === "general"
               ? Promise.resolve(null)
-              : timedSportsWebResearch({
-                cacheKey: researchTarget?.cacheKey,
-                locale: requestContext.locale,
-                localDate: requestContext.localDate,
-                matchContext: researchTarget?.context,
-                matchStartAt: researchTarget?.startAt,
-                mode,
-                query: recentConversationForResearch(messages) || userText,
-                queryKind,
-                timeZone: requestContext.timeZone,
-              }, confirmedEventId, (durationMs) => {
-                analysisTiming.researchMs = durationMs
-              })
+              : withinServerPreparationBudget(
+                () => timedSportsWebResearch({
+                  cacheKey: researchTarget?.cacheKey,
+                  locale: requestContext.locale,
+                  localDate: requestContext.localDate,
+                  matchContext: researchTarget?.context,
+                  matchStartAt: researchTarget?.startAt,
+                  mode,
+                  query: recentConversationForResearch(messages) || userText,
+                  queryKind,
+                  timeZone: requestContext.timeZone,
+                }, confirmedEventId, (durationMs) => {
+                  analysisTiming.researchMs = durationMs
+                  analysisTiming.webResearchMs = durationMs
+                }),
+                analysisSignal,
+                analysisStartedAt,
+              )
           const teamContextTask: Promise<TeamContextPrefetch> = timedAnalysisStage(
             "team_context",
-            () => prefetchTeamContextEvidence(exactEvent),
+            () => withinServerPreparationBudget(
+              () => prefetchTeamContextEvidence(exactEvent!),
+              analysisSignal,
+              analysisStartedAt,
+            ),
             confirmedEventId,
             (result) => result.error,
             (durationMs) => {
               analysisTiming.teamContextMs = durationMs
+              analysisTiming.contextCollectionMs = durationMs
             },
           )
           const [forecastResult, researchResult, contextResult] = await Promise.allSettled([
@@ -1075,6 +1174,7 @@ export async function POST(req: Request) {
           if (shouldValidateSportsAnswer) {
             if (forecastResult.value === null) throw new Error("statistical_data_unavailable")
             frozenForecast = forecastResult.value
+            analysisTiming.sport = confirmedForecastRequest?.sportKey || confirmedForecastRequest?.sport || "unknown"
             seededToolEvidence.push(createSportsToolEvidence(SPORTS_FORECAST_TOOL_NAME, frozenForecast))
           }
           if (researchResult.status === "fulfilled") webResearch = researchResult.value
@@ -1133,6 +1233,10 @@ export async function POST(req: Request) {
           writer.write({ type: "data-progress", data: { label: analysisProgressLabel(requestContext.locale, "analyzing") } })
           const responseMessageId = crypto.randomUUID()
           const llmGenerationStartedAt = Date.now()
+          analysisTiming.remainingBudgetBeforeFinalGeneration = Math.max(
+            0,
+            ANALYSIS_ROUTE_BUDGET_MS - (llmGenerationStartedAt - analysisStartedAt) - PERSISTENCE_RENDER_RESERVE_MS,
+          )
           analysisTiming.generationProvider = "not_started"
           sourceNames.clear()
           seededToolEvidence.forEach((entry) => collectSourceNames(entry, sourceNames))
@@ -1163,11 +1267,12 @@ export async function POST(req: Request) {
                     const generationSignal = createAnalysisAbortSignal(analysisSignal, budgetMs)
                     const result = await generateText({
                       model: candidate.model,
+                      output: Output.object({ schema: frozenReasoningOutputSchema }),
                       system: request.system,
                       messages: [...modelMessages, { role: "user", content: request.prompt }],
                       abortSignal: generationSignal,
                     })
-                    return result.text
+                    return result.output
                   }
                   return {
                     provider,
@@ -1185,6 +1290,14 @@ export async function POST(req: Request) {
             analysisTiming.qualityRepairMs = generated.qualityRepairMs
             analysisTiming.finalGenerationProviderAttempts = generated.providerAttempts
             analysisTiming.fallbackReason = generated.fallbackReason
+            if (process.env.NODE_ENV !== "production") {
+              console.info("[aicarry:final-generation-debug]", {
+                requestId: analysisTiming.requestId,
+                eventId: confirmedEventId,
+                provider: generated.generationProvider,
+                fallbackRendererUsed: generated.fallbackRendererUsed,
+              })
+            }
             if (req.signal.aborted) throw analysisSignal.reason ?? new Error("request_aborted")
 
             answer = generated.answer.trim()
@@ -1217,19 +1330,34 @@ export async function POST(req: Request) {
                 keyLabel: attempt.keyLabel,
                 ...(failed ? {
                   error: true,
-                  rateLimited: attempt.rejectionReasons.some((reason) => /429|rate.?limit|quota|exhausted/iu.test(reason)),
+                  rateLimited: attempt.rejectionReasons.some((reason) => (
+                    reason === "provider_rate_limited" || /429|rate.?limit|quota|exhausted/iu.test(reason)
+                  )),
                 } : {}),
               })
             }
             const fallbackMetrics = recordFinalGenerationOutcome({
               fallbackRendererUsed: generated.fallbackRendererUsed,
               mode,
+              sport: analysisTiming.sport ?? "unknown",
               provider: generated.generationProvider ?? "server-renderer",
               attemptedProviders: generated.providerAttempts.map((attempt) => attempt.provider),
             })
             analysisTiming.fallbackRate24h = fallbackMetrics.fallbackRate24h
+            analysisTiming.fallbackRate1h = fallbackMetrics.fallbackRate1h
             analysisTiming.fallbackRateByProvider = fallbackMetrics.fallbackRateByProvider
             analysisTiming.fallbackRateByMode = fallbackMetrics.fallbackRateByMode
+            analysisTiming.fallbackRateBySport = fallbackMetrics.fallbackRateBySport
+            if (fallbackMetrics.fallbackRate1h > 1) {
+              console.warn("[aicarry:final-generation-alert]", {
+                requestId: analysisTiming.requestId,
+                eventId: confirmedEventId,
+                sport: analysisTiming.sport,
+                mode,
+                fallbackRate1h: fallbackMetrics.fallbackRate1h,
+                targetPercent: 1,
+              })
+            }
             logAnalysisStage("llm_generation", llmGenerationStartedAt, {
               eventId: confirmedEventId,
             })

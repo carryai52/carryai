@@ -1,20 +1,24 @@
 import type { AnalysisMode } from "./types"
 
 const WINDOW_MS = 24 * 60 * 60 * 1_000
+const HOUR_MS = 60 * 60 * 1_000
 const MAX_SAMPLES = 2_000
 
 interface FinalGenerationSample {
   at: number
   fallbackRendererUsed: boolean
   mode: AnalysisMode
+  sport: string
   provider: string
   attemptedProviders: string[]
 }
 
 export interface FinalGenerationMetrics {
+  fallbackRate1h: number
   fallbackRate24h: number
   fallbackRateByProvider: Record<string, number>
   fallbackRateByMode: Record<AnalysisMode, number>
+  fallbackRateBySport: Record<string, number>
 }
 
 // This is intentionally a bounded warm-instance rolling window. Every raw
@@ -62,8 +66,10 @@ export function recordFinalGenerationOutcome(
   const cutoff = now - WINDOW_MS
   while (samples.length > MAX_SAMPLES || samples[0]?.at < cutoff) samples.shift()
   const window = samples.filter((sample) => sample.at >= cutoff)
+  const hourWindow = window.filter((sample) => sample.at >= now - HOUR_MS)
   const byMode = groupedRate(window, (sample) => sample.mode)
   return {
+    fallbackRate1h: rate(hourWindow),
     fallbackRate24h: rate(window),
     fallbackRateByProvider: providerGroupedRate(window),
     fallbackRateByMode: {
@@ -72,5 +78,6 @@ export function recordFinalGenerationOutcome(
       high: byMode.high ?? 0,
       full: byMode.full ?? 0,
     },
+    fallbackRateBySport: groupedRate(window, (sample) => sample.sport),
   }
 }

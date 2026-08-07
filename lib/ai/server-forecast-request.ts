@@ -1,4 +1,13 @@
-import type { ServerForecastRequest } from "./statistical-forecast-service"
+/** Immutable identity copied only from a server-confirmed upcoming event. */
+export interface ServerForecastRequest {
+  eventId: string
+  sport: string
+  sportKey: string
+  tournament?: string
+  home: string
+  away: string
+  startTime: string
+}
 
 function textField(value: unknown) {
   return typeof value === "string" ? value.trim() : ""

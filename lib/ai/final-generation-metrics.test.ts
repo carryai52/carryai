@@ -6,6 +6,7 @@ describe("final generation fallback metrics", () => {
     const metrics = recordFinalGenerationOutcome({
       fallbackRendererUsed: true,
       mode: "medium",
+      sport: "american-football",
       provider: "server-renderer",
       attemptedProviders: ["deepseek", "gemini"],
     }, 2_000_000_000_000)
@@ -15,5 +16,6 @@ describe("final generation fallback metrics", () => {
       gemini: 100,
     })
     expect(metrics.fallbackRateByProvider["server-renderer"]).toBeUndefined()
+    expect(metrics.fallbackRateBySport).toMatchObject({ "american-football": 100 })
   })
 })
