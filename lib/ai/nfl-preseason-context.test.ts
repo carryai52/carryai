@@ -149,8 +149,11 @@ describe("NFL preseason internal context", () => {
       exactEvent: { eventId: forecast.eventId, sport: "American Football", sportKey: "americanfootball_nfl_preseason", isUpcoming: true },
       forecast,
     } as const
-    const [quarterbackFact] = frozenReasoningEvidence(generationInput).contextualFacts
+    const evidence = frozenReasoningEvidence(generationInput)
+    const [quarterbackFact] = evidence.contextualFacts
+    const modelSignals = evidence.modelSignals.filter((signal) => signal.kind !== "edge").slice(0, 3)
     expect(quarterbackFact?.text).toContain("Drake Maye will not play")
+    expect(modelSignals).toHaveLength(3)
 
     const generated = await finalFrozenForecastGeneration(generationInput, {
       generateReasoning: async ({ prompt }) => {
@@ -158,12 +161,20 @@ describe("NFL preseason internal context", () => {
         return {
           sections: [{
             title: "Availability",
-            blocks: [{
-              type: "context",
-              signalIds: [],
-              factIds: [quarterbackFact!.id],
-              text: "The quarterback absence removes continuity from New England's planned rotation, which makes their position less convincing in this matchup.",
-            }],
+            blocks: [
+              ...modelSignals.map((signal, index) => ({
+                type: "model" as const,
+                signalIds: [signal.id],
+                factIds: [],
+                text: `The ${index + 1}st separate factor gives New England a more favorable setup, adding a distinct reason for the preference.`,
+              })),
+              {
+                type: "context" as const,
+                signalIds: [],
+                factIds: [quarterbackFact!.id],
+                text: "The quarterback absence removes continuity from New England's planned rotation, which makes their position less convincing in this matchup.",
+              },
+            ],
           }],
         }
       },

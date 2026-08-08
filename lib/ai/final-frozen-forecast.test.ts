@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest"
 import {
   buildFrozenForecastPresentation,
   finalFrozenForecastGeneration,
+  frozenReasoningEvidence,
   frozenReasoningPolicyFor,
   isValidFrozenForecastRender,
   renderFrozenForecastFallback,
@@ -55,6 +56,181 @@ describe("final frozen forecast generation", () => {
     expect(frozenReasoningPolicyFor("full")).toMatchObject({ maxReasoningBlocks: 8, targetWords: [300, 550] })
   })
 
+  it("does not publish an NFL Medium draft that repeats one of three independent signals", async () => {
+    const nflInput = {
+      locale: "en",
+      mode: "medium" as const,
+      exactEvent: {
+        eventId: "nfl-patriots-giants",
+        sport: "American Football",
+        sportKey: "americanfootball_nfl_preseason",
+        home: "New England Patriots",
+        away: "New York Giants",
+        startTime: "2031-08-19T12:00:00Z",
+        isUpcoming: true,
+      },
+      forecast: {
+        eventId: "nfl-patriots-giants",
+        home: "New England Patriots",
+        away: "New York Giants",
+        formulaVersion: "AiCarry NFL Preseason Model v1" as const,
+        marketUsed: false as const,
+        probabilities: { "New England Patriots": 53, "New York Giants": 47 },
+        coverage: 0.72,
+        features: {
+          model: "nfl-preseason-signals" as const,
+          historyMatchCount: 14,
+          homeRating: 1545,
+          awayRating: 1510,
+          homeField: "small" as const,
+          restDays: { home: 7, away: 5 },
+          quarterback: {
+            home: { status: "confirmed" as const, projectedSnaps: 20 },
+            away: { status: "expected" as const, projectedSnaps: 12 },
+          },
+          quarterbacks: {
+            home: { qb1: { status: "confirmed" as const, projectedSnaps: 20 }, qb2: { status: "expected" as const, projectedSnaps: 14 }, qb3: { status: "unknown" as const, projectedSnaps: null } },
+            away: { qb1: { status: "expected" as const, projectedSnaps: 12 }, qb2: { status: "expected" as const, projectedSnaps: 10 }, qb3: { status: "unknown" as const, projectedSnaps: null } },
+          },
+          depthChart: { home: "stable" as const, away: "thin" as const },
+          rosterChanges: { home: null, away: null },
+          injuries: { home: null, away: null },
+          coachPreseasonTendency: { home: null, away: null },
+          previousSeasonEfficiency: { home: null, away: null },
+          strengthOfSchedule: { home: null, away: null },
+          preseasonForm: { home: null, away: null },
+          rookieOrNewStaff: { home: null, away: null },
+          qbAvailabilityDiff: 0.4,
+          qbProjectedPlayingTimeDiff: 0.25,
+          depthChartStrengthDiff: "unavailable" as const,
+          injuryImpactDiff: "unavailable" as const,
+          rosterContinuityDiff: "unavailable" as const,
+          coachingPreseasonTendencyDiff: "unavailable" as const,
+          previousSeasonStrengthDiff: "unavailable" as const,
+          preseasonFormDiff: "unavailable" as const,
+          restDiff: 2,
+          homeAdvantage: 0.16,
+          nflContextFacts: [],
+          nflContextCoverage: 0.72,
+          nflContextSources: [],
+          nflExternalFeedUsed: false,
+          presentationSignals: [
+            { kind: "quarterback" as const, favoredSide: "home" as const, strength: "moderate" as const },
+            { kind: "rest" as const, favoredSide: "home" as const, strength: "small" as const },
+          ],
+          sources: [],
+        },
+      },
+    }
+    const signalIds = frozenReasoningEvidence(nflInput).modelSignals.map((signal) => signal.id)
+    const baseStrength = signalIds.find((id) => id === "base_strength")!
+    const homeAdvantage = signalIds.find((id) => id === "home_advantage")!
+    const quarterback = signalIds.find((id) => id.startsWith("nfl_quarterback_"))!
+    const repairReasoning = vi.fn(async (request: { system: string; prompt: string }) => {
+      expect(request.system).toContain("Return at least 2 distinct blocks")
+      return modelBlock(
+        "New England's baseline still separates the teams, but the gap remains controlled.",
+        [baseStrength],
+      )
+    })
+
+    const result = await finalFrozenForecastGeneration(nflInput, {
+      providers: [
+        {
+          provider: "deepseek",
+          generateReasoning: async () => ({
+            blocks: [
+              {
+                type: "model",
+                signalIds: [homeAdvantage, baseStrength],
+                factIds: [],
+                text: "New England's baseline profile is slightly stronger, which keeps the edge on its side.",
+              },
+              {
+                type: "model",
+                signalIds: [baseStrength],
+                factIds: [],
+                text: "The same baseline advantage remains the main separator, so New England stays narrowly ahead.",
+              },
+            ],
+          }),
+          repairReasoning,
+        },
+        {
+          provider: "gemini",
+          generateReasoning: async () => ({
+            blocks: [
+              { type: "model", signalIds: [baseStrength], factIds: [], text: "New England's baseline profile is slightly stronger, which gives it the first edge in this matchup." },
+              { type: "model", signalIds: [homeAdvantage], factIds: [], text: "Home conditions add a separate practical plus for New England, so the margin does not rest on one factor alone." },
+              { type: "model", signalIds: [quarterback], factIds: [], text: "The confirmed quarterback rotation is more stable for New England, which supports the preference without turning it into a runaway call." },
+            ],
+          }),
+        },
+      ],
+    })
+
+    expect(repairReasoning).toHaveBeenCalledOnce()
+    expect(result.fallbackRendererUsed).toBe(false)
+    expect(result.generationProvider).toBe("gemini")
+    expect(result.providerAttempts[0]).toMatchObject({ status: "rejected", acceptedBlocks: 1 })
+    expect(result.qualityDiagnostics.requiredMinimumBlocks).toBe(2)
+    expect(result.qualityDiagnostics.acceptedBlocks).toBeGreaterThanOrEqual(2)
+    expect(result.qualityDiagnostics.acceptedSignalIds).toHaveLength(2)
+  })
+
+  it("renders only the immutable header when FULL has no independent evidence groups", async () => {
+    const generateReasoning = vi.fn(async () => modelBlock(
+      "The frozen edge supports the listed side, so the same probability remains appropriate.",
+      ["forecast_edge"],
+    ))
+    const result = await finalFrozenForecastGeneration({
+      ...input,
+      mode: "full",
+      forecast: {
+        ...input.forecast,
+        probabilities: { "Indiana Fever": 50, "Las Vegas Aces": 50 },
+        coverage: 0,
+        features: {
+          model: "team-baseline-rating" as const,
+          historyMatchCount: 0,
+          homeRating: 1500,
+          awayRating: 1500,
+          sources: [],
+        },
+      },
+    }, { generateReasoning })
+
+    expect(generateReasoning).not.toHaveBeenCalled()
+    expect(result).toMatchObject({
+      fallbackRendererUsed: false,
+      generationProvider: "server-header",
+      qualityDiagnostics: { requiredMinimumBlocks: 0, acceptedBlocks: 0 },
+    })
+    expect(result.answer).toContain("I think Indiana Fever will win.")
+    expect(result.answer).toContain("Indiana Fever 50%")
+    expect(result.answer.split("\n\n")).toHaveLength(2)
+    expect(result.answer).not.toContain("frozen edge")
+  })
+
+  it("rejects overstated language for a 53/47 edge without a strong selected signal", async () => {
+    const softEdgeInput = {
+      ...input,
+      forecast: {
+        ...input.forecast,
+        probabilities: { "Indiana Fever": 53, "Las Vegas Aces": 47 },
+        features: { ...input.forecast.features, model: "team-baseline-rating" as const },
+      },
+    }
+    const result = await finalFrozenForecastGeneration(softEdgeInput, {
+      generateReasoning: async () => modelBlock(
+        "Indiana Fever hold a fundamental advantage here because their baseline profile is stronger.",
+      ),
+    })
+
+    expect(result.fallbackRendererUsed).toBe(true)
+    expect(result.answer).not.toContain("fundamental advantage")
+  })
+
   it("accepts structured reasoning by allowed IDs without user-facing provenance prefixes", async () => {
     const result = await finalFrozenForecastGeneration(input, {
       generateReasoning: async () => modelBlock(
@@ -69,7 +245,14 @@ describe("final frozen forecast generation", () => {
   })
 
   it("does not depend on the former wording regex", async () => {
-    const result = await finalFrozenForecastGeneration(input, {
+    const homeSignalInput = {
+      ...input,
+      forecast: {
+        ...input.forecast,
+        features: { ...input.forecast.features, homeRating: 1500, awayRating: 1500, homeAdvantage: 35 },
+      },
+    }
+    const result = await finalFrozenForecastGeneration(homeSignalInput, {
       generateReasoning: async () => modelBlock(
         "The opening environment favors Indiana's profile, so the available signal still points toward the Fever.",
         ["home_advantage"],
@@ -312,6 +495,6 @@ describe("final frozen forecast generation", () => {
     const answer = renderFrozenForecastFallback({ ...input, mode: "instant" })
     expect(answer).not.toMatch(/1535|1490|elo|historymatchcount|completed matches/iu)
     expect(answer).toContain("I think Indiana Fever will win.")
-    expect(buildFrozenForecastPresentation(input)).toMatchObject({ ratingGap: "small", homeEffect: "small" })
+    expect(buildFrozenForecastPresentation(input)).toMatchObject({ ratingGap: "small", homeEffect: "none" })
   })
 })

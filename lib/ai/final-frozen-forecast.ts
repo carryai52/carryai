@@ -84,6 +84,24 @@ export interface FinalGenerationProviderAttempt {
   hardRejectedBlocks: number
   softRejectedBlocks: number
   rejectionReasons: string[]
+  availableModelSignalIds: string[]
+  availableFactIds: string[]
+  requiredMinimumBlocks: number
+  acceptedSignalIds: string[]
+  acceptedFactIds: string[]
+}
+
+/** Debug-only quality data; it is logged by the route and never rendered. */
+export interface FrozenReasoningQualityDiagnostics {
+  availableModelSignalIds: string[]
+  availableFactIds: string[]
+  availableEvidenceGroupIds: string[]
+  requiredMinimumBlocks: number
+  requiredMinimumEvidenceGroups: number
+  acceptedBlocks: number
+  acceptedSignalIds: string[]
+  acceptedFactIds: string[]
+  acceptedEvidenceGroupIds: string[]
 }
 
 export interface FrozenForecastGenerationResult {
@@ -94,6 +112,7 @@ export interface FrozenForecastGenerationResult {
   generationProvider?: string
   providerAttempts: FinalGenerationProviderAttempt[]
   qualityRepairMs: number
+  qualityDiagnostics: FrozenReasoningQualityDiagnostics
   fallbackReason?: FrozenFallbackReason
 }
 
@@ -364,7 +383,11 @@ function homeEffectFor(input: FrozenForecastGenerationInput, winner: string): Fr
   if (features.homeField === "small") return "small"
   const configured = finiteNumber(features.homeAdvantage) ?? finiteNumber(features.homeEloAdvantage)
   if (configured !== null && configured > 0) return configured >= 60 ? "meaningful" : "small"
-  return features.model === "elo-rating" && normalized(winner) === normalized(input.forecast.home) ? "small" : "none"
+  // A presentation signal must correspond to an input that the server
+  // actually exposed. Do not infer one merely because the listed home side
+  // also has the higher frozen probability.
+  void winner
+  return "none"
 }
 
 function capEdgeForDepth(edge: FrozenEdgeStrength, depth: FrozenDataDepth): FrozenEdgeStrength {
@@ -610,6 +633,7 @@ interface StructuredSafeReasoningResult {
   softRejectedBlocks: number
   rejectionReasons: StructuredReasoningRejectionReason[]
   malformed: boolean
+  quality: FrozenReasoningQualityDiagnostics
 }
 
 type StructuredReasoningBlock = z.infer<typeof frozenReasoningBlockSchema>
@@ -680,6 +704,115 @@ export function frozenReasoningEvidence(input: FrozenForecastGenerationInput): {
   }
 }
 
+function contextualEvidenceGroupId(fact: FrozenReasoningFact): string {
+  // Multiple snippets about the same semantic subject (for example two form
+  // recaps) are not independent reasons for a deeper published analysis.
+  return `context:${fact.type}`
+}
+
+function uniqueIds(values: Iterable<string>): string[] {
+  return [...new Set(values)].sort((left, right) => left.localeCompare(right))
+}
+
+function requiredMinimumFor(mode: AnalysisMode, availableEvidenceGroupCount: number): number {
+  if (mode === "instant") return 1
+  if (mode === "medium") return availableEvidenceGroupCount >= 2 ? 2 : 1
+  if (mode === "high") return Math.min(3, availableEvidenceGroupCount)
+  return Math.min(4, availableEvidenceGroupCount)
+}
+
+interface AcceptedReasoningEvidence {
+  type: StructuredReasoningBlock["type"]
+  signalIds: readonly string[]
+  factIds: readonly string[]
+}
+
+function primaryEvidenceGroupForBlock(
+  block: AcceptedReasoningEvidence,
+  evidence: ReturnType<typeof frozenReasoningEvidence>,
+): string | null {
+  if (block.type === "model") {
+    const signalById = new Map(evidence.modelSignals.map((signal) => [signal.id, signal]))
+    const primarySignal = signalById.get(block.signalIds[0] ?? "")
+    // The validator guarantees exactly one ID per accepted block. The frozen
+    // edge is an outcome, not an independent causal input.
+    if (primarySignal?.kind === "edge") return null
+    return primarySignal ? `model:${primarySignal.id}` : null
+  }
+
+  const factById = new Map(evidence.contextualFacts.map((fact) => [fact.id, fact]))
+  const primaryFact = factById.get(block.factIds[0] ?? "")
+  return primaryFact ? contextualEvidenceGroupId(primaryFact) : null
+}
+
+function qualityDiagnosticsFor(
+  input: FrozenForecastGenerationInput,
+  evidence: ReturnType<typeof frozenReasoningEvidence> = frozenReasoningEvidence(input),
+  accepted: {
+    blocks?: number
+    signalIds?: Iterable<string>
+    factIds?: Iterable<string>
+    blockEvidence?: readonly AcceptedReasoningEvidence[]
+  } = {},
+): FrozenReasoningQualityDiagnostics {
+  const availableModelSignalIds = uniqueIds(evidence.modelSignals.map((signal) => signal.id))
+  const availableFactIds = uniqueIds(evidence.contextualFacts.map((fact) => fact.id))
+  const modelSignalById = new Map(evidence.modelSignals.map((signal) => [signal.id, signal]))
+  const independentModelSignalIds = availableModelSignalIds.filter((id) => modelSignalById.get(id)?.kind !== "edge")
+  const acceptedSignalIds = uniqueIds(accepted.signalIds ?? [])
+  const acceptedFactIds = uniqueIds(accepted.factIds ?? [])
+  const availableEvidenceGroupIds = uniqueIds([
+    // `forecast_edge` is the frozen result, not an independent input that can
+    // become a second reason beside the actual model features.
+    ...independentModelSignalIds.map((id) => `model:${id}`),
+    ...evidence.contextualFacts.map(contextualEvidenceGroupId),
+  ])
+  const acceptedEvidenceGroupIds = uniqueIds(
+    accepted.blockEvidence
+      ?.map((block) => primaryEvidenceGroupForBlock(block, evidence))
+      .flatMap((group): string[] => group ? [group] : [])
+      ?? [],
+  )
+  const requiredMinimumBlocks = requiredMinimumFor(input.mode, availableEvidenceGroupIds.length)
+  return {
+    availableModelSignalIds,
+    availableFactIds,
+    availableEvidenceGroupIds,
+    requiredMinimumBlocks,
+    requiredMinimumEvidenceGroups: requiredMinimumBlocks,
+    acceptedBlocks: accepted.blocks ?? 0,
+    acceptedSignalIds,
+    acceptedFactIds,
+    acceptedEvidenceGroupIds,
+  }
+}
+
+function meetsMinimumQuality(quality: FrozenReasoningQualityDiagnostics): boolean {
+  return quality.acceptedBlocks >= quality.requiredMinimumBlocks
+    && quality.acceptedEvidenceGroupIds.length >= quality.requiredMinimumEvidenceGroups
+}
+
+function strengthRank(strength: FrozenEdgeStrength): number {
+  return ({ none: 0, tiny: 0, small: 1, moderate: 2, strong: 3 } as const)[strength]
+}
+
+function hasOverstatedEdgeLanguage(
+  line: string,
+  block: StructuredReasoningBlock,
+  input: FrozenForecastGenerationInput,
+  evidence: ReturnType<typeof frozenReasoningEvidence>,
+): boolean {
+  if (!/(?:fundamental advantage|clear superiority|significantly stronger|confident advantage|dominant advantage|фундаментальн\S*\s+преимуществ|явн\S*\s+превосходств|существенно\s+сильнее|уверенн\S*\s+преимуществ)/iu.test(line)) {
+    return false
+  }
+  const selectedSignals = block.type === "model"
+    ? evidence.modelSignals.filter((signal) => block.signalIds.includes(signal.id))
+    : []
+  const presentation = buildFrozenForecastPresentation(input)
+  return strengthRank(presentation.edgeStrength) < 2
+    && !selectedSignals.some((signal) => strengthRank(signal.strength) >= 2)
+}
+
 function structuredHardSafetyViolation(
   line: string,
   block: StructuredReasoningBlock,
@@ -687,6 +820,7 @@ function structuredHardSafetyViolation(
   evidence: ReturnType<typeof frozenReasoningEvidence>,
 ): boolean {
   if (line.length < 24 || line.length > 700) return true
+  if (hasOverstatedEdgeLanguage(line, block, input, evidence)) return true
   if (/https?:\/\/|\b(?:api|provider|source|sources|odds|bookmaker|betting|market|elo|rating|ratings|historymatchcount|formulaversion|coverage|homerating|awayrating|featureavailability|nfl-preseason-signals|elo-rating|team-baseline-rating|tennis-player-model|completed\s+(?:matches|games)|loaded\s+(?:matches|games)|verified\s+history)\b|ссылк|источник|апи|коэфф|букмек|ставк|рейтинг|покрыти/iu.test(line)) return true
   if (/(?:base|overall)\s+strength\D{0,16}\b\d{3,4}\b|\b\d{3,4}\s*(?:vs\.?|versus|—|-)\s*\d{3,4}\b/iu.test(line)) return true
   if (/\d{1,3}(?:[.,]\d+)?\s*%/u.test(line)) return true
@@ -748,9 +882,10 @@ function validateStructuredReasoning(value: unknown, input: FrozenForecastGenera
   const policy = frozenReasoningPolicyFor(input.mode)
   const output = parseStructuredReasoning(value)
   if (!output) {
+    const quality = qualityDiagnosticsFor(input)
     return {
       blocks: [], acceptedBlocks: 0, rejectedBlocks: 1, hardRejectedBlocks: 1, softRejectedBlocks: 0,
-      rejectionReasons: ["malformed_output"], malformed: true,
+      rejectionReasons: ["malformed_output"], malformed: true, quality,
     }
   }
   const evidence = frozenReasoningEvidence(input)
@@ -762,6 +897,9 @@ function validateStructuredReasoning(value: unknown, input: FrozenForecastGenera
   let hardRejectedBlocks = 0
   let softRejectedBlocks = 0
   let contentChars = 0
+  const acceptedSignalIds = new Set<string>()
+  const acceptedFactIds = new Set<string>()
+  const acceptedBlockEvidence: AcceptedReasoningEvidence[] = []
 
   for (const { sectionTitle, block } of flattenStructuredReasoning(output)) {
     const line = block.text.replace(/\s+/gu, " ").trim()
@@ -775,9 +913,9 @@ function validateStructuredReasoning(value: unknown, input: FrozenForecastGenera
             ? "unsafe_content"
             : isBareContextRestatement(line, block, evidence)
               ? "non_causal"
-              : block.type === "model" && (block.signalIds.length === 0 || block.factIds.length > 0)
+              : block.type === "model" && (block.signalIds.length !== 1 || block.factIds.length > 0)
                 ? "wrong_evidence_type"
-                : block.type === "context" && (block.factIds.length === 0 || block.signalIds.length > 0)
+                : block.type === "context" && (block.factIds.length !== 1 || block.signalIds.length > 0)
                   ? "wrong_evidence_type"
                   : block.signalIds.some((id) => !modelIds.has(id))
                     ? "unknown_signal_id"
@@ -794,6 +932,13 @@ function validateStructuredReasoning(value: unknown, input: FrozenForecastGenera
     accepted.push({
       ...(sectionTitle ? { sectionTitle } : {}),
       text: line.endsWith(".") || line.endsWith("!") || line.endsWith("?") ? line : `${line}.`,
+    })
+    for (const signalId of block.signalIds) acceptedSignalIds.add(signalId)
+    for (const factId of block.factIds) acceptedFactIds.add(factId)
+    acceptedBlockEvidence.push({
+      type: block.type,
+      signalIds: block.signalIds,
+      factIds: block.factIds,
     })
     contentChars += line.length
   }
@@ -815,6 +960,12 @@ function validateStructuredReasoning(value: unknown, input: FrozenForecastGenera
     softRejectedBlocks,
     rejectionReasons: [...rejectionReasons],
     malformed: false,
+    quality: qualityDiagnosticsFor(input, evidence, {
+      blocks: accepted.length,
+      signalIds: acceptedSignalIds,
+      factIds: acceptedFactIds,
+      blockEvidence: acceptedBlockEvidence,
+    }),
   }
 }
 
@@ -1240,14 +1391,37 @@ function modeInstruction(mode: AnalysisMode, locale: string): string {
   return `Selected depth: ${mode.toUpperCase()}. Aim for roughly ${minimumWords}-${maximumWords} words in the complete answer when evidence supports it. ${instruction} Do not pad missing sections.`
 }
 
+function edgeWordingInstruction(input: FrozenForecastGenerationInput): string {
+  const edge = buildFrozenForecastPresentation(input).edgeStrength
+  if (edge === "tiny") {
+    return "The frozen edge is tiny. Use only a slight lean / небольшой перевес, never clear superiority, a confident advantage, or a decisive gap."
+  }
+  if (edge === "small") {
+    return "The frozen edge is small. Use small edge, slightly preferable, or умеренное преимущество; never fundamental advantage, clear superiority, significantly stronger, or confident advantage unless the selected model signal itself is moderate or strong."
+  }
+  return "Strong wording is allowed only when the selected model signal or the frozen edge is genuinely moderate or strong."
+}
+
+function evidenceDepthInstruction(input: FrozenForecastGenerationInput): string {
+  const quality = qualityDiagnosticsFor(input)
+  return [
+    `There are ${quality.availableEvidenceGroupIds.length} independent evidence groups available.`,
+    `Return at least ${quality.requiredMinimumBlocks} distinct reasoning blocks and cover at least ${quality.requiredMinimumEvidenceGroups} distinct evidence groups when they exist.`,
+    "Do not count multiple paragraphs that cite only the same signal or semantic fact type as different reasons.",
+  ].join(" ")
+}
+
 function structuredFinalFrozenForecastSystemPrompt(input: FrozenForecastGenerationInput): string {
   const language = isRussian(input.locale) ? "Russian" : "the user's language"
   return [
     "You are Carry, a decisive sports forecaster.",
     `Return structured reasoning in ${language}; the server renders the fixture, winner, and immutable probabilities. Do not repeat or alter them.`,
     modeInstruction(input.mode, input.locale),
+    evidenceDepthInstruction(input),
+    edgeWordingInstruction(input),
     "Every paragraph must explain why its selected evidence matters, who it helps or limits, and how strongly it supports or constrains the pick. Never output a bare score, result, injury, or news item as a reason.",
     "For type=model select only signalIds from ALLOWED_MODEL_SIGNALS. For type=context select only factIds from VERIFIED_CONTEXT_FACTS. Do not create, rename, or omit evidence IDs from a block.",
+    "Each block represents exactly one causal reason and must contain exactly one signalId or exactly one factId for that reason. Never add auxiliary IDs. Use a different evidence group for each distinct reason.",
     "External facts are context or a consistency check unless the same factor is an allowed model signal. Never claim that a news item mathematically created the frozen percentage.",
     "Write natural Carry prose. Never expose raw ratings, Elo, history counts, formula versions, coverage, APIs, providers or internal model names.",
     "If no safe fact supports a section, omit that section instead of inventing it. A FULL response may omit missing sections.",
@@ -1270,12 +1444,18 @@ function structuredFinalFrozenForecastPrompt(input: FrozenForecastGenerationInpu
   ].join("\n\n")
 }
 
-function structuredRepairRequest(input: FrozenForecastGenerationInput, draft: unknown): FrozenReasoningRequest {
+function structuredRepairRequest(
+  input: FrozenForecastGenerationInput,
+  draft: unknown,
+  currentQuality: FrozenReasoningQualityDiagnostics = qualityDiagnosticsFor(input),
+): FrozenReasoningRequest {
   return {
     system: [
       "You are Carry, a decisive sports forecaster.",
       "Return valid structured reasoning only. The server owns fixture, winner, and immutable probabilities: never repeat, alter, or recalculate them.",
       "Each block must cite only server-provided IDs in signalIds or factIds, and each paragraph must state why that permitted evidence matters.",
+      `The current draft has ${currentQuality.acceptedBlocks} accepted blocks across ${currentQuality.acceptedEvidenceGroupIds.length} independent evidence groups. Return at least ${currentQuality.requiredMinimumBlocks} distinct blocks covering ${currentQuality.requiredMinimumEvidenceGroups} independent groups when the supplied evidence allows it.`,
+      "Each block has exactly one cause and exactly one signalId or factId. Never add auxiliary IDs. Do not repeat one signal or one semantic fact type to manufacture depth.",
       "Never mention sources, tools, APIs, odds, raw ratings, history counts, providers, risks, uncertainty, or a separate verdict.",
     ].join("\n"),
     prompt: [
@@ -1286,13 +1466,31 @@ function structuredRepairRequest(input: FrozenForecastGenerationInput, draft: un
   }
 }
 
-function minimumPublishableBlocks(mode: AnalysisMode): number {
-  // Depth is a target for the provider, not a reason to throw away the only
-  // safe causal paragraph the server has. The immutable header still renders
-  // a complete forecast, and subsequent providers are only needed when no
-  // safe reasoning survives at all.
-  void mode
-  return 1
+function validationMeetsPublishableQuality(validation: StructuredSafeReasoningResult): boolean {
+  return !validation.malformed && meetsMinimumQuality(validation.quality)
+}
+
+function validationAttemptQuality(validation: StructuredSafeReasoningResult) {
+  return {
+    availableModelSignalIds: validation.quality.availableModelSignalIds,
+    availableFactIds: validation.quality.availableFactIds,
+    requiredMinimumBlocks: validation.quality.requiredMinimumBlocks,
+    acceptedSignalIds: validation.quality.acceptedSignalIds,
+    acceptedFactIds: validation.quality.acceptedFactIds,
+  }
+}
+
+function isValidationAtLeastAsRich(
+  candidate: StructuredSafeReasoningResult,
+  baseline: StructuredSafeReasoningResult,
+): boolean {
+  const candidatePublishable = validationMeetsPublishableQuality(candidate)
+  const baselinePublishable = validationMeetsPublishableQuality(baseline)
+  if (candidatePublishable !== baselinePublishable) return candidatePublishable
+  if (candidate.quality.acceptedEvidenceGroupIds.length !== baseline.quality.acceptedEvidenceGroupIds.length) {
+    return candidate.quality.acceptedEvidenceGroupIds.length > baseline.quality.acceptedEvidenceGroupIds.length
+  }
+  return candidate.acceptedBlocks >= baseline.acceptedBlocks
 }
 
 function timeoutError(error: unknown): boolean {
@@ -1323,6 +1521,7 @@ function failedProviderAttempt(
   provider: FrozenReasoningProvider,
   startedAt: number,
   error: unknown,
+  input: FrozenForecastGenerationInput,
 ): FinalGenerationProviderAttempt {
   const message = error instanceof Error ? error.message : String(error)
   const failureReason = timeoutError(error)
@@ -1330,6 +1529,7 @@ function failedProviderAttempt(
     : /429|rate.?limit|quota|exhausted/iu.test(message)
       ? "provider_rate_limited"
       : "provider_failed"
+  const quality = qualityDiagnosticsFor(input)
   return {
     provider: provider.provider,
     ...(provider.keyLabel ? { keyLabel: provider.keyLabel } : {}),
@@ -1342,6 +1542,11 @@ function failedProviderAttempt(
     hardRejectedBlocks: 0,
     softRejectedBlocks: 0,
     rejectionReasons: [failureReason],
+    availableModelSignalIds: quality.availableModelSignalIds,
+    availableFactIds: quality.availableFactIds,
+    requiredMinimumBlocks: quality.requiredMinimumBlocks,
+    acceptedSignalIds: [],
+    acceptedFactIds: [],
   }
 }
 
@@ -1354,6 +1559,23 @@ export async function finalFrozenForecastGeneration(
   input: FrozenForecastGenerationInput,
   dependencies: FrozenForecastGenerationDependencies,
 ): Promise<FrozenForecastGenerationResult> {
+  const initialQuality = qualityDiagnosticsFor(input)
+  // High/Full may legitimately have no causal evidence groups. In that case
+  // publish only the immutable server verdict and probabilities: asking a
+  // language model for a mandatory paragraph would create a tautological or
+  // invented reason, while the deterministic fallback would do the same.
+  if (initialQuality.requiredMinimumBlocks === 0) {
+    return {
+      answer: serverHeader(input).join("\n\n"),
+      fallbackRendererUsed: false,
+      generationTimedOut: false,
+      generationProvider: "server-header",
+      providerAttempts: [],
+      qualityRepairMs: 0,
+      qualityDiagnostics: initialQuality,
+    }
+  }
+
   const providers = orderedProviders(dependencies)
   const providerAttempts: FinalGenerationProviderAttempt[] = []
   const request = {
@@ -1362,6 +1584,7 @@ export async function finalFrozenForecastGeneration(
   }
   let qualityRepairMs = 0
   let lastError: unknown
+  let lastQuality = initialQuality
 
   for (const provider of providers) {
     const startedAt = Date.now()
@@ -1378,13 +1601,14 @@ export async function finalFrozenForecastGeneration(
         try {
           const repaired = await provider.repairReasoning(structuredRepairRequest(input, {
             structuredOutputError: error instanceof Error ? error.message : String(error),
-          }))
+          }, qualityDiagnosticsFor(input)))
           const validation = validateStructuredReasoning(repaired, input)
+          lastQuality = validation.quality
           const attempt: FinalGenerationProviderAttempt = {
             provider: provider.provider,
             ...(provider.keyLabel ? { keyLabel: provider.keyLabel } : {}),
             durationMs: Date.now() - startedAt,
-            status: validation.acceptedBlocks >= minimumPublishableBlocks(input.mode) ? "success" : "rejected",
+            status: validationMeetsPublishableQuality(validation) ? "success" : "rejected",
             generationSuccess: true,
             structuredOutputValid: !validation.malformed,
             acceptedBlocks: validation.acceptedBlocks,
@@ -1392,9 +1616,10 @@ export async function finalFrozenForecastGeneration(
             hardRejectedBlocks: validation.hardRejectedBlocks,
             softRejectedBlocks: validation.softRejectedBlocks,
             rejectionReasons: ["provider_structured_output_malformed", ...validation.rejectionReasons],
+            ...validationAttemptQuality(validation),
           }
           providerAttempts.push(attempt)
-          if (validation.acceptedBlocks >= minimumPublishableBlocks(input.mode)) {
+          if (validationMeetsPublishableQuality(validation)) {
             return {
               answer: renderedReasoning(input, validation),
               fallbackRendererUsed: false,
@@ -1402,11 +1627,12 @@ export async function finalFrozenForecastGeneration(
               generationProvider: provider.provider,
               providerAttempts,
               qualityRepairMs: qualityRepairMs + (Date.now() - repairStartedAt),
+              qualityDiagnostics: validation.quality,
             }
           }
         } catch (repairError) {
           lastError = repairError
-          const failed = failedProviderAttempt(provider, startedAt, repairError)
+          const failed = failedProviderAttempt(provider, startedAt, repairError, input)
           providerAttempts.push({
             ...failed,
             rejectionReasons: ["provider_structured_output_malformed", ...failed.rejectionReasons],
@@ -1415,33 +1641,36 @@ export async function finalFrozenForecastGeneration(
           qualityRepairMs += Date.now() - repairStartedAt
         }
       } else {
-        providerAttempts.push(failedProviderAttempt(provider, startedAt, error))
+        providerAttempts.push(failedProviderAttempt(provider, startedAt, error, input))
       }
       continue
     }
 
     let validation = validateStructuredReasoning(reasoning, input)
+    lastQuality = validation.quality
     let repairError: unknown
     let repairAttempted = false
 
-    // Repair is only for malformed data, no safe blocks, or a hard evidence
-    // breach. Natural wording and minor shape differences never trigger it.
-    const needsRepair = validation.malformed || validation.acceptedBlocks === 0 || validation.rejectionReasons.some((reason) => (
+    // Repair is only for malformed data, insufficient independent evidence,
+    // or a hard evidence breach. Natural wording and minor shape differences
+    // never trigger it.
+    const needsRepair = validation.malformed || !validationMeetsPublishableQuality(validation) || validation.rejectionReasons.some((reason) => (
       reason === "unknown_signal_id" || reason === "unknown_fact_id" || reason === "wrong_evidence_type"
     ))
     if (needsRepair && provider.repairReasoning) {
       repairAttempted = true
       const repairStartedAt = Date.now()
       try {
-        const repaired = await provider.repairReasoning(structuredRepairRequest(input, reasoning))
+        const repaired = await provider.repairReasoning(structuredRepairRequest(input, reasoning, validation.quality))
         const repairedValidation = validateStructuredReasoning(repaired, input)
         // A repair is allowed to improve malformed output, never to erase
         // already-safe paragraphs from a richer draft. This is especially
         // important for FULL, where one unsupported block must not collapse a
         // useful analysis into a shorter fallback-shaped answer.
-        if (repairedValidation.acceptedBlocks >= validation.acceptedBlocks) {
+        if (isValidationAtLeastAsRich(repairedValidation, validation)) {
           validation = repairedValidation
         }
+        lastQuality = validation.quality
       } catch (error) {
         repairError = error
         lastError = error
@@ -1458,7 +1687,7 @@ export async function finalFrozenForecastGeneration(
       provider: provider.provider,
       ...(provider.keyLabel ? { keyLabel: provider.keyLabel } : {}),
       durationMs: Date.now() - startedAt,
-      status: validation.acceptedBlocks >= minimumPublishableBlocks(input.mode) ? "success" : "rejected",
+      status: validationMeetsPublishableQuality(validation) ? "success" : "rejected",
       generationSuccess: true,
       structuredOutputValid: !validation.malformed,
       acceptedBlocks: validation.acceptedBlocks,
@@ -1466,10 +1695,11 @@ export async function finalFrozenForecastGeneration(
       hardRejectedBlocks: validation.hardRejectedBlocks,
       softRejectedBlocks: validation.softRejectedBlocks,
       rejectionReasons: [...rejectionReasons],
+      ...validationAttemptQuality(validation),
     }
     providerAttempts.push(attempt)
 
-    if (validation.acceptedBlocks >= minimumPublishableBlocks(input.mode)) {
+    if (validationMeetsPublishableQuality(validation)) {
       return {
         answer: renderedReasoning(input, validation),
         fallbackRendererUsed: false,
@@ -1477,6 +1707,7 @@ export async function finalFrozenForecastGeneration(
         generationProvider: provider.provider,
         providerAttempts,
         qualityRepairMs,
+        qualityDiagnostics: validation.quality,
       }
     }
   }
@@ -1498,6 +1729,7 @@ export async function finalFrozenForecastGeneration(
     generationProvider: "server-renderer",
     providerAttempts,
     qualityRepairMs,
+    qualityDiagnostics: lastQuality,
     fallbackReason,
   }
 }

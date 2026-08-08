@@ -1290,6 +1290,18 @@ export async function POST(req: Request) {
             analysisTiming.qualityRepairMs = generated.qualityRepairMs
             analysisTiming.finalGenerationProviderAttempts = generated.providerAttempts
             analysisTiming.fallbackReason = generated.fallbackReason
+            console.info("[aicarry:final-generation-quality]", {
+              requestId: analysisTiming.requestId,
+              eventId: confirmedEventId,
+              sport: analysisTiming.sport,
+              mode,
+              availableModelSignalIds: generated.qualityDiagnostics.availableModelSignalIds,
+              availableFactIds: generated.qualityDiagnostics.availableFactIds,
+              requiredMinimumBlocks: generated.qualityDiagnostics.requiredMinimumBlocks,
+              acceptedBlocks: generated.qualityDiagnostics.acceptedBlocks,
+              acceptedSignalIds: generated.qualityDiagnostics.acceptedSignalIds,
+              acceptedFactIds: generated.qualityDiagnostics.acceptedFactIds,
+            })
             if (process.env.NODE_ENV !== "production") {
               console.info("[aicarry:final-generation-debug]", {
                 requestId: analysisTiming.requestId,
