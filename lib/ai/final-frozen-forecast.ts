@@ -427,12 +427,6 @@ function homeEffectFor(input: FrozenForecastGenerationInput, winner: string): Fr
   return "none"
 }
 
-function capEdgeForDepth(edge: FrozenEdgeStrength, depth: FrozenDataDepth): FrozenEdgeStrength {
-  if (depth === "insufficient" && (edge === "strong" || edge === "moderate")) return "small"
-  if (depth === "limited" && edge === "strong") return "moderate"
-  return edge
-}
-
 function contextualSignalsForFact(
   fact: Pick<FrozenReasoningFact, "type" | "subjectParticipant" | "subjectState" | "disposition">,
   input: FrozenForecastGenerationInput,
@@ -601,7 +595,10 @@ export function buildFrozenForecastPresentation(input: FrozenForecastGenerationI
   const probabilityGap = Math.max(0, (orderedProbabilities[0]?.[1] ?? 0) - (orderedProbabilities[1]?.[1] ?? 0))
   const rawEdge = strengthForProbabilityEdge(probabilityGap)
   const dataDepth = depthForDiagnostics(diagnostics)
-  const edgeStrength = capEdgeForDepth(rawEdge, dataDepth)
+  // Frozen probabilities have already been regularized for coverage by the
+  // statistical model. Capping the displayed edge again by history depth
+  // double-counts uncertainty and can describe a 75% favorite as tentative.
+  const edgeStrength = rawEdge
   const hasRatings = diagnostics.homeRating !== null && diagnostics.awayRating !== null
   const ratingGap = hasRatings ? strengthForGap(Math.abs(diagnostics.homeRating! - diagnostics.awayRating!)) : "tiny"
   const ratingLeader = hasRatings && diagnostics.homeRating !== diagnostics.awayRating
@@ -1518,28 +1515,24 @@ function nflSignalReason(
 function edgeInterpretation(input: FrozenForecastGenerationInput, presentation: FrozenForecastPresentation): string {
   const winner = presentation.winner
   const label = edgeLabel(presentation, input.locale)
-  const limited = presentation.dataDepth === "insufficient" || presentation.dataDepth === "limited"
   if (isRussian(input.locale)) {
     if (!isKnownTeam(winner, input)) return "Разрыв между сторонами минимален, поэтому я не выделяю явного фаворита."
-    if (limited) return `Я вижу у ${winner} ${label}, но доступная картина не делает его безоговорочным фаворитом.`
     if (presentation.edgeStrength === "tiny" || presentation.edgeStrength === "small") return `Разрыв невелик, поэтому ${winner} выделяется, но не выглядит безоговорочным фаворитом.`
     return `Совокупность сигналов даёт ${winner} ${label}, поэтому я уверенно выбираю эту сторону.`
   }
   if (!isKnownTeam(winner, input)) return "The gap between the sides is minimal, so I do not see a clear favorite."
-  if (limited) return `I give ${winner} ${label}, but the available picture does not make them an overwhelming favorite.`
   if (presentation.edgeStrength === "tiny" || presentation.edgeStrength === "small") return `The gap is small, so ${winner} stands out without looking overwhelming.`
   return `The combined signals give ${winner} ${label}, so I back that side with conviction.`
 }
 
 function shortEdgeQualification(input: FrozenForecastGenerationInput, presentation: FrozenForecastPresentation): string {
   const winner = presentation.winner
-  const limited = presentation.dataDepth === "insufficient" || presentation.dataDepth === "limited"
   if (!isKnownTeam(winner, input)) {
     return isRussian(input.locale)
       ? "Разрыв между сторонами остаётся минимальным."
       : "The gap between the sides remains minimal."
   }
-  if (limited || presentation.edgeStrength === "tiny" || presentation.edgeStrength === "small") {
+  if (presentation.edgeStrength === "tiny" || presentation.edgeStrength === "small") {
     return isRussian(input.locale)
       ? "Разрыв остаётся небольшим, поэтому это не безоговорочный фаворит."
       : "The gap remains small, so this is not an overwhelming favorite."

@@ -725,4 +725,21 @@ describe("final frozen forecast generation", () => {
     expect(answer).toContain("I think Indiana Fever will win.")
     expect(buildFrozenForecastPresentation(input)).toMatchObject({ ratingGap: "small", homeEffect: "none" })
   })
+
+  it("describes a 75 percent favorite confidently even when evidence depth is limited", () => {
+    const answer = renderFrozenForecastFallback({
+      ...input,
+      locale: "ru",
+      forecast: {
+        ...input.forecast,
+        home: "New England Patriots",
+        away: "Indianapolis Colts",
+        probabilities: { "New England Patriots": 75, "Indianapolis Colts": 25 },
+        features: { ...input.forecast.features, historyMatchCount: 6 },
+      },
+    })
+
+    expect(answer).not.toMatch(/не (?:делает|выглядит).*безоговорочн|не безоговорочн/iu)
+    expect(answer).toMatch(/уверенн|выраженн/iu)
+  })
 })

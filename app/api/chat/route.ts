@@ -56,6 +56,7 @@ import {
 import { recordFinalGenerationOutcome } from "@/lib/ai/final-generation-metrics"
 import { confirmedTeamContextFacts } from "@/lib/ai/frozen-forecast-context"
 import { buildFollowUpsData, buildMatchSummaryData } from "@/lib/ai/chat-presentation"
+import { isFollowUpForMatch, matchResolutionContext } from "@/lib/ai/chat-match-context"
 import { selectUniqueUpcomingEventByTeams } from "@/lib/ai/confirmed-event-selection"
 import {
   allowedSportsTools,
@@ -381,15 +382,6 @@ function sourceItemsFor(sourceUrls: Map<string, string>, sourceNames: Set<string
   return candidates
     .sort((left, right) => qualityScore(right) - qualityScore(left))
     .slice(0, 5)
-}
-
-function normalizeParticipantSearchText(value: string) {
-  return value
-    .normalize("NFKD")
-    .replace(/\p{Diacritic}/gu, "")
-    .toLocaleLowerCase("en")
-    .replace(/[^a-z0-9\p{L}]+/gu, " ")
-    .trim()
 }
 
 function textField(value: unknown) {
@@ -719,14 +711,6 @@ function latestMatchSummary(messages: CarryUIMessage[]): MatchSummaryData | null
   return null
 }
 
-function isFollowUpForMatch(text: string, summary: MatchSummaryData | null): boolean {
-  if (!summary) return false
-  const normalized = normalizeParticipantSearchText(text)
-  const home = normalizeParticipantSearchText(summary.home.name)
-  const away = normalizeParticipantSearchText(summary.away.name)
-  return Boolean(home && away && normalized.includes(home) && normalized.includes(away))
-}
-
 type AnalysisProgressPhase = "resolving" | "researching" | "analyzing"
 
 function analysisProgressLabel(locale: string, phase: AnalysisProgressPhase): string {
@@ -986,12 +970,12 @@ export async function POST(req: Request) {
         let webResearch: Awaited<ReturnType<typeof researchSportsWebContext>> = null
         const resolveEventStartedAt = Date.now()
         let resolverFailure: unknown = null
-        const inheritedTeams = previousMatchSummary
-          ? [previousMatchSummary.home.name, previousMatchSummary.away.name]
-          : []
-        const resolverTeams = classification?.teams && classification.teams.length >= 2
-          ? classification.teams
-          : inheritedTeams
+        const matchResolution = matchResolutionContext({
+          classifiedTeams: classification?.teams,
+          isFollowUpRequest,
+          previousMatchSummary,
+        })
+        const resolverTeams = matchResolution.resolverTeams
         if (shouldValidateSportsAnswer && featuredMatchHint) {
           try {
             const resolved = await withinServerPreparationBudget(
@@ -1021,7 +1005,7 @@ export async function POST(req: Request) {
             console.warn("[aicarry] Featured event fast path failed; using normal resolver:", error)
           }
         }
-        if (shouldValidateSportsAnswer && !exactEvent && previousMatchSummary?.sportKey) {
+        if (shouldValidateSportsAnswer && !exactEvent && matchResolution.shouldResolvePreviousEvent && previousMatchSummary?.sportKey) {
           try {
             const resolved = await withinServerPreparationBudget(
               () => searchUpcomingEventsData({
