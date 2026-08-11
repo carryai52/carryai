@@ -928,7 +928,7 @@ async function collectNflPreseasonForecast(request: ServerForecastRequest): Prom
       forecast,
       history: historical.history,
       providerFixtureId: historical.providerFixtureId,
-      fixtureProvider: "TheSportsDB",
+      fixtureProvider: historical.fixtureProvider,
       sport: "nfl-preseason",
       leagueId: request.tournament,
       kickoffAt: request.startTime,

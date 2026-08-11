@@ -22,7 +22,11 @@ import {
   type SportModelSignal,
   type SportRawPrediction,
 } from "./sport-forecast-model"
-import { collectTheSportsDbTeamHistory, type TeamHistoricalData } from "./team-history-provider"
+import {
+  collectNflPreseasonHistoricalData,
+  type NflBaselineContext,
+  type NflPreseasonHistoricalData,
+} from "./nfl-history-provider"
 
 type UnknownRecord = Record<string, unknown>
 const EXTERNAL_CONTEXT_TTL_MS = 45 * 60 * 1_000
@@ -152,6 +156,7 @@ export interface NflPreseasonCalculationInput extends NflPreseasonForecastReques
   contextCoverage?: number
   contextSources?: Array<{ title: string; url: string }>
   externalFeedUsed?: boolean
+  historicalSources?: Array<{ source: string; detail: string }>
 }
 
 function asRecord(value: unknown): UnknownRecord {
@@ -476,9 +481,13 @@ export function calculateNflPreseasonForecast(input: NflPreseasonCalculationInpu
   const unregularizedHomeProbability = Math.max(0.12, Math.min(0.88, logistic(score) * 0.76 + 0.12))
   const homeProbability = 0.5 + (unregularizedHomeProbability - 0.5) * (0.35 + coverage * 0.65)
   const sources = [
-    ...(history.length > 0 ? [{ source: "TheSportsDB", detail: "completed NFL team results and event dates" }] : []),
+    ...(input.historicalSources?.length
+      ? input.historicalSources
+      : history.length > 0
+        ? [{ source: "completed NFL schedule", detail: "team results and event dates" }]
+        : []),
     ...(hasExternalContext(homeContext) || hasExternalContext(awayContext)
-      ? [{ source: input.context?.source?.trim() || "NFL preseason context feed", detail: "verified quarterback room, depth-chart and team-context signals" }]
+      ? [{ source: input.context?.source?.trim() || "NFL preseason context feed", detail: "verified NFL team and preseason context signals" }]
       : []),
   ]
   const presentationSignals = [
@@ -643,8 +652,23 @@ interface NflRuntimePrediction extends SportRawPrediction {
   forecast: NflPreseasonForecast
 }
 
+function mergeBaselineContext(
+  baseline: NflBaselineContext,
+  collected: NflPreseasonContextCollection,
+): NflPreseasonContextCollection {
+  const home = baseline.home || collected.home ? { ...baseline.home, ...collected.home } : undefined
+  const away = baseline.away || collected.away ? { ...baseline.away, ...collected.away } : undefined
+  const source = [baseline.source, collected.source].filter(Boolean).join(" + ") || undefined
+  return {
+    ...collected,
+    ...(home ? { home } : {}),
+    ...(away ? { away } : {}),
+    ...(source ? { source } : {}),
+  }
+}
+
 export class NFLForecastService implements SportForecastModel<
-  TeamHistoricalData,
+  NflPreseasonHistoricalData,
   NflPreseasonContextCollection,
   NflRuntimeFeatures,
   NflRuntimePrediction
@@ -715,8 +739,8 @@ export class NFLForecastService implements SportForecastModel<
     return forecast
   }
 
-  collectHistoricalData(event: SportModelEvent): Promise<TeamHistoricalData> {
-    return collectTheSportsDbTeamHistory(event)
+  collectHistoricalData(event: SportModelEvent): Promise<NflPreseasonHistoricalData> {
+    return collectNflPreseasonHistoricalData(event)
   }
 
   async collectContext(event: SportModelEvent): Promise<NflPreseasonContextCollection> {
@@ -740,9 +764,10 @@ export class NFLForecastService implements SportForecastModel<
 
   buildFeatures(
     event: SportModelEvent,
-    historical: TeamHistoricalData,
+    historical: NflPreseasonHistoricalData,
     context: NflPreseasonContextCollection,
   ): NflRuntimeFeatures {
+    const mergedContext = mergeBaselineContext(historical.baselineContext, context)
     return {
       eventId: event.eventId,
       home: event.home,
@@ -751,11 +776,12 @@ export class NFLForecastService implements SportForecastModel<
       homeTeam: historical.home,
       awayTeam: historical.away,
       history: historical.history,
-      context,
-      contextFacts: context.facts,
-      contextCoverage: context.coverage,
-      contextSources: context.sources,
-      externalFeedUsed: context.externalFeedUsed,
+      context: mergedContext,
+      contextFacts: mergedContext.facts,
+      contextCoverage: mergedContext.coverage,
+      contextSources: mergedContext.sources,
+      externalFeedUsed: mergedContext.externalFeedUsed,
+      historicalSources: historical.sources,
     }
   }
 
@@ -774,7 +800,7 @@ export class NFLForecastService implements SportForecastModel<
 
   async calculateEvent(event: SportModelEvent): Promise<{
     forecast: NflPreseasonForecast
-    historical: TeamHistoricalData
+    historical: NflPreseasonHistoricalData
   }> {
     const [historical, contextAttempt] = await Promise.all([
       this.collectHistoricalData(event),
