@@ -49,6 +49,10 @@ export function serverForecastRequestFromConfirmedEvent(event: unknown): ServerF
   if (!event || typeof event !== "object" || Array.isArray(event)) return null
   const record = event as Record<string, unknown>
   if (record.isUpcoming !== true) return null
+  // A web page may confirm both participants and kickoff without declaring
+  // which side is home. Keep that event for grounded qualitative analysis,
+  // but never let listing/question order create a statistical home effect.
+  if (record.homeAwayConfirmed === false) return null
 
   const eventId = identifierField(record.eventId)
     || identifierField(record.fixtureId)

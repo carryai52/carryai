@@ -10,6 +10,7 @@ import {
   hockeyForecastService,
 } from "./team-sport-forecast-service"
 import { tennisForecastService } from "./tennis-forecast-service"
+import { calculateEsportsSeriesForecast } from "./esports-forecast-service"
 
 const history: HistoricalFootballMatch[] = [
   ["h1", "home", "x1", 108, 96],
@@ -108,6 +109,14 @@ describe("required sport forecast samples", () => {
     const basketball = basketballForecastService.calculateBasketball({ ...teamInput, eventId: "sample-basketball" })
     const hockey = hockeyForecastService.calculateHockey({ ...teamInput, eventId: "sample-hockey" })
     const baseball = baseballForecastService.calculateBaseball({ ...teamInput, eventId: "sample-baseball" })
+    const esports = calculateEsportsSeriesForecast({
+      eventId: "sample-esports",
+      sportProfile: "esports-cs2",
+      home: "Home",
+      away: "Away",
+      homeSeries: [true, true, false, true, true],
+      awaySeries: [false, true, false, false, true],
+    })
     const nflPreseason = calculateNflPreseasonForecast({
       eventId: "sample-nfl-preseason",
       home: "Home",
@@ -134,6 +143,7 @@ describe("required sport forecast samples", () => {
       await renderedSample("americanfootball_nfl_preseason", "American Football", nflPreseason),
       await renderedSample("icehockey_nhl", "Ice Hockey", hockey),
       await renderedSample("baseball_mlb", "Baseball", baseball),
+      await renderedSample("esports_cs2", "Esports", esports),
       {
         sportProfile: "tennis",
         modelVersion: "AiCarry Tennis Player Model v1",
@@ -143,7 +153,7 @@ describe("required sport forecast samples", () => {
         generationProvider: "not-invoked",
         fallbackRendererUsed: false,
       },
-      ...(["mma", "esports-cs2"] as const).map((sportProfile) => ({
+      ...(["mma"] as const).map((sportProfile) => ({
         sportProfile,
         modelVersion: "unavailable",
         availableFeatures: [],
@@ -154,9 +164,9 @@ describe("required sport forecast samples", () => {
       })),
     ]
 
-    expect(samples.slice(0, 5).every((sample) => sample.generationProvider === "deepseek")).toBe(true)
-    expect(samples.slice(0, 5).every((sample) => sample.fallbackRendererUsed === false)).toBe(true)
-    expect(samples.slice(5).every((sample) => sample.probabilities === null)).toBe(true)
+    expect(samples.slice(0, 6).every((sample) => sample.generationProvider === "deepseek")).toBe(true)
+    expect(samples.slice(0, 6).every((sample) => sample.fallbackRendererUsed === false)).toBe(true)
+    expect(samples.slice(6).every((sample) => sample.probabilities === null)).toBe(true)
     console.info("[aicarry:model-samples]", JSON.stringify(samples))
   })
 })

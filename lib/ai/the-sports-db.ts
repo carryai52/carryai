@@ -56,7 +56,7 @@ function sameTeam(left: unknown, right: unknown): boolean {
   return Boolean(first && second && first === second)
 }
 
-async function loadSnapshot(name: string): Promise<TheSportsDbTeamSnapshot | null> {
+async function loadSnapshot(name: string, signal?: AbortSignal): Promise<TheSportsDbTeamSnapshot | null> {
   try {
     // A snapshot requires a team search followed by its history. Treat the
     // configured statistical-model timeout as one end-to-end budget, rather
@@ -68,7 +68,10 @@ async function loadSnapshot(name: string): Promise<TheSportsDbTeamSnapshot | nul
       if (remaining <= 0) return null
       return fetch(url, {
         cache: "no-store",
-        signal: AbortSignal.timeout(remaining),
+        signal: AbortSignal.any([
+          ...(signal ? [signal] : []),
+          AbortSignal.timeout(remaining),
+        ]),
       })
     }
 
@@ -106,7 +109,8 @@ async function loadSnapshot(name: string): Promise<TheSportsDbTeamSnapshot | nul
       recentEvents: Array.isArray(eventsData.results) ? eventsData.results.map(asRecord) : [],
       nextEvents: Array.isArray(nextEventsData.events) ? nextEventsData.events.map(asRecord) : [],
     }
-  } catch {
+  } catch (error) {
+    if (signal?.aborted) throw signal.reason ?? error
     return null
   }
 }
@@ -116,16 +120,19 @@ async function loadSnapshot(name: string): Promise<TheSportsDbTeamSnapshot | nul
  * statistical forecast and supplemental team context. The cache is factual
  * provider data only; no prediction result is cached here.
  */
-export async function getTheSportsDbTeamSnapshot(name: string): Promise<TheSportsDbTeamSnapshot | null> {
+export async function getTheSportsDbTeamSnapshot(
+  name: string,
+  options: { signal?: AbortSignal } = {},
+): Promise<TheSportsDbTeamSnapshot | null> {
   const cacheKey = normalized(name)
   if (!cacheKey) return null
   const cached = cache.get(cacheKey)
   if (cached && cached.expiresAt > Date.now()) return cached.value
-  const inFlight = loads.get(cacheKey)
+  const inFlight = options.signal ? undefined : loads.get(cacheKey)
   if (inFlight) return inFlight
 
-  const load = loadSnapshot(name)
-  loads.set(cacheKey, load)
+  const load = loadSnapshot(name, options.signal)
+  if (!options.signal) loads.set(cacheKey, load)
   try {
     const value = await load
     // Do not keep a transient provider outage as a five-minute negative
@@ -133,6 +140,6 @@ export async function getTheSportsDbTeamSnapshot(name: string): Promise<TheSport
     if (value) cache.set(cacheKey, { expiresAt: Date.now() + cacheTtlMs, value })
     return value
   } finally {
-    loads.delete(cacheKey)
+    if (!options.signal) loads.delete(cacheKey)
   }
 }

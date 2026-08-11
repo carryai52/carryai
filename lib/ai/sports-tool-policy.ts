@@ -6,6 +6,8 @@ const upcomingFixtureResolverTools = new Set<string>([
   "searchUpcomingEvents",
   "searchEsportsMatches",
   "searchFootballMatches",
+  "resolveTheSportsDbMatch",
+  "resolveWebMatch",
   "getFootballDailySchedule",
 ])
 
@@ -71,9 +73,13 @@ function upcomingRecordsForTool(toolName: string, output: unknown): unknown[] {
     case "searchUpcomingEvents":
       return Array.isArray(record.events) ? record.events : []
     case "searchEsportsMatches":
-      return Array.isArray(output) ? output : []
+      return Array.isArray(output) ? output : Array.isArray(record.events) ? record.events : []
     case "searchFootballMatches":
       return Array.isArray(record.upcomingFixtures) ? record.upcomingFixtures : []
+    case "resolveTheSportsDbMatch":
+      return Array.isArray(record.events) ? record.events : []
+    case "resolveWebMatch":
+      return Array.isArray(record.events) ? record.events : []
     case "getFootballDailySchedule":
       return Array.isArray(record.matches) ? record.matches : []
     default:

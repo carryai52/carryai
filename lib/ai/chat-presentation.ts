@@ -52,11 +52,13 @@ function eventId(value: UnknownRecord): string | undefined {
 function eventRows(toolName: string, output: unknown): unknown[] {
   const record = asRecord(output)
   if (toolName === "searchUpcomingEvents") return Array.isArray(record.events) ? record.events : []
-  if (toolName === "searchEsportsMatches") return Array.isArray(output) ? output : []
+  if (toolName === "searchEsportsMatches") return Array.isArray(output) ? output : Array.isArray(record.events) ? record.events : []
   if (toolName === "searchFootballMatches") {
     return Array.isArray(record.upcomingFixtures) ? record.upcomingFixtures : []
   }
   if (toolName === "getFootballDailySchedule") return Array.isArray(record.matches) ? record.matches : []
+  if (toolName === "resolveTheSportsDbMatch") return Array.isArray(record.events) ? record.events : []
+  if (toolName === "resolveWebMatch") return Array.isArray(record.events) ? record.events : []
   return []
 }
 

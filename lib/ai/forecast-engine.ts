@@ -20,6 +20,7 @@ export const RUGBY_MODEL_VERSION = "AiCarry Rugby Margin Model v1" as const
 export const VOLLEYBALL_MODEL_VERSION = "AiCarry Volleyball Set Model v1" as const
 export const HANDBALL_MODEL_VERSION = "AiCarry Handball Goal Model v1" as const
 export const TENNIS_MODEL_VERSION = "AiCarry Tennis Player Model v1" as const
+export const ESPORTS_SERIES_MODEL_VERSION = "AiCarry Esports Series Form Model v1" as const
 
 export type SportSpecificModelVersion =
   | typeof BASKETBALL_MODEL_VERSION
@@ -33,6 +34,7 @@ export type SportSpecificModelVersion =
   | typeof VOLLEYBALL_MODEL_VERSION
   | typeof HANDBALL_MODEL_VERSION
   | typeof TENNIS_MODEL_VERSION
+  | typeof ESPORTS_SERIES_MODEL_VERSION
 
 export type { FootballPreMatchFeatures, HistoricalFootballMatch, StatisticalFootballForecast }
 export { STATISTICAL_FOOTBALL_MODEL_VERSION, isStatisticalFootballForecast }
@@ -102,6 +104,7 @@ export interface SportSpecificTeamForecast {
       | "volleyball-set"
       | "handball-goal"
       | "tennis-player-model"
+      | "esports-series-form"
     historyMatchCount: number
     homeRating: number
     awayRating: number
@@ -295,6 +298,7 @@ export function isAiCarryForecast(value: unknown): value is AiCarryForecast {
     VOLLEYBALL_MODEL_VERSION,
     HANDBALL_MODEL_VERSION,
     TENNIS_MODEL_VERSION,
+    ESPORTS_SERIES_MODEL_VERSION,
   ])
   const sportSpecific = typeof record.formulaVersion === "string" &&
     sportSpecificVersions.has(record.formulaVersion) &&

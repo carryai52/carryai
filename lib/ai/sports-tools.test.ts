@@ -7,6 +7,7 @@ import {
   normalizeHeadToHead,
   normalizeTheSportsDbDailyEvents,
   rankDailySlateMatches,
+  searchEsportsMatchesData,
   sportsTools,
   theSportsDbQueryDates,
 } from "./sports-tools"
@@ -240,41 +241,64 @@ describe("sports provider normalization", () => {
     expect(evidenceAuthorizesUpcomingEvent([evidence], "cross-sport-upcoming")).toBe(true)
   })
 
-  it("returns an authorizable upcoming event shape from the esports resolver", async () => {
+  it("finds the exact upcoming BIG versus Aurora match through the team schedule", async () => {
     vi.stubEnv("PANDASCORE_KEY", "test-key")
     const startTime = new Date(Date.now() + 86_400_000).toISOString()
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: async () => [{
-        id: 701,
-        name: "Alpha vs Beta",
-        status: "not_started",
-        begin_at: startTime,
-        league: { name: "Test League" },
-        tournament: { name: "Test Cup" },
-        opponents: [{ opponent: { name: "Alpha" } }, { opponent: { name: "Beta" } }],
-      }],
-    }))
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input)
+      if (url.includes("/csgo/teams?search[name]=BIG")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [
+            { id: 126694, name: "BIG Academy", acronym: "BIG.A" },
+            { id: 3249, name: "BIG", acronym: "BIG" },
+          ],
+        }
+      }
+      if (url.includes("/csgo/matches/upcoming?filter[opponent_id]=3249")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [{
+            id: 1624080,
+            name: "Upper bracket quarterfinal 4: BIG vs AUR",
+            status: "not_started",
+            begin_at: startTime,
+            league: { name: "Esports World Cup" },
+            tournament: { name: "Group A" },
+            opponents: [
+              { opponent: { id: 3249, name: "BIG", acronym: "BIG" } },
+              { opponent: { id: 131505, name: "Aurora Gaming", acronym: "AUR" } },
+            ],
+          }],
+        }
+      }
+      throw new Error(`Unexpected URL: ${url}`)
+    })
+    vi.stubGlobal("fetch", fetchMock)
 
-    const run = sportsTools.searchEsportsMatches.execute as unknown as (
-      input: { teamName: string; game: "cs2"; timezone: string },
-      options: { toolCallId: string; messages: []; abortSignal: AbortSignal },
-    ) => Promise<Array<{
-      id: number
-      startTime: string
-      isUpcoming: boolean
-      forecastEvidenceSource: string
-    }>>
-    const output = await run(
-      { teamName: "Alpha", game: "cs2", timezone: "Asia/Qyzylorda" },
-      { toolCallId: "test-esports", messages: [], abortSignal: new AbortController().signal },
-    )
-    const evidence = createSportsToolEvidence("searchEsportsMatches", output)
+    const output = await searchEsportsMatchesData({
+      teamNames: ["BIG", "AURORA"],
+      game: "cs2",
+      timezone: "Asia/Qyzylorda",
+    })
+    const evidence = createSportsToolEvidence("searchEsportsMatches", output.events)
 
-    expect(output[0]).toMatchObject({ id: 701, startTime, isUpcoming: true })
-    expect(output[0].forecastEvidenceSource).toBe(FIXTURE_IDENTITY_EVIDENCE_SOURCE)
-    expect(collectEligibleUpcomingEventIds(evidence.toolName, evidence.output)).toEqual(new Set(["701"]))
+    expect(output.events[0]).toMatchObject({
+      id: "1624080",
+      eventId: "1624080",
+      sport: "Esports",
+      sportKey: "esports_cs2",
+      tournament: "Esports World Cup · Group A",
+      startTime,
+      home: "BIG",
+      away: "Aurora Gaming",
+      isUpcoming: true,
+    })
+    expect(output.events[0].forecastEvidenceSource).toBe(FIXTURE_IDENTITY_EVIDENCE_SOURCE)
+    expect(collectEligibleUpcomingEventIds(evidence.toolName, evidence.output)).toEqual(new Set(["1624080"]))
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes("matches?search[name]"))).toBe(false)
   })
 
   it("returns an authorizable upcoming event shape from the team football resolver", async () => {

@@ -66,10 +66,10 @@ describe("sport profile registry", () => {
       ["cricket_test_match", "cricket-test-outcome"],
       ["mma_mixed_martial_arts", "mma-fighter-model"],
       ["boxing_boxing", "boxing-fighter-model"],
-      ["esports_cs2", "cs2-map-pool-model"],
-      ["esports_dota2", "dota-series-model"],
-      ["esports_lol", "lol-series-model"],
-      ["esports_valorant", "valorant-series-model"],
+      ["esports_cs2", "esports-series-form"],
+      ["esports_dota2", "esports-series-form"],
+      ["esports_lol", "esports-series-form"],
+      ["esports_valorant", "esports-series-form"],
     ] as const
 
     for (const [sportKey, modelId] of mappings) {

@@ -36,6 +36,7 @@ import {
   nflForecastService,
 } from "./nfl-forecast-service"
 import { tennisForecastService } from "./tennis-forecast-service"
+import { esportsForecastService } from "./esports-forecast-service"
 import { theSportsDbV1Url } from "./the-sports-db"
 import { isTheSportsDbNoResult, theSportsDbCricketOutcome, type HistoricalMatchOutcome } from "./the-sports-db-result"
 import type { ServerForecastRequest } from "./server-forecast-request"
@@ -68,6 +69,17 @@ interface FrozenForecastCacheEntry {
 
 const frozenForecastCache = new Map<string, FrozenForecastCacheEntry>()
 const frozenForecastLoads = new Map<string, Promise<AiCarryForecast>>()
+
+async function awaitForecastForCaller<T>(task: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return task
+  if (signal.aborted) throw signal.reason ?? new DOMException("Aborted", "AbortError")
+  return Promise.race([
+    task,
+    new Promise<never>((_resolve, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason ?? new DOMException("Aborted", "AbortError")), { once: true })
+    }),
+  ])
+}
 const eventSnapshotVersions = new Map<string, string>()
 const forecastRuntimeTimings = new WeakMap<object, { historicalDataMs: number; contextCollectionMs: number }>()
 
@@ -902,6 +914,31 @@ async function collectTennisProfileForecast(request: ServerForecastRequest): Pro
   return forecast
 }
 
+async function collectEsportsProfileForecast(
+  request: ServerForecastRequest,
+  profileId: Extract<SportProfileId, "esports-cs2" | "esports-dota2" | "esports-lol" | "esports-valorant">,
+): Promise<AiCarryForecast> {
+  const historicalStartedAt = Date.now()
+  const rawForecast = await esportsForecastService.calculate(request, profileId)
+  const forecast = await applyStoredCalibration(rawForecast, {
+    sport: profileId,
+    leagueId: request.tournament,
+  })
+  forecastRuntimeTimings.set(forecast as object, { historicalDataMs: Date.now() - historicalStartedAt, contextCollectionMs: 0 })
+  try {
+    await persistStatisticalForecast({
+      forecast,
+      history: [],
+      sport: profileId,
+      leagueId: request.tournament,
+      kickoffAt: request.startTime,
+    })
+  } catch (error) {
+    console.warn(`[aicarry] Unable to persist ${profileId} model snapshot:`, error)
+  }
+  return forecast
+}
+
 async function collectNflPreseasonForecast(request: ServerForecastRequest): Promise<AiCarryForecast> {
   const collectionStartedAt = Date.now()
   const { forecast: rawForecast, historical } = await nflForecastService.calculateEvent({
@@ -951,13 +988,14 @@ async function calculateServerForecastUncached(request: ServerForecastRequest): 
     throw new Error("server_forecast_identity_invalid")
   }
   const profile = sportRegistry.resolve(request)
-  if (profile.id === "mma" || profile.id === "boxing" || profile.id.startsWith("esports-")) {
+  if (profile.id === "mma" || profile.id === "boxing") {
     throw new Error(`${profile.id.replace(/-/gu, "_")}_statistical_data_unavailable`)
   }
   const implementedProfile = profile.id === "football" || profile.id === "nfl-preseason" || profile.id === "tennis" ||
     profile.id === "basketball" || profile.id === "american-football" || profile.id === "hockey" ||
     profile.id === "baseball" || profile.id === "cricket-t20" || profile.id === "cricket-odi" ||
-    profile.id === "cricket-test" || profile.id === "rugby" || profile.id === "volleyball" || profile.id === "handball"
+    profile.id === "cricket-test" || profile.id === "rugby" || profile.id === "volleyball" || profile.id === "handball" ||
+    profile.id === "esports-cs2" || profile.id === "esports-dota2" || profile.id === "esports-lol" || profile.id === "esports-valorant"
   if (!implementedProfile) throw new Error(`unsupported_sport_key:${request.sportKey}`)
   if (!(await modelVersionMayServe({ sport: profile.id, modelVersion: profile.forecastModel.modelVersion }))) {
     throw new Error(`model_not_promoted:${profile.id}:${profile.forecastModel.modelVersion}`)
@@ -977,6 +1015,10 @@ async function calculateServerForecastUncached(request: ServerForecastRequest): 
   }
   if (profile.id === "nfl-preseason") return collectNflPreseasonForecast(request)
   if (profile.id === "tennis") return collectTennisProfileForecast(request)
+  if (
+    profile.id === "esports-cs2" || profile.id === "esports-dota2" ||
+    profile.id === "esports-lol" || profile.id === "esports-valorant"
+  ) return collectEsportsProfileForecast(request, profile.id)
   if (
     profile.id === "basketball" || profile.id === "american-football" || profile.id === "hockey" ||
     profile.id === "baseball" || profile.id === "cricket-t20" || profile.id === "cricket-odi" ||
@@ -999,7 +1041,10 @@ export function invalidateFrozenForecastForEvent(eventId: string): void {
  * every UI mode. The cache contains a completed server calculation only; an
  * LLM explanation is never cached here and cannot affect the numbers.
  */
-export async function calculateServerForecast(request: ServerForecastRequest): Promise<AiCarryForecast> {
+export async function calculateServerForecast(
+  request: ServerForecastRequest,
+  options: { signal?: AbortSignal } = {},
+): Promise<AiCarryForecast> {
   const profile = sportRegistry.resolve(request)
   let effectiveRequest = request
   if (profile.id === "nfl-preseason") {
@@ -1037,7 +1082,7 @@ export async function calculateServerForecast(request: ServerForecastRequest): P
   const cached = frozenForecastCache.get(key)
   if (cached && cached.expiresAt > now) return cached.forecast
   const running = frozenForecastLoads.get(key)
-  if (running) return running
+  if (running) return awaitForecastForCaller(running, options.signal)
 
   const load = withFrozenForecastSnapshotLock(key, async () => {
     const durableSnapshot = await loadFrozenForecastSnapshot(key)
@@ -1053,19 +1098,18 @@ export async function calculateServerForecast(request: ServerForecastRequest): P
       expiresAt: new Date(Date.now() + frozenForecastCacheTtlMs(effectiveRequest.startTime)),
     })
     return forecast
-  })
-  frozenForecastLoads.set(key, load)
-  try {
-    const forecast = await load
+  }).then((forecast) => {
     frozenForecastCache.set(key, {
       forecast,
       expiresAt: Date.now() + frozenForecastCacheTtlMs(effectiveRequest.startTime),
     })
     pruneFrozenForecastCache()
     return forecast
-  } finally {
-    frozenForecastLoads.delete(key)
-  }
+  }).finally(() => {
+    if (frozenForecastLoads.get(key) === load) frozenForecastLoads.delete(key)
+  })
+  frozenForecastLoads.set(key, load)
+  return awaitForecastForCaller(load, options.signal)
 }
 
 /**

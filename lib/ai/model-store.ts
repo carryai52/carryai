@@ -41,6 +41,7 @@ export const BASELINE_MODEL_VERSIONS = new Set<string>([
   "AiCarry Volleyball Set Model v1",
   "AiCarry Handball Goal Model v1",
   "AiCarry Tennis Player Model v1",
+  "AiCarry Esports Series Form Model v1",
 ])
 
 export function isBaselineModelVersion(modelVersion: string): boolean {

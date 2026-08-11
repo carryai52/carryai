@@ -5,7 +5,7 @@ import { formatEventTime, isValidIanaTimeZone } from "../localization"
 import { FIXTURE_IDENTITY_EVIDENCE_SOURCE } from "./forecast-engine"
 import { getTheSportsDbTeamSnapshot, theSportsDbV1Url } from "./the-sports-db"
 import { formatOddsApiTimestamp, normalizeUpcomingEvents, type UpcomingSport } from "./upcoming-events"
-import { sportRegistry } from "./sport-profiles"
+import { sportRegistry, type SportProfileId } from "./sport-profiles"
 
 const toolTimeoutMs = Math.min(Math.max(Number(process.env.CARRY_TOOL_TIMEOUT_MS) || 10_000, 2_000), 30_000)
 const dailyOddsPageLimit = Math.min(Math.max(Number(process.env.CARRY_DAILY_ODDS_PAGE_LIMIT) || 12, 1), 30)
@@ -257,26 +257,35 @@ function collectKeys(prefix: string): string[] {
 async function fetchWithKeyRotation(
   buildRequest: (key: string) => { url: string; headers?: Record<string, string> },
   keyPrefix: string,
-  options: { deadline?: number; timeoutMs?: number } = {},
+  options: { deadline?: number; timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<unknown> {
   const keys = collectKeys(keyPrefix)
   if (keys.length === 0) return { error: `No ${keyPrefix} configured` }
 
   let lastStatus = 0
   for (const key of keys) {
+    if (options.signal?.aborted) throw options.signal.reason ?? new DOMException("Aborted", "AbortError")
     const remainingMs = options.deadline ? options.deadline - Date.now() : Number.POSITIVE_INFINITY
     if (remainingMs <= 0) return { error: `${keyPrefix} request deadline exceeded` }
     try {
       const { url, headers } = buildRequest(key)
       const timeoutMs = Math.max(1, Math.min(toolTimeoutMs, options.timeoutMs ?? toolTimeoutMs, remainingMs))
-      const res = await fetch(url, { headers, cache: "no-store", signal: AbortSignal.timeout(timeoutMs) })
+      const res = await fetch(url, {
+        headers,
+        cache: "no-store",
+        signal: AbortSignal.any([
+          ...(options.signal ? [options.signal] : []),
+          AbortSignal.timeout(timeoutMs),
+        ]),
+      })
       if (res.ok) return await res.json()
       lastStatus = res.status
       // rotate only on auth/rate-limit errors; other errors won't be fixed by a new key
       if (![401, 403, 429].includes(res.status)) {
         return { error: `Request failed with status ${res.status}` }
       }
-    } catch {
+    } catch (error) {
+      if (options.signal?.aborted) throw options.signal.reason ?? error
       // network error -> try next key
     }
   }
@@ -292,39 +301,41 @@ const upcomingSearchLoads = new Map<string, Promise<UnknownRecord>>()
 export interface UpcomingEventsSearchInput {
   teamFilter?: string
   sportKey?: string
+  /** Limits discovery to the family selected by the server classifier. */
+  sportProfileIds?: readonly SportProfileId[]
+  /** Event discovery may include profiles whose forecast model is not featured yet. */
+  includeUnfeatured?: boolean
   daysAhead: number
   timezone: string
+  signal?: AbortSignal
 }
 
-async function loadActiveOddsSports(deadline: number): Promise<UpcomingSport[]> {
+async function loadActiveOddsSports(deadline: number, signal?: AbortSignal): Promise<UpcomingSport[]> {
   if (activeOddsSportsCache && activeOddsSportsCache.expiresAt > Date.now()) return activeOddsSportsCache.sports
-  if (activeOddsSportsLoad) return activeOddsSportsLoad
+  if (!signal && activeOddsSportsLoad) return activeOddsSportsLoad
 
-  activeOddsSportsLoad = (async () => {
+  const load = (async () => {
     const payload = await fetchWithKeyRotation(
       (key) => ({ url: `https://api.the-odds-api.com/v4/sports/?apiKey=${key}` }),
       "ODDS_API_KEY",
-      { deadline },
+      { deadline, signal },
     )
     if (!Array.isArray(payload)) return []
     const sports = payload.flatMap((value): UpcomingSport[] => {
       const item = asRecord(value)
-      return item.active === true && item.has_outrights !== true && typeof item.key === "string" && sportRegistry.canFeature({
-        sport: String(item.group ?? item.title ?? item.key),
-        sportKey: item.key,
-        tournament: String(item.title ?? item.key),
-      })
+      return item.active === true && item.has_outrights !== true && typeof item.key === "string"
         ? [{ key: item.key, title: String(item.title ?? item.key), group: String(item.group ?? item.title ?? item.key) }]
         : []
     })
     activeOddsSportsCache = { expiresAt: Date.now() + ACTIVE_SPORTS_CACHE_MS, sports }
     return sports
   })()
+  if (!signal) activeOddsSportsLoad = load
 
   try {
-    return await activeOddsSportsLoad
+    return await load
   } finally {
-    activeOddsSportsLoad = null
+    if (!signal) activeOddsSportsLoad = null
   }
 }
 
@@ -336,24 +347,40 @@ async function loadActiveOddsSports(deadline: number): Promise<UpcomingSport[]> 
 export async function searchUpcomingEventsData({
   teamFilter,
   sportKey,
+  sportProfileIds,
+  includeUnfeatured = false,
   daysAhead,
   timezone,
+  signal,
 }: UpcomingEventsSearchInput): Promise<UnknownRecord> {
+  const allowedProfiles = [...new Set(sportProfileIds ?? [])].sort()
   const cacheKey = [
     teamFilter?.trim().toLocaleLowerCase("en") ?? "",
     sportKey ?? "",
+    allowedProfiles.join(","),
+    includeUnfeatured ? "all" : "featured",
     String(daysAhead),
     timezone,
   ].join("|")
   const cached = upcomingSearchCache.get(cacheKey)
   if (cached && cached.expiresAt > Date.now()) return cached.value
-  const existingLoad = upcomingSearchLoads.get(cacheKey)
+  const existingLoad = signal ? undefined : upcomingSearchLoads.get(cacheKey)
   if (existingLoad) return existingLoad
 
   const load = (async (): Promise<UnknownRecord> => {
     const deadline = Date.now() + 15_000
-    const activeSports = (await loadActiveOddsSports(deadline))
-      .filter((sport) => !sportKey || sport.key === sportKey)
+    const activeSports = (await loadActiveOddsSports(deadline, signal))
+      .filter((sport) => {
+        if (sportKey && sport.key !== sportKey) return false
+        const profile = sportRegistry.resolveOrNull({
+          sport: sport.group,
+          sportKey: sport.key,
+          tournament: sport.title,
+        })
+        if (!profile) return includeUnfeatured && allowedProfiles.length === 0
+        if (!includeUnfeatured && !profile.featured) return false
+        return allowedProfiles.length === 0 || allowedProfiles.includes(profile.id)
+      })
       .slice(0, 80)
 
     if (activeSports.length === 0) {
@@ -377,7 +404,7 @@ export async function searchUpcomingEventsData({
               + "&commenceTimeTo=" + encodeURIComponent(commenceTimeTo),
           }),
           "ODDS_API_KEY",
-          { deadline },
+          { deadline, signal },
         ),
       }))))
     }
@@ -387,6 +414,7 @@ export async function searchUpcomingEventsData({
       normalizeUpcomingEvents(data, sport, { now, daysAhead, teamFilter }))
     const events = allEvents.slice(0, 160).map((event) => ({
       ...event,
+      eventId: event.id,
       localStart: formatKickoffForTimeZone(event.startTime, timezone),
       isUpcoming: true,
     }))
@@ -407,7 +435,7 @@ export async function searchUpcomingEventsData({
       events,
     }
   })()
-  upcomingSearchLoads.set(cacheKey, load)
+  if (!signal) upcomingSearchLoads.set(cacheKey, load)
   try {
     const value = await load
     if (upcomingSearchCache.size >= 100) {
@@ -421,7 +449,7 @@ export async function searchUpcomingEventsData({
     upcomingSearchCache.set(cacheKey, { expiresAt: Date.now() + UPCOMING_SEARCH_CACHE_MS, value })
     return value
   } finally {
-    upcomingSearchLoads.delete(cacheKey)
+    if (!signal) upcomingSearchLoads.delete(cacheKey)
   }
 }
 const PANDASCORE_GAMES: Record<string, string> = {
@@ -430,6 +458,161 @@ const PANDASCORE_GAMES: Record<string, string> = {
   dota2: "dota2",
   lol: "lol",
   valorant: "valorant",
+}
+
+export type EsportsGame = "cs2" | "csgo" | "dota2" | "lol" | "valorant"
+
+export interface EsportsMatchesSearchInput {
+  teamNames: readonly [string, string] | readonly [string]
+  game: EsportsGame
+  timezone: string
+  signal?: AbortSignal
+}
+
+function normalizedEsportsName(value: unknown): string {
+  return String(value ?? "")
+    .normalize("NFKD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLocaleLowerCase("en")
+    .replace(/[^a-z0-9\p{L}]+/gu, " ")
+    .trim()
+}
+
+function esportsParticipantMatches(
+  participant: { name?: unknown; acronym?: unknown },
+  requestedName: string,
+): boolean {
+  const requested = normalizedEsportsName(requestedName)
+  const name = normalizedEsportsName(participant.name)
+  const acronym = normalizedEsportsName(participant.acronym)
+  if (!requested || (!name && !acronym)) return false
+  return name === requested || acronym === requested || name.startsWith(`${requested} `)
+}
+
+function pandaTeamRank(team: Record<string, unknown>, requestedName: string): number {
+  const requested = normalizedEsportsName(requestedName)
+  const name = normalizedEsportsName(team.name)
+  const acronym = normalizedEsportsName(team.acronym)
+  if (name === requested) return 0
+  if (acronym === requested) return 1
+  if (name.startsWith(`${requested} `)) return 2
+  if (name.includes(requested)) return 3
+  return 10
+}
+
+function esportsSportKey(game: EsportsGame): string {
+  if (game === "cs2" || game === "csgo") return "esports_cs2"
+  return `esports_${game}`
+}
+
+/** Resolve a canonical upcoming fixture through a team id, never match-title search. */
+export async function searchEsportsMatchesData({
+  teamNames,
+  game,
+  timezone,
+  signal,
+}: EsportsMatchesSearchInput): Promise<UnknownRecord & { events: UnknownRecord[] }> {
+  const requestedTeams = teamNames.map((team) => team.trim()).filter(Boolean)
+  if (requestedTeams.length === 0) return { error: "Team name is required", events: [] }
+  const slug = PANDASCORE_GAMES[game] ?? "csgo"
+  const deadline = Date.now() + 8_000
+  const teams = await fetchWithKeyRotation(
+    (key) => ({
+      url: `https://api.pandascore.co/${slug}/teams?search[name]=${encodeURIComponent(requestedTeams[0])}&per_page=20`,
+      headers: { Authorization: `Bearer ${key}` },
+    }),
+    "PANDASCORE_KEY",
+    { deadline, signal },
+  )
+  if (!Array.isArray(teams)) return { error: "PandaScore team search unavailable", events: [] }
+
+  const candidates = teams
+    .filter((value): value is Record<string, unknown> => Boolean(value && typeof value === "object" && !Array.isArray(value)))
+    .map((team) => ({ team, rank: pandaTeamRank(team, requestedTeams[0]) }))
+    .filter(({ rank }) => rank < 10)
+    .sort((left, right) => left.rank - right.rank)
+    .slice(0, 3)
+  if (candidates.length === 0) return { ...provenance("PandaScore"), events: [] }
+
+  const pages = await Promise.all(candidates.map(async ({ team }) => {
+    const teamId = typeof team.id === "number" || typeof team.id === "string" ? String(team.id) : ""
+    if (!teamId) return []
+    const matches = await fetchWithKeyRotation(
+      (key) => ({
+        url: `https://api.pandascore.co/${slug}/matches/upcoming?filter[opponent_id]=${encodeURIComponent(teamId)}&sort=begin_at&per_page=50`,
+        headers: { Authorization: `Bearer ${key}` },
+      }),
+      "PANDASCORE_KEY",
+      { deadline, signal },
+    )
+    return Array.isArray(matches) ? matches : []
+  }))
+
+  const seen = new Set<string>()
+  const events = pages.flatMap((page) => page.flatMap((value): UnknownRecord[] => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return []
+    const match = value as Record<string, unknown>
+    const id = typeof match.id === "number" || typeof match.id === "string" ? String(match.id) : ""
+    if (!id || seen.has(id)) return []
+    const startTime = typeof match.begin_at === "string" ? match.begin_at : ""
+    const startsAt = Date.parse(startTime)
+    if (!Number.isFinite(startsAt) || startsAt <= Date.now()) return []
+    const status = String(match.status ?? "").toLocaleLowerCase("en")
+    if (!["not_started", "not started", "scheduled", "pending"].includes(status)) return []
+    const opponents = Array.isArray(match.opponents)
+      ? match.opponents.flatMap((entry): Array<{ id?: unknown; name?: unknown; acronym?: unknown; image_url?: unknown }> => {
+          if (!entry || typeof entry !== "object" || Array.isArray(entry)) return []
+          const opponent = (entry as Record<string, unknown>).opponent
+          return opponent && typeof opponent === "object" && !Array.isArray(opponent)
+            ? [opponent as { id?: unknown; name?: unknown; acronym?: unknown; image_url?: unknown }]
+            : []
+        })
+      : []
+    if (opponents.length !== 2) return []
+    if (!requestedTeams.every((requested) => opponents.some((opponent) => esportsParticipantMatches(opponent, requested)))) return []
+    const home = String(opponents[0].name ?? "").trim()
+    const away = String(opponents[1].name ?? "").trim()
+    if (!home || !away || home === away) return []
+    const league = match.league && typeof match.league === "object" && !Array.isArray(match.league)
+      ? String((match.league as Record<string, unknown>).name ?? "").trim()
+      : ""
+    const tournament = match.tournament && typeof match.tournament === "object" && !Array.isArray(match.tournament)
+      ? String((match.tournament as Record<string, unknown>).name ?? "").trim()
+      : ""
+    seen.add(id)
+    return [{
+      ...provenance("PandaScore"),
+      forecastEvidenceSource: FIXTURE_IDENTITY_EVIDENCE_SOURCE,
+      id,
+      eventId: id,
+      sport: "Esports",
+      sportKey: esportsSportKey(game),
+      tournament: [league, tournament].filter((part, index, all) => part && all.indexOf(part) === index).join(" · ") || game.toUpperCase(),
+      startTime: new Date(startsAt).toISOString(),
+      localStart: formatKickoffForTimeZone(startTime, timezone),
+      home,
+      away,
+      ...(typeof opponents[0].image_url === "string" && /^https:\/\//u.test(opponents[0].image_url)
+        ? { homeLogo: opponents[0].image_url }
+        : {}),
+      ...(typeof opponents[1].image_url === "string" && /^https:\/\//u.test(opponents[1].image_url)
+        ? { awayLogo: opponents[1].image_url }
+        : {}),
+      participants: opponents.map((opponent) => ({
+        id: opponent.id,
+        name: String(opponent.name ?? "").trim(),
+        acronym: String(opponent.acronym ?? "").trim(),
+        ...(typeof opponent.image_url === "string" && /^https:\/\//u.test(opponent.image_url) ? { logo: opponent.image_url } : {}),
+      })),
+      isUpcoming: true,
+    }]
+  })).sort((left, right) => Date.parse(String(left.startTime)) - Date.parse(String(right.startTime)))
+
+  return {
+    ...provenance("PandaScore"),
+    forecastEvidenceSource: FIXTURE_IDENTITY_EVIDENCE_SOURCE,
+    events,
+  }
 }
 
 const isoDateSchema = z
@@ -766,48 +949,17 @@ export const sportsTools = {
       "Search upcoming and recent esports matches (CS2, Dota 2, LoL, Valorant) for one or two teams via PandaScore, with kickoff rendered in the user's timezone. Use this FIRST for any esports query to find the exact match.",
     inputSchema: z.object({
       teamName: z.string().describe("Team name to search for, e.g. 'Natus Vincere'"),
+      opponentName: z.string().optional().describe("Optional second team used to confirm the exact fixture"),
       game: z.enum(["cs2", "csgo", "dota2", "lol", "valorant"]).describe("The esports discipline"),
       timezone: timeZoneSchema.describe("User's IANA timezone"),
     }),
-    execute: async ({ teamName, game, timezone }) => {
-      const slug = PANDASCORE_GAMES[game] ?? "csgo"
-      const data = await fetchWithKeyRotation(
-        (key) => ({
-          url: `https://api.pandascore.co/${slug}/matches?search[name]=${encodeURIComponent(
-            teamName,
-          )}&sort=-begin_at&per_page=10`,
-          headers: { Authorization: `Bearer ${key}` },
-        }),
-        "PANDASCORE_KEY",
-      )
-      if (Array.isArray(data)) {
-        return data.map((m: Record<string, unknown>) => {
-          const startTime = typeof m.begin_at === "string" ? m.begin_at : null
-          const status = String(m.status ?? "").toLocaleLowerCase("en")
-          const startsAt = startTime ? Date.parse(startTime) : Number.NaN
-          const isUpcoming =
-            ["not_started", "not started", "scheduled", "pending"].includes(status) &&
-            Number.isFinite(startsAt) &&
-            startsAt > Date.now()
-          return {
-            ...provenance("PandaScore"),
-            forecastEvidenceSource: FIXTURE_IDENTITY_EVIDENCE_SOURCE,
-            id: m.id,
-            name: m.name,
-            status: m.status,
-            startTime,
-            isUpcoming,
-            localStart: formatKickoffForTimeZone(m.begin_at, timezone),
-            league: (m.league as Record<string, unknown>)?.name,
-            tournament: (m.tournament as Record<string, unknown>)?.name,
-            results: m.results,
-            opponents: (m.opponents as Array<{ opponent?: { name?: string; acronym?: string } }> | undefined)?.map(
-              (o) => o.opponent?.name,
-            ),
-          }
-        })
-      }
-      return data
+    execute: async ({ teamName, opponentName, game, timezone }) => {
+      const result = await searchEsportsMatchesData({
+        teamNames: opponentName ? [teamName, opponentName] : [teamName],
+        game,
+        timezone,
+      })
+      return result.events.length > 0 ? result.events : result
     },
   }),
 

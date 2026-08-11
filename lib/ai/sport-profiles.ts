@@ -249,22 +249,22 @@ const PROFILES: Record<SportProfileId, SportProfile> = {
   }),
   "esports-cs2": profile("esports-cs2", {
     aliases: ["cs2", "counter-strike"], sportKeys: ["esports_cs2", "esports_counter_strike"], teamSport: true,
-    modelId: "cs2-map-pool-model", modelVersion: "unavailable", productionStatus: "blocked-no-approved-data", featured: false, followUps: "esports", dataSources: [], features: [],
+    modelId: "esports-series-form", modelVersion: "AiCarry Esports Series Form Model v1", productionStatus: "specialized-baseline", featured: false, followUps: "esports", dataSources: ["PandaScore"], features: ["recent-series-form"],
     plannedFeatures: ["team-rating", "player-rating", "roster", "map-pool", "veto", "series-format", "lan-online"],
   }),
   "esports-dota2": profile("esports-dota2", {
     aliases: ["dota 2", "dota2"], sportKeys: ["esports_dota2", "esports_dota"], teamSport: true,
-    modelId: "dota-series-model", modelVersion: "unavailable", productionStatus: "blocked-no-approved-data", featured: false, followUps: "esports", dataSources: [], features: [],
+    modelId: "esports-series-form", modelVersion: "AiCarry Esports Series Form Model v1", productionStatus: "specialized-baseline", featured: false, followUps: "esports", dataSources: ["PandaScore"], features: ["recent-series-form"],
     plannedFeatures: ["team-rating", "roster", "patch", "draft", "objectives", "series-format"],
   }),
   "esports-lol": profile("esports-lol", {
     aliases: ["league of legends", "lol"], sportKeys: ["esports_lol", "esports_league_of_legends"], teamSport: true,
-    modelId: "lol-series-model", modelVersion: "unavailable", productionStatus: "blocked-no-approved-data", featured: false, followUps: "esports", dataSources: [], features: [],
+    modelId: "esports-series-form", modelVersion: "AiCarry Esports Series Form Model v1", productionStatus: "specialized-baseline", featured: false, followUps: "esports", dataSources: ["PandaScore"], features: ["recent-series-form"],
     plannedFeatures: ["team-rating", "roster", "patch", "draft", "side", "objectives", "series-format"],
   }),
   "esports-valorant": profile("esports-valorant", {
     aliases: ["valorant"], sportKeys: ["esports_valorant"], teamSport: true, followUps: "esports",
-    modelId: "valorant-series-model", modelVersion: "unavailable", productionStatus: "blocked-no-approved-data", featured: false, dataSources: [], features: [],
+    modelId: "esports-series-form", modelVersion: "AiCarry Esports Series Form Model v1", productionStatus: "specialized-baseline", featured: false, dataSources: ["PandaScore"], features: ["recent-series-form"],
     plannedFeatures: ["team-rating", "player-rating", "roster", "map-pool", "veto", "patch", "series-format"],
   }),
   rugby: profile("rugby", {

@@ -198,7 +198,7 @@ export function extractResearchHighlights(summary: string, maximum = 3): string[
     .slice(0, Math.max(0, maximum))
 }
 
-const TRUSTED_SPORTS_FACT_HOST = /(?:^|\.)(?:apnews\.com|reuters\.com|bbc\.com|espn\.com|theathletic\.com|skysports\.com|sportsillustrated\.com|sbnation\.com|wnba\.com|nba\.com|nfl\.com|mlb\.com|nhl\.com|fifa\.com|uefa\.com|fiba\.basketball|euroleaguebasketball\.net|atptour\.com|wtatennis\.com|itftennis\.com|wimbledon\.com|usta\.com)$/u
+const TRUSTED_SPORTS_FACT_HOST = /(?:^|\.)(?:apnews\.com|reuters\.com|bbc\.com|espn\.com|theathletic\.com|skysports\.com|sportsillustrated\.com|sbnation\.com|wnba\.com|nba\.com|nfl\.com|mlb\.com|nhl\.com|fifa\.com|uefa\.com|fiba\.basketball|euroleaguebasketball\.net|atptour\.com|wtatennis\.com|itftennis\.com|wimbledon\.com|usta\.com|ufc\.com|onefc\.com|icc-cricket\.com|cricket\.com\.au|world\.rugby|volleyballworld\.com|hltv\.org|vlr\.gg|liquipedia\.net|pandascore\.co)$/u
 
 function normalizedResearchText(value: string): string {
   return value
