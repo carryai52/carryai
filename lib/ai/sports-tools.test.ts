@@ -265,6 +265,7 @@ describe("sports provider normalization", () => {
             name: "Upper bracket quarterfinal 4: BIG vs AUR",
             status: "not_started",
             begin_at: startTime,
+            number_of_games: 1,
             league: { name: "Esports World Cup" },
             tournament: { name: "Group A" },
             opponents: [
@@ -290,6 +291,7 @@ describe("sports provider normalization", () => {
       eventId: "1624080",
       sport: "Esports",
       sportKey: "esports_cs2",
+      bestOf: 1,
       tournament: "Esports World Cup · Group A",
       startTime,
       home: "BIG",

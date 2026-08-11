@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs"
 import { describe, expect, it } from "vitest"
 import { canAnalyzeFeaturedMatch, type FeaturedMatchCandidate } from "../featured-match"
 import { buildFollowUpsData, buildMatchSummaryData } from "./chat-presentation"
+import { isFollowUpForMatch } from "./chat-match-context"
 import { resolveOpenRouterModel } from "./provider-model"
 
 describe("chat reliability improvements", () => {
@@ -26,6 +27,7 @@ describe("chat reliability improvements", () => {
       output: {
         events: [{
           id: "fixture-1",
+          bestOf: 1,
           sport: "Soccer",
           tournament: "FIFA World Cup",
           startTime: "2026-07-25T18:00:00Z",
@@ -56,6 +58,7 @@ describe("chat reliability improvements", () => {
       home: { name: "Spain", probability: 46 },
       away: { name: "Argentina", probability: 26 },
       drawProbability: 28,
+      bestOf: 1,
     })
     expect(summary?.home.logo).toContain("thesportsdb.com")
     expect(summary?.away.logo).toContain("thesportsdb.com")
@@ -63,7 +66,9 @@ describe("chat reliability improvements", () => {
     expect(followUps.items).toHaveLength(3)
     expect(followUps.items.map((item) => item.id)).toEqual(["goals", "penalties", "scorers"])
     expect(followUps.items.every((item) => item.prompt.includes("Spain") && item.prompt.includes("Argentina"))).toBe(true)
-    expect(followUps.items.every((item) => item.prompt.includes("FIFA World Cup") && item.prompt.includes("same confirmed match"))).toBe(true)
+    expect(followUps.items.every((item) => item.prompt.includes("FIFA World Cup"))).toBe(true)
+    expect(followUps.items.map((item) => item.prompt).join(" ")).not.toMatch(/same confirmed match|do not search|ask for clarification/iu)
+    expect(followUps.items.every((item) => isFollowUpForMatch(item.prompt, summary))).toBe(true)
   })
 
   it("never offers soccer goals, penalties, or goalscorers follow-ups for NFL", () => {

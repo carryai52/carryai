@@ -31,7 +31,8 @@ describe("resolveUpcomingMatch", () => {
               id: 999,
               begin_at: new Date(Date.now() + 3_600_000).toISOString(),
               status: "not_started",
-              league: { name: "Another Cup" },
+              league: { name: "Esports World Cup" },
+              tournament: { name: "Group A" },
               opponents: [
                 { opponent: { id: 3249, name: "BIG", acronym: "BIG" } },
                 { opponent: { id: 132471, name: "Aurora Gaming", acronym: "AURORA" } },
@@ -64,6 +65,7 @@ describe("resolveUpcomingMatch", () => {
       timezone: "Asia/Qyzylorda",
       daysAhead: 30,
       tournamentHint: "Esports World Cup",
+      eventIdHint: "1624080",
     })
 
     expect(result.event).toMatchObject({

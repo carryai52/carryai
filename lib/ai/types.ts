@@ -26,11 +26,14 @@ export interface ProgressData {
 
 export interface MatchSummaryData {
   eventId: string
+  /** HMAC-authenticated server continuation context; never rendered. */
+  contextToken?: string
   sport?: string
   sportKey?: string
   tournament?: string
   startTime?: string
   localStart?: string
+  bestOf?: number
   home: {
     name: string
     probability: number

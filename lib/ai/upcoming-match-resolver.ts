@@ -41,6 +41,8 @@ export interface UpcomingMatchResolverInput {
   daysAhead: number
   tournamentHint?: string
   dateHint?: string
+  /** Exact provider fixture id used by authenticated follow-up context. */
+  eventIdHint?: string
   signal?: AbortSignal
 }
 
@@ -175,6 +177,9 @@ function normalizedDateHint(value: string | undefined): string {
 }
 
 function matchesRequiredHints(event: UnknownRecord, input: UpcomingMatchResolverInput): boolean {
+  const requestedEventId = String(input.eventIdHint ?? "").trim()
+  const eventId = String(event.eventId ?? event.fixtureId ?? event.matchId ?? event.id ?? "").trim()
+  if (requestedEventId && eventId !== requestedEventId) return false
   const tournament = normalized(event.tournament ?? event.league)
   const requestedTournament = normalized(input.tournamentHint)
   if (requestedTournament && (!tournament || (!tournament.includes(requestedTournament) && !requestedTournament.includes(tournament)))) return false

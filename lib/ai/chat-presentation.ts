@@ -1,4 +1,5 @@
 import { isRecognizedAiCarryForecast, type RecognizedAiCarryForecast } from "./forecast-engine"
+import { normalizeEsportsBestOf } from "./esports-follow-up"
 import { sportRegistry } from "./sport-profiles"
 import type { FollowUpsData, MatchSummaryData } from "./types"
 import type { Lang } from "../preferences"
@@ -131,6 +132,7 @@ export function buildMatchSummaryData(
     tournament: textValue(event.tournament) ?? textValue(event.league),
     startTime: textValue(event.startTime),
     localStart: textValue(event.localStart) ?? textValue(event.localTime),
+    bestOf: normalizeEsportsBestOf(event.bestOf ?? event.numberOfGames ?? event.number_of_games),
     home: { name: home, probability: homeProbability!, ...(homeLogo ? { logo: homeLogo } : {}) },
     away: { name: away, probability: awayProbability!, ...(awayLogo ? { logo: awayLogo } : {}) },
     drawProbability: Number.isFinite(drawProbability) ? drawProbability : undefined,
@@ -292,25 +294,27 @@ const FOLLOW_UP_COPY: Record<Lang, FollowUpCopy> = {
 }
 export function buildFollowUpsData(summary: MatchSummaryData, locale: Lang): FollowUpsData {
   const copy = FOLLOW_UP_COPY[locale] ?? FOLLOW_UP_COPY.en
-  const descriptor = [summary.sport, summary.tournament].filter(Boolean).join(" ")
+  const descriptor = summary.tournament?.trim()
   const followUpProfile = sportRegistry.resolveOrNull({
     sport: summary.sport ?? "",
     sportKey: summary.sportKey ?? "",
     tournament: summary.tournament,
   })?.followUpProfile.id
-  const match = `${summary.home.name} \u2014 ${summary.away.name}`
-  const confirmedContext = ` This is the same confirmed match (${match}${descriptor ? `, ${descriptor}` : ""}); do not search for another match or ask for clarification.`
+  const match = `${summary.home.name} \u2014 ${summary.away.name}${descriptor ? ` (${descriptor})` : ""}`
   const suggestions = followUpProfile === "american-football" ? copy.americanFootball
     : followUpProfile === "football" ? copy.football
       : followUpProfile === "tennis" ? copy.tennis
         : followUpProfile === "basketball" ? copy.basketball
           : followUpProfile ? copy[followUpProfile] : []
+  const availableSuggestions = followUpProfile === "esports" && !normalizeEsportsBestOf(summary.bestOf)
+    ? suggestions.filter((item) => item.id !== "series")
+    : suggestions
   return {
     heading: copy.heading,
-    items: suggestions.map((item) => ({
+    items: availableSuggestions.map((item) => ({
       id: item.id,
       label: item.label,
-      prompt: `${item.prompt(match)}${confirmedContext}`,
+      prompt: item.prompt(match),
     })),
   }
 }

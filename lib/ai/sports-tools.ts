@@ -4,6 +4,7 @@ import { summarizeH2HMarket } from "./odds"
 import { formatEventTime, isValidIanaTimeZone } from "../localization"
 import { FIXTURE_IDENTITY_EVIDENCE_SOURCE } from "./forecast-engine"
 import { getTheSportsDbTeamSnapshot, theSportsDbV1Url } from "./the-sports-db"
+import { normalizeEsportsBestOf } from "./esports-follow-up"
 import { formatOddsApiTimestamp, normalizeUpcomingEvents, type UpcomingSport } from "./upcoming-events"
 import { sportRegistry, type SportProfileId } from "./sport-profiles"
 
@@ -579,6 +580,7 @@ export async function searchEsportsMatchesData({
     const tournament = match.tournament && typeof match.tournament === "object" && !Array.isArray(match.tournament)
       ? String((match.tournament as Record<string, unknown>).name ?? "").trim()
       : ""
+    const bestOf = normalizeEsportsBestOf(match.number_of_games)
     seen.add(id)
     return [{
       ...provenance("PandaScore"),
@@ -588,6 +590,7 @@ export async function searchEsportsMatchesData({
       sport: "Esports",
       sportKey: esportsSportKey(game),
       tournament: [league, tournament].filter((part, index, all) => part && all.indexOf(part) === index).join(" · ") || game.toUpperCase(),
+      ...(bestOf ? { bestOf } : {}),
       startTime: new Date(startsAt).toISOString(),
       localStart: formatKickoffForTimeZone(startTime, timezone),
       home,
