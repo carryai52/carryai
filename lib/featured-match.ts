@@ -48,6 +48,31 @@ function normalizedTimestamp(event: UnknownRecord): string | null {
   return `${date}T${time}Z`
 }
 
+function theSportsDbScheduleKey(sport: string, tournament: string): string | null {
+  const normalizedSport = sport.toLocaleLowerCase("en")
+  const normalizedTournament = tournament.toLocaleLowerCase("en")
+  if (normalizedSport === "soccer" || normalizedSport === "football") return "sportsdb_soccer"
+  if (normalizedSport === "basketball") return "basketball_sportsdb"
+  if (normalizedSport === "ice hockey" || normalizedSport === "hockey") return "icehockey_sportsdb"
+  if (normalizedSport === "baseball") return "baseball_sportsdb"
+  if (normalizedSport === "american football") {
+    if (!/\bnfl\b/u.test(normalizedTournament)) return null
+    return /pre[ -]?season/u.test(normalizedTournament)
+      ? "americanfootball_nfl_preseason"
+      : "americanfootball_nfl"
+  }
+  if (normalizedSport === "cricket") {
+    if (/\bt20\b|twenty20|big bash|\bipl\b|the hundred|caribbean premier league/u.test(normalizedTournament)) return "cricket_t20_sportsdb"
+    if (/\bodi\b|one[ -]?day|cricket world cup/u.test(normalizedTournament)) return "cricket_odi_sportsdb"
+    if (/\btest\b|the ashes|border[ -]?gavaskar/u.test(normalizedTournament)) return "cricket_test_sportsdb"
+    return null
+  }
+  if (normalizedSport.startsWith("rugby")) return "rugby_sportsdb"
+  if (normalizedSport === "volleyball") return "volleyball_sportsdb"
+  if (normalizedSport === "handball") return "handball_sportsdb"
+  return null
+}
+
 export function normalizeTheSportsDbFeaturedEvent(value: unknown): FeaturedMatchCandidate | null {
   const event = asRecord(value)
   const id = stringValue(event.idEvent)
@@ -57,6 +82,7 @@ export function normalizeTheSportsDbFeaturedEvent(value: unknown): FeaturedMatch
   const away = stringValue(event.strAwayTeam)
   const startTime = normalizedTimestamp(event)
   if (!id || !sport || !tournament || !home || !away || !startTime || !Number.isFinite(Date.parse(startTime))) return null
+  const scheduleKey = theSportsDbScheduleKey(sport, tournament)
   return {
     id,
     sport,
@@ -66,6 +92,7 @@ export function normalizeTheSportsDbFeaturedEvent(value: unknown): FeaturedMatch
     away,
     startTime,
     status: stringValue(event.strStatus),
+    ...(scheduleKey ? { scheduleKey } : {}),
   }
 }
 

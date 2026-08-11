@@ -141,7 +141,14 @@ type FollowUpCopy = {
   americanFootball: Array<{ id: string; label: string; prompt: (match: string) => string }>
   tennis: Array<{ id: string; label: string; prompt: (match: string) => string }>
   basketball: Array<{ id: string; label: string; prompt: (match: string) => string }>
-  generic: Array<{ id: string; label: string; prompt: (match: string) => string }>
+  hockey: Array<{ id: string; label: string; prompt: (match: string) => string }>
+  baseball: Array<{ id: string; label: string; prompt: (match: string) => string }>
+  cricket: Array<{ id: string; label: string; prompt: (match: string) => string }>
+  combat: Array<{ id: string; label: string; prompt: (match: string) => string }>
+  esports: Array<{ id: string; label: string; prompt: (match: string) => string }>
+  rugby: Array<{ id: string; label: string; prompt: (match: string) => string }>
+  volleyball: Array<{ id: string; label: string; prompt: (match: string) => string }>
+  handball: Array<{ id: string; label: string; prompt: (match: string) => string }>
 }
 
 const RU_COPY: FollowUpCopy = {
@@ -166,10 +173,45 @@ const RU_COPY: FollowUpCopy = {
     { id: "pace", label: "\u0422\u0435\u043c\u043f \u043c\u0430\u0442\u0447\u0430", prompt: (match) => `\u0420\u0430\u0437\u0431\u0435\u0440\u0438 \u0442\u0435\u043c\u043f \u0438 \u0435\u0433\u043e \u0432\u043b\u0438\u044f\u043d\u0438\u0435 \u043d\u0430 \u043c\u0430\u0442\u0447 ${match}.` },
     { id: "players", label: "\u041a\u043b\u044e\u0447\u0435\u0432\u044b\u0435 \u0438\u0433\u0440\u043e\u043a\u0438", prompt: (match) => `\u0420\u0430\u0437\u0431\u0435\u0440\u0438 \u043a\u043b\u044e\u0447\u0435\u0432\u044b\u0445 \u0438\u0433\u0440\u043e\u043a\u043e\u0432 \u0438 \u0438\u0445 \u0432\u043b\u0438\u044f\u043d\u0438\u0435 \u043d\u0430 \u043c\u0430\u0442\u0447 ${match}.` },
   ],
-  generic: [
-    { id: "total", label: "\u041f\u0440\u043e\u0433\u043d\u043e\u0437 \u043f\u043e \u0442\u043e\u0442\u0430\u043b\u0443", prompt: (match) => `\u0414\u0430\u0439 \u043f\u0440\u043e\u0433\u043d\u043e\u0437 \u043f\u043e \u0442\u043e\u0442\u0430\u043b\u0443 \u0434\u043b\u044f \u043c\u0430\u0442\u0447\u0430 ${match}.` },
-    { id: "key-matchups", label: "\u041a\u043b\u044e\u0447\u0435\u0432\u044b\u0435 \u043f\u0440\u043e\u0442\u0438\u0432\u043e\u0441\u0442\u043e\u044f\u043d\u0438\u044f", prompt: (match) => `\u0420\u0430\u0437\u0431\u0435\u0440\u0438 \u043a\u043b\u044e\u0447\u0435\u0432\u044b\u0435 \u043f\u0440\u043e\u0442\u0438\u0432\u043e\u0441\u0442\u043e\u044f\u043d\u0438\u044f \u0432 \u043c\u0430\u0442\u0447\u0435 ${match}.` },
-    { id: "upset", label: "\u0421\u0446\u0435\u043d\u0430\u0440\u0438\u0439 \u0441\u0435\u043d\u0441\u0430\u0446\u0438\u0438", prompt: (match) => `\u041e\u0431\u044a\u044f\u0441\u043d\u0438, \u043f\u0440\u0438 \u043a\u0430\u043a\u043e\u043c \u0441\u0446\u0435\u043d\u0430\u0440\u0438\u0438 \u0432\u043e\u0437\u043c\u043e\u0436\u043d\u0430 \u0441\u0435\u043d\u0441\u0430\u0446\u0438\u044f \u0432 \u043c\u0430\u0442\u0447\u0435 ${match}.` },
+  hockey: [
+    { id: "total", label: "Тотал голов", prompt: (match) => `Дай прогноз по тоталу голов в матче ${match}.` },
+    { id: "goalies", label: "Вратари", prompt: (match) => `Разбери влияние подтверждённых вратарей в матче ${match}.` },
+    { id: "special-teams", label: "Спецбригады", prompt: (match) => `Разбери большинство и меньшинство в матче ${match}.` },
+  ],
+  baseball: [
+    { id: "runs", label: "Прогноз по ранам", prompt: (match) => `Дай прогноз по ранам в матче ${match}.` },
+    { id: "pitchers", label: "Стартовые питчеры", prompt: (match) => `Разбери подтверждённых стартовых питчеров в матче ${match}.` },
+    { id: "bullpen", label: "Буллпен", prompt: (match) => `Разбери состояние буллпена перед матчем ${match}.` },
+  ],
+  cricket: [
+    { id: "runs", label: "Прогноз по ранам", prompt: (match) => `Дай прогноз по ранам для матча ${match}.` },
+    { id: "lineups", label: "Составы", prompt: (match) => `Разбери подтверждённые составы для матча ${match}.` },
+    { id: "pitch", label: "Питч и условия", prompt: (match) => `Разбери питч и условия матча ${match}.` },
+  ],
+  combat: [
+    { id: "method", label: "Способ победы", prompt: (match) => `Оцени наиболее вероятный способ победы в бою ${match}.` },
+    { id: "rounds", label: "Раунды", prompt: (match) => `Дай прогноз по продолжительности боя ${match}.` },
+    { id: "styles", label: "Стили", prompt: (match) => `Разбери стилевое противостояние ${match}.` },
+  ],
+  esports: [
+    { id: "maps", label: "Карты", prompt: (match) => `Дай прогноз по картам в серии ${match}.` },
+    { id: "series", label: "Счёт серии", prompt: (match) => `Оцени наиболее вероятный счёт серии ${match}.` },
+    { id: "veto", label: "Вето и выбор карт", prompt: (match) => `Разбери подтверждённое вето и выбор карт для ${match}.` },
+  ],
+  rugby: [
+    { id: "points", label: "Тотал очков", prompt: (match) => `Дай прогноз по тоталу очков в матче ${match}.` },
+    { id: "lineups", label: "Составы", prompt: (match) => `Разбери подтверждённые составы в матче ${match}.` },
+    { id: "matchup", label: "Ключевой матчап", prompt: (match) => `Разбери ключевой матчап в игре ${match}.` },
+  ],
+  volleyball: [
+    { id: "sets", label: "Счёт по сетам", prompt: (match) => `Дай прогноз по сетам в матче ${match}.` },
+    { id: "total", label: "Тотал очков", prompt: (match) => `Дай прогноз по тоталу очков в матче ${match}.` },
+    { id: "serve", label: "Подача и приём", prompt: (match) => `Разбери подачу и приём в матче ${match}.` },
+  ],
+  handball: [
+    { id: "goals", label: "Тотал голов", prompt: (match) => `Дай прогноз по тоталу голов в матче ${match}.` },
+    { id: "goalkeepers", label: "Вратари", prompt: (match) => `Разбери подтверждённую ситуацию с вратарями в матче ${match}.` },
+    { id: "matchup", label: "Ключевой матчап", prompt: (match) => `Разбери ключевой матчап в игре ${match}.` },
   ],
 }
 
@@ -195,10 +237,45 @@ const EN_COPY: FollowUpCopy = {
     { id: "pace", label: "Pace", prompt: (match) => `Break down the expected pace and its impact in ${match}.` },
     { id: "players", label: "Key players", prompt: (match) => `Break down the key players and their impact in ${match}.` },
   ],
-  generic: [
-    { id: "total", label: "Match total", prompt: (match) => `Give me a total-points forecast for ${match}.` },
-    { id: "key-matchups", label: "Key matchups", prompt: (match) => `Break down the key matchups in ${match}.` },
-    { id: "upset", label: "Upset scenario", prompt: (match) => `Explain the most plausible upset scenario in ${match}.` },
+  hockey: [
+    { id: "total", label: "Goal total", prompt: (match) => `Give me a goal-total forecast for ${match}.` },
+    { id: "goalies", label: "Goaltenders", prompt: (match) => `Break down the confirmed goaltenders in ${match}.` },
+    { id: "special-teams", label: "Special teams", prompt: (match) => `Break down special teams in ${match}.` },
+  ],
+  baseball: [
+    { id: "runs", label: "Runs forecast", prompt: (match) => `Give me a runs forecast for ${match}.` },
+    { id: "pitchers", label: "Starting pitchers", prompt: (match) => `Break down the confirmed starting pitchers in ${match}.` },
+    { id: "bullpen", label: "Bullpen", prompt: (match) => `Break down bullpen availability in ${match}.` },
+  ],
+  cricket: [
+    { id: "runs", label: "Runs forecast", prompt: (match) => `Give me a runs forecast for ${match}.` },
+    { id: "lineups", label: "Lineups", prompt: (match) => `Break down the confirmed lineups for ${match}.` },
+    { id: "pitch", label: "Pitch conditions", prompt: (match) => `Break down pitch conditions for ${match}.` },
+  ],
+  combat: [
+    { id: "method", label: "Method of victory", prompt: (match) => `Estimate the most likely method of victory in ${match}.` },
+    { id: "rounds", label: "Rounds", prompt: (match) => `Forecast the fight duration for ${match}.` },
+    { id: "styles", label: "Style matchup", prompt: (match) => `Break down the style matchup in ${match}.` },
+  ],
+  esports: [
+    { id: "maps", label: "Maps", prompt: (match) => `Forecast the maps in ${match}.` },
+    { id: "series", label: "Series score", prompt: (match) => `Forecast the series score in ${match}.` },
+    { id: "veto", label: "Map veto", prompt: (match) => `Break down the confirmed map veto in ${match}.` },
+  ],
+  rugby: [
+    { id: "points", label: "Points total", prompt: (match) => `Give me a points-total forecast for ${match}.` },
+    { id: "lineups", label: "Lineups", prompt: (match) => `Break down the confirmed lineups for ${match}.` },
+    { id: "matchup", label: "Key matchup", prompt: (match) => `Break down the key matchup in ${match}.` },
+  ],
+  volleyball: [
+    { id: "sets", label: "Set score", prompt: (match) => `Forecast the set score in ${match}.` },
+    { id: "total", label: "Points total", prompt: (match) => `Give me a points-total forecast for ${match}.` },
+    { id: "serve", label: "Serve and receive", prompt: (match) => `Break down serve and receive in ${match}.` },
+  ],
+  handball: [
+    { id: "goals", label: "Goal total", prompt: (match) => `Give me a goal-total forecast for ${match}.` },
+    { id: "goalkeepers", label: "Goalkeepers", prompt: (match) => `Break down confirmed goalkeepers in ${match}.` },
+    { id: "matchup", label: "Key matchup", prompt: (match) => `Break down the key matchup in ${match}.` },
   ],
 }
 
@@ -214,22 +291,18 @@ const FOLLOW_UP_COPY: Record<Lang, FollowUpCopy> = {
 export function buildFollowUpsData(summary: MatchSummaryData, locale: Lang): FollowUpsData {
   const copy = FOLLOW_UP_COPY[locale] ?? FOLLOW_UP_COPY.en
   const descriptor = [summary.sport, summary.tournament].filter(Boolean).join(" ")
-  const followUpProfile = sportRegistry.resolve({
+  const followUpProfile = sportRegistry.resolveOrNull({
     sport: summary.sport ?? "",
     sportKey: summary.sportKey ?? "",
     tournament: summary.tournament,
-  }).followUpProfile.id
+  })?.followUpProfile.id
   const match = `${summary.home.name} \u2014 ${summary.away.name}`
   const confirmedContext = ` This is the same confirmed match (${match}${descriptor ? `, ${descriptor}` : ""}); do not search for another match or ask for clarification.`
-  const suggestions = followUpProfile === "american-football"
-    ? copy.americanFootball
-    : followUpProfile === "football"
-      ? copy.football
-      : followUpProfile === "tennis"
-        ? copy.tennis
-        : followUpProfile === "basketball"
-          ? copy.basketball
-          : copy.generic
+  const suggestions = followUpProfile === "american-football" ? copy.americanFootball
+    : followUpProfile === "football" ? copy.football
+      : followUpProfile === "tennis" ? copy.tennis
+        : followUpProfile === "basketball" ? copy.basketball
+          : followUpProfile ? copy[followUpProfile] : []
   return {
     heading: copy.heading,
     items: suggestions.map((item) => ({

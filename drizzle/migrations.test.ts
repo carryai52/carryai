@@ -69,4 +69,36 @@ describe("database migrations", () => {
     expect(migration).toContain('ADD COLUMN "checkoutPolicyVersion" integer DEFAULT 1 NOT NULL')
     expect(migration).toContain('ALTER COLUMN "checkoutPolicyVersion" SET DEFAULT 2')
   })
+
+  it("stores reproducible raw and calibrated sport forecast snapshots", () => {
+    const migration = readFileSync(join(process.cwd(), "drizzle", "0015_spotty_titanium_man.sql"), "utf8")
+    expect(migration).toContain('ADD COLUMN "rawProbabilities" jsonb')
+    expect(migration).toContain('ADD COLUMN "calibratedProbabilities" jsonb')
+    expect(migration).toContain('ADD COLUMN "calibrationVersion" text')
+    expect(migration).toContain('ADD COLUMN "dataSnapshotAt" timestamp')
+    expect(migration).toContain('ADD COLUMN "accuracy" double precision')
+  })
+
+  it("retires the obsolete generic production model in a separately deployable migration", () => {
+    const migration = readFileSync(join(process.cwd(), "drizzle", "0016_model_version_promotion_gate.sql"), "utf8")
+    expect(migration).toContain("SET \"status\" = 'legacy'")
+    expect(migration).toContain("AiCarry Statistical Rating Model v2")
+  })
+
+  it("stores immutable frozen forecast snapshots across serverless instances", () => {
+    const migration = readFileSync(join(process.cwd(), "drizzle", "0017_durable_forecast_snapshots.sql"), "utf8")
+    expect(migration).toContain('CREATE TABLE "forecast_snapshots"')
+    expect(migration).toContain('"snapshotKey" text PRIMARY KEY NOT NULL')
+    expect(migration).toContain('"forecastPayload" jsonb NOT NULL')
+    expect(migration).toContain('forecast_snapshots_expiry_idx')
+  })
+
+  it("persists and backfills the fixture provider used for result settlement", () => {
+    const migration = readFileSync(join(process.cwd(), "drizzle", "0018_fixture_provider_identity.sql"), "utf8")
+    expect(migration).toContain('ADD COLUMN "fixtureProvider" text')
+    expect(migration).toContain("THEN 'TheSportsDB'")
+    expect(migration).toContain("THEN 'API-Football'")
+    const cleanup = readFileSync(join(process.cwd(), "drizzle", "0019_football_provider_backfill.sql"), "utf8")
+    expect(cleanup).toContain('SET "providerFixtureId" = NULL')
+  })
 })

@@ -1,4 +1,7 @@
-export const STATISTICAL_FOOTBALL_MODEL_VERSION = "AiCarry Statistical Football Model v2" as const
+import { unavailableSportFeature, type SportModelFeature, type SportModelSignal } from "./sport-forecast-model"
+import type { HistoricalMatchOutcome } from "./the-sports-db-result"
+
+export const STATISTICAL_FOOTBALL_MODEL_VERSION = "AiCarry Statistical Football Model v3" as const
 
 const DAY_MS = 86_400_000
 const ELO_BASE = 1_500
@@ -28,6 +31,8 @@ export interface HistoricalFootballMatch {
   season?: number | null
   competition?: string | null
   isPreseason?: boolean
+  /** Provider-authored outcome when score comparison is not authoritative. */
+  outcome?: HistoricalMatchOutcome
 }
 
 /**
@@ -55,6 +60,8 @@ export interface TeamPreMatchMetrics {
   elo: number
   ratingDelta: number
   weightedMatches: number
+  goalsFor: number
+  goalsAgainst: number
   attackStrength: number
   defenceWeakness: number
   form: number
@@ -77,6 +84,7 @@ export interface FootballPreMatchFeatures {
   lineupImpact: Required<ServerLineupImpact>
   h2hAdjustment: number
   coverage: number
+  featureAvailability: Record<string, SportModelFeature>
   sources: Array<{ source: string; detail: string }>
 }
 
@@ -92,11 +100,20 @@ export interface StatisticalFootballForecast {
   home: string
   away: string
   formulaVersion: typeof STATISTICAL_FOOTBALL_MODEL_VERSION
+  modelVersion: typeof STATISTICAL_FOOTBALL_MODEL_VERSION
+  calibrationVersion: string
+  sportProfile: "football"
+  rawProbabilities: Record<string, number>
+  calibratedProbabilities: Record<string, number>
   marketUsed: false
   probabilities: Record<string, number>
   coverage: number
   expectedGoals: { home: number; away: number }
   likelyScore: { home: number; away: number }
+  signals: SportModelSignal[]
+  evidenceIds: string[]
+  createdAt: string
+  dataSnapshotAt: string
   features: FootballPreMatchFeatures
 }
 
@@ -242,13 +259,18 @@ function teamMetrics(
     elo: Math.round(rating),
     ratingDelta: Math.round((rating - ELO_BASE) * 10) / 10,
     weightedMatches: Math.round(weightedMatches * 100) / 100,
+    goalsFor: Math.round(scored * 1_000) / 1_000,
+    goalsAgainst: Math.round(conceded * 1_000) / 1_000,
     attackStrength: Math.round(attackStrength * 1_000) / 1_000,
     defenceWeakness: Math.round(defenceWeakness * 1_000) / 1_000,
     form: Math.round(form * 1_000) / 1_000,
   }
 }
 
-function recentH2hAdjustment(homeId: string, awayId: string, history: HistoricalFootballMatch[], kickoffMs: number): number {
+function recentH2hAdjustment(homeId: string, awayId: string, history: HistoricalFootballMatch[], kickoffMs: number): {
+  adjustment: number
+  evidenceIds: string[]
+} {
   const h2h = history
     .filter((match) => (
       (match.homeTeamId === homeId && match.awayTeamId === awayId) ||
@@ -257,7 +279,7 @@ function recentH2hAdjustment(homeId: string, awayId: string, history: Historical
     .filter((match) => kickoffMs - Date.parse(match.kickoffAt) <= 540 * DAY_MS)
     .slice(-4)
 
-  if (h2h.length < 2) return 0
+  if (h2h.length < 2) return { adjustment: 0, evidenceIds: [] }
   const edge = weightedAverage(h2h.map((match) => {
     const homeWon = match.homeGoals > match.awayGoals
     const awayWon = match.homeGoals < match.awayGoals
@@ -266,7 +288,10 @@ function recentH2hAdjustment(homeId: string, awayId: string, history: Historical
       : awayWon ? 1 : homeWon ? -1 : 0
     return { value: resultForTarget, weight: recencyWeight(kickoffMs, Date.parse(match.kickoffAt)) }
   }), 0)
-  return Math.round(clamp(edge * 0.02, -0.02, 0.02) * 10_000) / 10_000
+  return {
+    adjustment: Math.round(clamp(edge * 0.02, -0.02, 0.02) * 10_000) / 10_000,
+    evidenceIds: h2h.map((match) => `history:${match.id}`),
+  }
 }
 
 function roundToHundred(values: Array<{ key: string; value: number }>): Record<string, number> {
@@ -346,7 +371,8 @@ export function buildFootballPreMatchFeatures(input: FootballPreMatchInput): Foo
     awayAbsenceImpact: clamp(toFinite(input.lineupImpact?.awayAbsenceImpact), 0, 1),
     confirmed: input.lineupImpact?.confirmed === true,
   }
-  const h2hAdjustment = recentH2hAdjustment(input.home.id, input.away.id, modelHistory, kickoffMs)
+  const h2h = recentH2hAdjustment(input.home.id, input.away.id, modelHistory, kickoffMs)
+  const h2hAdjustment = h2h.adjustment
   const eloEdge = clamp((homeMetrics.elo + homeEloAdvantage - awayMetrics.elo) / 400, -0.8, 0.8)
   const formEdge = clamp(homeMetrics.form - awayMetrics.form, -1.2, 1.2)
   const homeExpectedGoals = clamp(
@@ -365,6 +391,16 @@ export function buildFootballPreMatchFeatures(input: FootballPreMatchInput): Foo
   )
   const teamHistoryCoverage = Math.min(1, (homeMetrics.weightedMatches + awayMetrics.weightedMatches) / 16)
   const coverage = clamp(teamHistoryCoverage * 0.85 + (lineupImpact.confirmed ? 0.15 : 0), 0, 1)
+  const evidenceIds = modelHistory.map((match) => `history:${match.id}`)
+  const featureConfidence = Math.round(teamHistoryCoverage * 1_000) / 1_000
+  const feature = (id: string, value: number, sourceType: SportModelFeature["sourceType"] = "historical-results"): SportModelFeature => ({
+    id,
+    value,
+    available: true,
+    confidence: featureConfidence,
+    evidenceIds,
+    sourceType,
+  })
 
   return {
     eventId: input.eventId.trim(),
@@ -383,6 +419,52 @@ export function buildFootballPreMatchFeatures(input: FootballPreMatchInput): Foo
     lineupImpact,
     h2hAdjustment,
     coverage: Math.round(coverage * 1_000) / 1_000,
+    featureAvailability: {
+      teamStrength: feature("teamStrength", homeMetrics.elo - awayMetrics.elo),
+      opponentAdjustedForm: feature("opponentAdjustedForm", formEdge),
+      attackStrength: feature("attackStrength", homeMetrics.attackStrength - awayMetrics.attackStrength),
+      defenceStrength: feature("defenceStrength", awayMetrics.defenceWeakness - homeMetrics.defenceWeakness),
+      goalsFor: feature("goalsFor", homeMetrics.goalsFor - awayMetrics.goalsFor),
+      goalsAgainst: feature("goalsAgainst", awayMetrics.goalsAgainst - homeMetrics.goalsAgainst),
+      expectedGoals: feature("expectedGoals", homeExpectedGoals - awayExpectedGoals),
+      homeField: {
+        id: "homeField",
+        value: homeAdvantage,
+        available: true,
+        confidence: 1,
+        evidenceIds: [`fixture:${input.eventId}`],
+        sourceType: "fixture",
+      },
+      lineupAvailability: lineupImpact.confirmed
+        ? {
+            id: "lineupAvailability",
+            value: lineupImpact.awayAbsenceImpact - lineupImpact.homeAbsenceImpact,
+            available: true,
+            confidence: 1,
+            evidenceIds: [`availability:${input.eventId}`],
+            sourceType: "official-context",
+          }
+        : unavailableSportFeature("lineupAvailability"),
+      xg: unavailableSportFeature("xg"),
+      homeAwaySplits: unavailableSportFeature("homeAwaySplits"),
+      restDays: unavailableSportFeature("restDays"),
+      travel: unavailableSportFeature("travel"),
+      injuries: unavailableSportFeature("injuries"),
+      suspensions: unavailableSportFeature("suspensions"),
+      goalkeeperAvailability: unavailableSportFeature("goalkeeperAvailability"),
+      managerChange: unavailableSportFeature("managerChange"),
+      competitionContext: unavailableSportFeature("competitionContext"),
+      headToHead: h2h.evidenceIds.length >= 2
+        ? {
+            id: "headToHead",
+            value: h2hAdjustment,
+            available: true,
+            confidence: 0.35,
+            evidenceIds: h2h.evidenceIds,
+            sourceType: "historical-results",
+          }
+        : unavailableSportFeature("headToHead"),
+    },
     sources: input.sources ?? [],
   }
 }
@@ -400,17 +482,54 @@ export function predictFootballMatch(features: FootballPreMatchFeatures): Statis
     { key: "Draw", value: outcomes.draw * 100 },
     { key: features.away.name, value: outcomes.away * 100 },
   ])
+  const rawProbabilities = {
+    [features.home.name]: outcomes.home * 100,
+    Draw: outcomes.draw * 100,
+    [features.away.name]: outcomes.away * 100,
+  }
+  const evidenceIds = [...new Set(Object.values(features.featureAvailability).flatMap((feature) => feature.evidenceIds))]
+  const strengthDelta = features.homeMetrics.elo - features.awayMetrics.elo
+  const formDelta = features.homeMetrics.form - features.awayMetrics.form
+  const expectedGoalDelta = features.homeExpectedGoals - features.awayExpectedGoals
+  const strength = (value: number): SportModelSignal["strength"] => {
+    const absolute = Math.abs(value)
+    if (absolute >= 120) return "strong"
+    if (absolute >= 60) return "moderate"
+    if (absolute >= 20) return "small"
+    return "tiny"
+  }
+  const direction = (value: number): SportModelSignal["favoredSide"] => value === 0 ? "neutral" : value > 0 ? "home" : "away"
+  const signals: SportModelSignal[] = [
+    { id: "football:team-strength", featureIds: ["teamStrength"], favoredSide: direction(strengthDelta), strength: strength(strengthDelta) },
+    { id: "football:opponent-adjusted-form", featureIds: ["opponentAdjustedForm"], favoredSide: direction(formDelta), strength: strength(formDelta * 100) },
+    { id: "football:expected-goals", featureIds: ["attackStrength", "defenceStrength", "expectedGoals"], favoredSide: direction(expectedGoalDelta), strength: strength(expectedGoalDelta * 100) },
+    { id: "football:home-factor", featureIds: ["homeField"], favoredSide: "home", strength: "small" },
+  ]
+  if (features.lineupImpact.confirmed) {
+    const lineupDelta = features.lineupImpact.awayAbsenceImpact - features.lineupImpact.homeAbsenceImpact
+    signals.push({ id: "football:lineup-availability", featureIds: ["lineupAvailability"], favoredSide: direction(lineupDelta), strength: strength(lineupDelta * 100) })
+  }
+  const createdAt = new Date().toISOString()
 
   return {
     eventId: features.eventId,
     home: features.home.name,
     away: features.away.name,
     formulaVersion: STATISTICAL_FOOTBALL_MODEL_VERSION,
+    modelVersion: STATISTICAL_FOOTBALL_MODEL_VERSION,
+    calibrationVersion: "uncalibrated-v1",
+    sportProfile: "football",
     marketUsed: false,
     probabilities,
+    rawProbabilities,
+    calibratedProbabilities: rawProbabilities,
     coverage: features.coverage,
     expectedGoals: { home: features.homeExpectedGoals, away: features.awayExpectedGoals },
     likelyScore: { home: likelyScore.homeGoals, away: likelyScore.awayGoals },
+    signals,
+    evidenceIds,
+    createdAt,
+    dataSnapshotAt: createdAt,
     features,
   }
 }

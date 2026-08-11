@@ -1,5 +1,12 @@
 import type { AiCarryForecast, NflPreseasonContextFact, NflPreseasonPresentationSignalKind } from "./forecast-engine"
 import type { AnalysisMode } from "./types"
+import {
+  classifyVerifiedSportsFact,
+  verifiedSportsFactSupportsClaim,
+  type VerifiedSportsDisposition,
+  type VerifiedSportsClaimState,
+  type VerifiedSportsClaimType,
+} from "./verified-sports-fact"
 import { z } from "zod"
 
 export interface FrozenForecastGenerationInput {
@@ -135,11 +142,22 @@ export type FrozenHomeEffect = "none" | "small" | "meaningful"
 
 type FrozenSignalDirection = "supports" | "opposes" | "neutral"
 type FrozenContextKind = "form" | "availability" | "schedule" | "matchup" | "tournament"
+type FrozenSportFeatureSignalKind =
+  | "recent-form"
+  | "rest"
+  | "scoring-for"
+  | "scoring-against"
+  | "expected-goals"
+  | "lineup-availability"
+  | "pace"
+  | "draw-rate"
+  | "home-away-split"
+  | "player-strength"
 
 export interface FrozenModelSignal {
   id: string
   label: string
-  kind: "base-strength" | "home-effect" | "edge" | NflPreseasonPresentationSignalKind
+  kind: "base-strength" | "home-effect" | "edge" | FrozenSportFeatureSignalKind | NflPreseasonPresentationSignalKind
   direction: FrozenSignalDirection
   team?: string
   strength: FrozenEdgeStrength
@@ -157,6 +175,14 @@ export interface FrozenReasoningFact {
   id: string
   text: string
   type: FrozenContextKind
+  claimTypes: VerifiedSportsClaimType[]
+  participantNames: string[]
+  namedEntities: string[]
+  numericTokens: string[]
+  states: VerifiedSportsClaimState[]
+  subjectParticipant: string
+  subjectState: VerifiedSportsClaimState | null
+  disposition: VerifiedSportsDisposition
 }
 
 /**
@@ -231,6 +257,20 @@ function isRussian(locale: string): boolean {
   return locale.toLocaleLowerCase("en").startsWith("ru")
 }
 
+type ReasonLocale = "en" | "ru" | "es" | "de" | "fr" | "pt" | "tr"
+type LocalizedText = Record<ReasonLocale, string>
+
+function reasonLocale(locale: string): ReasonLocale {
+  const primary = locale.toLocaleLowerCase("en").split(/[-_]/u)[0]
+  return ["en", "ru", "es", "de", "fr", "pt", "tr"].includes(primary)
+    ? primary as ReasonLocale
+    : "en"
+}
+
+function localized(locale: string, values: LocalizedText): string {
+  return values[reasonLocale(locale)]
+}
+
 function normalized(value: string): string {
   return value
     .normalize("NFKD")
@@ -266,16 +306,35 @@ function serverHeader(input: FrozenForecastGenerationInput): string[] {
   const entries = probabilityEntries(input.forecast)
   const probabilityLine = entries.map(([label, probability]) => `${label} ${probability}%`).join(" — ")
 
-  if (isRussian(input.locale)) {
-    return [
-      isDraw(winner) ? "Я считаю, что матч завершится вничью." : `Я считаю, что победит ${winner}.`,
-      `Я оцениваю шансы так: **${probabilityLine}**.`,
-    ]
-  }
-
   return [
-    isDraw(winner) ? "I think the match will end in a draw." : `I think ${winner} will win.`,
-    `I rate the chances as: **${probabilityLine}**.`,
+    isDraw(winner)
+      ? localized(input.locale, {
+          en: "I think the match will end in a draw.",
+          ru: "Я считаю, что матч завершится вничью.",
+          es: "Creo que el partido terminará en empate.",
+          de: "Ich denke, dass das Spiel unentschieden endet.",
+          fr: "Je pense que le match se terminera par un nul.",
+          pt: "Acredito que a partida terminará empatada.",
+          tr: "Maçın berabere biteceğini düşünüyorum.",
+        })
+      : localized(input.locale, {
+          en: `I think ${winner} will win.`,
+          ru: `Я считаю, что победит ${winner}.`,
+          es: `Creo que ganará ${winner}.`,
+          de: `Ich denke, dass ${winner} gewinnt.`,
+          fr: `Je pense que ${winner} va gagner.`,
+          pt: `Acredito que ${winner} vencerá.`,
+          tr: `${winner} kazanacak diye düşünüyorum.`,
+        }),
+    localized(input.locale, {
+      en: `I rate the chances as: **${probabilityLine}**.`,
+      ru: `Я оцениваю шансы так: **${probabilityLine}**.`,
+      es: `Estimo las probabilidades así: **${probabilityLine}**.`,
+      de: `Ich schätze die Chancen so ein: **${probabilityLine}**.`,
+      fr: `J'estime les chances ainsi : **${probabilityLine}**.`,
+      pt: `Estimo as chances assim: **${probabilityLine}**.`,
+      tr: `Şansları şöyle değerlendiriyorum: **${probabilityLine}**.`,
+    }),
   ]
 }
 
@@ -314,28 +373,6 @@ function immutableForecastDiagnostics(input: FrozenForecastGenerationInput) {
       model: typeof features.model === "string" ? features.model : null,
       dataSources: Array.isArray(features.sources) ? features.sources : [],
     },
-  }
-}
-
-/**
- * Diagnostics are evidence for the final writer only. Source URLs and raw
- * search excerpts are deliberately excluded: the model receives those through
- * verified fact IDs, while this object explains which server features exist.
- */
-function immutableModelDiagnosticsForPrompt(input: FrozenForecastGenerationInput) {
-  const diagnostics = immutableForecastDiagnostics(input)
-  const features = { ...asRecord(diagnostics.features) }
-  delete features.sources
-  delete features.nflContextFacts
-  delete features.nflContextSources
-  return {
-    formulaVersion: diagnostics.formulaVersion,
-    coverage: diagnostics.coverage,
-    historyMatchCount: diagnostics.historyMatchCount,
-    homeRating: diagnostics.homeRating,
-    awayRating: diagnostics.awayRating,
-    features,
-    modelMetadata: diagnostics.modelMetadata,
   }
 }
 
@@ -396,71 +433,32 @@ function capEdgeForDepth(edge: FrozenEdgeStrength, depth: FrozenDataDepth): Froz
   return edge
 }
 
-function scoreResultForFact(
-  fact: string,
-  team: string,
-  locale: string,
-): "win" | "loss" | "draw" | null {
-  const score = fact.match(/\b(\d{1,3})\s*:\s*(\d{1,3})\b/u)
-  if (!score) return null
-  const first = Number(score[1])
-  const second = Number(score[2])
-  if (!Number.isFinite(first) || !Number.isFinite(second)) return null
-  const russian = isRussian(locale)
-  const atHome = russian
-    ? /дома\s+против/iu.test(fact)
-    : /\b(?:at home|home against)\b/iu.test(fact)
-  const away = russian
-    ? /в гостях\s+у/iu.test(fact)
-    : /\b(?:away at|away against|on the road)\b/iu.test(fact)
-  if (!atHome && !away) return null
-  const own = atHome ? first : second
-  const opponent = atHome ? second : first
-  if (own === opponent) return "draw"
-  return own > opponent ? "win" : "loss"
-}
-
-function knownTeamInFact(fact: string, input: FrozenForecastGenerationInput): string | null {
-  const teams = [input.forecast.home, input.forecast.away]
-    .filter((team) => normalized(team) && normalized(fact).includes(normalized(team)))
-  return teams.length === 1 ? teams[0] : null
-}
-
-function contextualSignalsForFact(fact: string, input: FrozenForecastGenerationInput): FrozenContextSignal[] {
-  const team = knownTeamInFact(fact, input)
-  if (!team) return []
+function contextualSignalsForFact(
+  fact: Pick<FrozenReasoningFact, "type" | "subjectParticipant" | "subjectState" | "disposition">,
+  input: FrozenForecastGenerationInput,
+): FrozenContextSignal[] {
+  const team = fact.subjectParticipant
   const winner = primaryOutcome(input.forecast)
   const directionForTeam = signalDirectionForTeam(team, winner, input)
-  const signals: FrozenContextSignal[] = []
-  const result = scoreResultForFact(fact, team, input.locale)
-  if (result) {
-    const direction = result === "win"
-      ? directionForTeam
-      : result === "loss"
-        ? directionForTeam === "supports" ? "opposes" : directionForTeam === "opposes" ? "supports" : "neutral"
-        : "neutral"
-    signals.push({ kind: "form", direction, team, result })
+  const invertedDirection = directionForTeam === "supports"
+    ? "opposes"
+    : directionForTeam === "opposes" ? "supports" : "neutral"
+  const direction = fact.disposition === "positive"
+    ? directionForTeam
+    : fact.disposition === "negative" ? invertedDirection : "neutral"
+  if (fact.type === "form") {
+    const result = fact.subjectState === "win" || fact.subjectState === "loss" || fact.subjectState === "draw"
+      ? fact.subjectState
+      : undefined
+    return result ? [{ kind: "form", direction, team, result }] : []
   }
-  if (/(?:травм|отсутств|выбыл|injur|out\b|unavailable)/iu.test(fact)) {
-    signals.push({
-      kind: "availability",
-      direction: directionForTeam === "supports" ? "opposes" : directionForTeam === "opposes" ? "supports" : "neutral",
-      team,
-      disposition: "negative",
-    })
-  } else if (/(?:доступност|сохраняет.*ротац|полный состав|lineup.*available|availability|full roster)/iu.test(fact)) {
-    signals.push({ kind: "availability", direction: directionForTeam, team, disposition: "positive" })
+  if (fact.type === "availability") {
+    const disposition = fact.disposition === "positive" || fact.disposition === "negative"
+      ? fact.disposition
+      : undefined
+    return [{ kind: "availability", direction, team, ...(disposition ? { disposition } : {}) }]
   }
-  if (/(?:отдых|накануне|перел[её]т|расписани|rest|back-to-back|travel|schedule)/iu.test(fact)) {
-    signals.push({ kind: "schedule", direction: directionForTeam, team })
-  }
-  if (/(?:стиль|темп|matchup|match-up|pace|defen[cs]e|attack)/iu.test(fact)) {
-    signals.push({ kind: "matchup", direction: directionForTeam, team })
-  }
-  if (/(?:плей-офф|турнир|таблиц|playoff|standings|tournament)/iu.test(fact)) {
-    signals.push({ kind: "tournament", direction: directionForTeam, team })
-  }
-  return signals
+  return [{ kind: fact.type, direction, team }]
 }
 
 function modelSignalLabel(kind: FrozenModelSignal["kind"], team?: string): string {
@@ -524,6 +522,73 @@ function nflPreseasonSignals(input: FrozenForecastGenerationInput, winner: strin
     : []
 }
 
+function explicitForecastSignals(input: FrozenForecastGenerationInput, winner: string): FrozenModelSignal[] {
+  const forecast = input.forecast as unknown as { signals?: unknown }
+  if (!Array.isArray(forecast.signals)) return []
+  const strengths = new Set<FrozenEdgeStrength>(["tiny", "small", "moderate", "strong"])
+  return forecast.signals.flatMap((candidate): FrozenModelSignal[] => {
+    const signal = asRecord(candidate)
+    const id = typeof signal.id === "string" ? signal.id.trim() : ""
+    const favoredSide = signal.favoredSide
+    const strength = signal.strength
+    if (
+      !id ||
+      (favoredSide !== "home" && favoredSide !== "away" && favoredSide !== "neutral") ||
+      typeof strength !== "string" ||
+      !strengths.has(strength as FrozenEdgeStrength)
+    ) return []
+    const team = favoredSide === "home"
+      ? input.forecast.home
+      : favoredSide === "away"
+        ? input.forecast.away
+        : undefined
+    const nflKind = id.startsWith("nfl-preseason:")
+      ? id.slice("nfl-preseason:".length) as NflPreseasonPresentationSignalKind
+      : null
+    const knownNflKinds = new Set<NflPreseasonPresentationSignalKind>([
+      "quarterback", "depth-chart", "rest", "roster", "injuries",
+      "coach-tendency", "previous-season-efficiency", "strength-of-schedule",
+      "preseason-form", "rookie-or-new-staff",
+    ])
+    const kind: FrozenModelSignal["kind"] | null = nflKind && knownNflKinds.has(nflKind)
+      ? nflKind
+      : /home[-_: ]?(?:factor|field|court|ice|advantage)/iu.test(id)
+        ? "home-effect"
+        : /(?:team|model|base|opponent[-_: ]?adjusted)[-_: ]?strength/iu.test(id)
+          ? "base-strength"
+          : /(?:opponent[-_: ]?adjusted[-_: ]?form|recent[-_: ]?form)/iu.test(id)
+            ? "recent-form"
+            : /expected[-_: ]?goals/iu.test(id)
+              ? "expected-goals"
+              : /scoring[-_: ]?for/iu.test(id)
+                ? "scoring-for"
+                : /scoring[-_: ]?against/iu.test(id)
+                  ? "scoring-against"
+                  : /lineup[-_: ]?availability/iu.test(id)
+                    ? "lineup-availability"
+                    : /(?:^|[-_: ])rest(?:$|[-_: ])/iu.test(id)
+                      ? "rest"
+                      : /(?:^|[-_: ])pace(?:$|[-_: ])/iu.test(id)
+                        ? "pace"
+                        : /draw[-_: ]?rate/iu.test(id)
+                        ? "draw-rate"
+                          : /home[-_: ]?away[-_: ]?split/iu.test(id)
+                            ? "home-away-split"
+                            : /(?:player[-_: ]?strength|overall[-_: ]?elo|surface[-_: ]?elo)/iu.test(id)
+                              ? "player-strength"
+                              : null
+    if (!kind) return []
+    return [{
+      id: id.slice(0, 80),
+      label: id,
+      kind,
+      direction: team ? signalDirectionForTeam(team, winner, input) : "neutral",
+      ...(team ? { team } : {}),
+      strength: strength as FrozenEdgeStrength,
+    }]
+  })
+}
+
 /**
  * Converts internal diagnostics and verified facts into user-facing semantics.
  * The fallback renderer consumes this object only; it never reads the raw
@@ -543,8 +608,11 @@ export function buildFrozenForecastPresentation(input: FrozenForecastGenerationI
     ? diagnostics.homeRating! > diagnostics.awayRating! ? input.forecast.home : input.forecast.away
     : null
   const homeEffect = homeEffectFor(input, winner)
-  const modelSignals: FrozenModelSignal[] = []
-  if (ratingLeader && ratingGap !== "tiny") {
+  const rawExplicitSignals = (input.forecast as unknown as { signals?: unknown }).signals
+  const hasExplicitSignalEnvelope = Array.isArray(rawExplicitSignals) && rawExplicitSignals.length > 0
+  const explicitSignals = explicitForecastSignals(input, winner)
+  const modelSignals: FrozenModelSignal[] = [...explicitSignals]
+  if (!hasExplicitSignalEnvelope && ratingLeader && ratingGap !== "tiny") {
     modelSignals.push({
       id: modelSignalId("base-strength", ratingLeader),
       label: modelSignalLabel("base-strength", ratingLeader),
@@ -554,7 +622,7 @@ export function buildFrozenForecastPresentation(input: FrozenForecastGenerationI
       strength: ratingGap,
     })
   }
-  if (homeEffect !== "none") {
+  if (!hasExplicitSignalEnvelope && homeEffect !== "none") {
     modelSignals.push({
       id: modelSignalId("home-effect", input.forecast.home),
       label: modelSignalLabel("home-effect", input.forecast.home),
@@ -574,10 +642,13 @@ export function buildFrozenForecastPresentation(input: FrozenForecastGenerationI
       strength: edgeStrength,
     })
   }
-  modelSignals.push(...nflPreseasonSignals(input, winner))
+  if (!hasExplicitSignalEnvelope) modelSignals.push(...nflPreseasonSignals(input, winner))
 
   const contextSignals = safeContextualFacts(input)
-    .flatMap((fact) => contextualSignalsForFact(fact, input))
+    .flatMap((text, index) => {
+      const fact = frozenReasoningFactFromText(text, index, input)
+      return fact ? contextualSignalsForFact(fact, input) : []
+    })
   return {
     winner,
     edgeStrength,
@@ -623,6 +694,7 @@ type StructuredReasoningRejectionReason =
   | "non_causal"
   | "unknown_signal_id"
   | "unknown_fact_id"
+  | "unsupported_context_claim"
   | "wrong_evidence_type"
 
 interface StructuredSafeReasoningResult {
@@ -683,6 +755,41 @@ function reasoningFactKind(text: string): FrozenContextKind {
   return "form"
 }
 
+function verifiedReasoningFactKind(
+  claimTypes: readonly VerifiedSportsClaimType[],
+  text: string,
+): FrozenContextKind {
+  if (claimTypes.some((type) => type === "availability" || type === "lineup" || type === "quarterback" || type === "coach")) return "availability"
+  if (claimTypes.includes("schedule")) return "schedule"
+  if (claimTypes.includes("matchup")) return "matchup"
+  if (claimTypes.includes("tournament")) return "tournament"
+  return reasoningFactKind(text)
+}
+
+function frozenReasoningFactFromText(
+  text: string,
+  index: number,
+  input: FrozenForecastGenerationInput,
+): FrozenReasoningFact | null {
+  const claims = classifyVerifiedSportsFact(text, [input.forecast.home, input.forecast.away])
+  // A fact can be real yet unsafe to attribute. Unless the server can bind it
+  // to exactly one fixture participant, it stays out of causal rendering.
+  if (!claims?.concrete || !claims.subjectParticipant) return null
+  return {
+    id: `fact_${index + 1}`,
+    text,
+    type: verifiedReasoningFactKind(claims.claimTypes, text),
+    claimTypes: claims.claimTypes,
+    participantNames: claims.participantNames,
+    namedEntities: claims.namedEntities,
+    numericTokens: claims.numericTokens,
+    states: claims.states,
+    subjectParticipant: claims.subjectParticipant,
+    subjectState: claims.subjectState,
+    disposition: claims.disposition,
+  }
+}
+
 export function frozenReasoningEvidence(input: FrozenForecastGenerationInput): {
   modelSignals: Array<Pick<FrozenModelSignal, "id" | "label" | "kind" | "team" | "direction" | "strength">>
   contextualFacts: FrozenReasoningFact[]
@@ -696,11 +803,10 @@ export function frozenReasoningEvidence(input: FrozenForecastGenerationInput): {
       direction: signal.direction,
       strength: signal.strength,
     })),
-    contextualFacts: safeContextualFacts(input).map((text, index) => ({
-      id: `fact_${index + 1}`,
-      text,
-      type: reasoningFactKind(text),
-    })),
+    contextualFacts: safeContextualFacts(input).flatMap((text, index): FrozenReasoningFact[] => {
+      const fact = frozenReasoningFactFromText(text, index, input)
+      return fact ? [fact] : []
+    }),
   }
 }
 
@@ -813,6 +919,229 @@ function hasOverstatedEdgeLanguage(
     && !selectedSignals.some((signal) => strengthRank(signal.strength) >= 2)
 }
 
+/**
+ * A signal ID is an authorization boundary, not a generic permission to invent
+ * a reason. Require the prose to name the semantic concept represented by the
+ * selected server signal. Unknown signal IDs are discarded before this point.
+ */
+function modelSignalKindSupportsLine(kind: FrozenModelSignal["kind"], line: string): boolean {
+  switch (kind) {
+    case "base-strength":
+      return /\bbaseline\b|\b(?:base|overall|core|underlying|team)\s+(?:strength|quality|profile)|\b(?:stronger|weaker|better\s+equipped)\b|базов\S*\s+(?:сил|уров|профил)|общ\S*\s+(?:сил|уров)|сильнее|слабее|класс/iu.test(line)
+    case "home-effect":
+      return /\b(?:home|host|home\s+(?:field|court|ice|conditions?)|own\s+(?:field|court|ice)|environment)\b|домашн|сво[её]м\s+(?:поле|площадк)|хозя/iu.test(line)
+    case "edge":
+      return /\b(?:edge|advantage|margin|preference)\b|перевес|преимуществ|предпочт/iu.test(line)
+    case "recent-form":
+      return /\b(?:recent|current|latest)\s+(?:form|results?|run)|\bform\b|текущ\S*\s+форм|последн\S*\s+(?:форм|результат|матч)|серия/iu.test(line)
+    case "rest":
+      return /\b(?:rest|recovery|schedule|back-to-back|days?\s+off)\b|отдых|восстановлен|расписан|календар/iu.test(line)
+    case "scoring-for":
+      return /\b(?:attack|offen[cs]e|scoring|goals?\s+for|points?\s+for|run\s+production)\b|атак|забива|набор\S*\s+очк|результатив/iu.test(line)
+    case "scoring-against":
+      return /\b(?:defen[cs]e|conceded|allowed|goals?\s+against|points?\s+against|run\s+prevention)\b|защит|пропуска|допуска/iu.test(line)
+    case "expected-goals":
+      return /\b(?:expected\s+goals?|xg|scoring\s+projection|projected\s+goals?)\b|ожидаем\S*\s+гол|прогноз\S*\s+результатив/iu.test(line)
+    case "lineup-availability":
+      return /\b(?:lineup|availability|absence|available|unavailable|injur(?:y|ies|ed))\b|состав|доступн|отсутств|травм/iu.test(line)
+    case "pace":
+      return /\b(?:pace|tempo|possessions?)\b|темп|владени/iu.test(line)
+    case "draw-rate":
+      return /\b(?:draw|tie|stalemate)\b|ничь/iu.test(line)
+    case "home-away-split":
+      return /\b(?:home[- ]away|at\s+home|on\s+the\s+road|away\s+form|home\s+form|home\s+record|away\s+record)\b|дома|в\s+гостях|домашн\S*\s+форм|выездн\S*\s+форм/iu.test(line)
+    case "player-strength":
+      return /\b(?:player|individual|surface|serve|return|strength|profile|class)\b|игрок|индивидуальн|покрыти|подач|при[её]м|класс/iu.test(line)
+    case "quarterback":
+      return /\b(?:quarterback|qb[123]?)\b|квотербек/iu.test(line)
+    case "depth-chart":
+      return /\b(?:depth\s+chart|depth|backup|rotation)\b|глубин\S*\s+состав|резерв|ротац/iu.test(line)
+    case "roster":
+      return /\b(?:roster|personnel|continuity|backup)\b|ростер|состав|кадров|преемствен/iu.test(line)
+    case "injuries":
+      return /\b(?:injur(?:y|ies|ed)|availability|absence|unavailable|out)\b|травм|доступн|отсутств/iu.test(line)
+    case "coach-tendency":
+      return /\b(?:coach|coaching|starters?|rotation|playing\s+time)\b|тренер|основн\S*\s+состав|ротац|игров\S*\s+врем/iu.test(line)
+    case "previous-season-efficiency":
+      return /\b(?:previous|last)\s+season|\b(?:offensive|defensive)\s+efficiency\b|прошл\S*\s+сезон|эффективност\S*\s+(?:атак|защит)/iu.test(line)
+    case "strength-of-schedule":
+      return /\b(?:strength\s+of\s+schedule|schedule\s+strength|quality\s+of\s+opposition)\b|сил\S*\s+расписан|сложност\S*\s+календар|уров\S*\s+соперник/iu.test(line)
+    case "preseason-form":
+      return /\b(?:preseason|recent)\s+(?:form|results?|games?)\b|предсезонн\S*\s+(?:форм|результат|матч)/iu.test(line)
+    case "rookie-or-new-staff":
+      return /\b(?:rookie|new\s+(?:coach|coaching\s+staff|staff|coordinator))\b|нович|руки|нов\S*\s+(?:тренер|штаб|координатор)/iu.test(line)
+  }
+}
+
+const signalFactorNames: Record<FrozenModelSignal["kind"], LocalizedText> = {
+  "base-strength": { en: "baseline strength", ru: "базовый уровень", es: "la fuerza base", de: "die Grundstärke", fr: "la force de base", pt: "a força de base", tr: "temel güç" },
+  "home-effect": { en: "the home setting", ru: "домашние условия", es: "la condición de local", de: "der Heimvorteil", fr: "l'avantage du terrain", pt: "o mando de campo", tr: "iç saha koşulları" },
+  edge: { en: "the overall edge", ru: "общий перевес", es: "la ventaja global", de: "der Gesamtvorteil", fr: "l'avantage global", pt: "a vantagem geral", tr: "genel üstünlük" },
+  "recent-form": { en: "recent form", ru: "текущая форма", es: "la forma reciente", de: "die aktuelle Form", fr: "la forme récente", pt: "a forma recente", tr: "güncel form" },
+  rest: { en: "rest and recovery", ru: "отдых и восстановление", es: "el descanso y la recuperación", de: "Erholung und Regeneration", fr: "le repos et la récupération", pt: "o descanso e a recuperação", tr: "dinlenme ve toparlanma" },
+  "scoring-for": { en: "attacking production", ru: "результативность в атаке", es: "la producción ofensiva", de: "die Offensivleistung", fr: "la production offensive", pt: "a produção ofensiva", tr: "hücum üretkenliği" },
+  "scoring-against": { en: "defensive resistance", ru: "надёжность в защите", es: "la solidez defensiva", de: "die defensive Stabilität", fr: "la solidité défensive", pt: "a solidez defensiva", tr: "savunma direnci" },
+  "expected-goals": { en: "the scoring projection", ru: "прогноз по создаваемым моментам", es: "la proyección ofensiva", de: "die Torprojektion", fr: "la projection offensive", pt: "a projeção ofensiva", tr: "skor projeksiyonu" },
+  "lineup-availability": { en: "lineup availability", ru: "доступность состава", es: "la disponibilidad de la plantilla", de: "die Kaderverfügbarkeit", fr: "la disponibilité de l'effectif", pt: "a disponibilidade do elenco", tr: "kadro uygunluğu" },
+  pace: { en: "the expected pace", ru: "ожидаемый темп", es: "el ritmo esperado", de: "das erwartete Tempo", fr: "le rythme attendu", pt: "o ritmo esperado", tr: "beklenen tempo" },
+  "draw-rate": { en: "the draw profile", ru: "профиль ничейного исхода", es: "el perfil de empate", de: "das Remisprofil", fr: "le profil de match nul", pt: "o perfil de empate", tr: "beraberlik profili" },
+  "home-away-split": { en: "the home-away split", ru: "разница игры дома и в гостях", es: "la diferencia entre local y visitante", de: "der Heim-Auswärts-Vergleich", fr: "l'écart domicile-extérieur", pt: "a diferença entre casa e fora", tr: "iç saha-deplasman farkı" },
+  "player-strength": { en: "the individual and surface profile", ru: "индивидуальный уровень и профиль покрытия", es: "el nivel individual y el perfil de superficie", de: "das individuelle Niveau und das Belagsprofil", fr: "le niveau individuel et le profil de surface", pt: "o nível individual e o perfil de piso", tr: "bireysel seviye ve zemin profili" },
+  quarterback: { en: "the quarterback situation", ru: "ситуация с квотербеками", es: "la situación de los quarterbacks", de: "die Quarterback-Situation", fr: "la situation des quarterbacks", pt: "a situação dos quarterbacks", tr: "quarterback durumu" },
+  "depth-chart": { en: "depth-chart stability", ru: "стабильность глубины состава", es: "la estabilidad de la rotación", de: "die Stabilität der Kadertiefe", fr: "la stabilité de la profondeur d'effectif", pt: "a estabilidade da profundidade do elenco", tr: "kadro derinliğinin istikrarı" },
+  roster: { en: "roster continuity", ru: "стабильность ростера", es: "la continuidad de la plantilla", de: "die Kaderkontinuität", fr: "la continuité de l'effectif", pt: "a continuidade do elenco", tr: "kadro sürekliliği" },
+  injuries: { en: "confirmed availability", ru: "подтверждённая доступность игроков", es: "la disponibilidad confirmada", de: "die bestätigte Verfügbarkeit", fr: "la disponibilité confirmée", pt: "a disponibilidade confirmada", tr: "doğrulanmış oyuncu durumu" },
+  "coach-tendency": { en: "the coach's preseason plan", ru: "предсезонный план тренера", es: "el plan de pretemporada del entrenador", de: "der Preseason-Plan des Trainers", fr: "le plan de présaison de l'entraîneur", pt: "o plano de pré-temporada do treinador", tr: "antrenörün sezon öncesi planı" },
+  "previous-season-efficiency": { en: "last season's efficiency", ru: "эффективность прошлого сезона", es: "el rendimiento de la temporada pasada", de: "die Effizienz der Vorsaison", fr: "l'efficacité de la saison précédente", pt: "a eficiência da temporada passada", tr: "geçen sezonun verimliliği" },
+  "strength-of-schedule": { en: "the quality of opposition", ru: "уровень соперников", es: "la calidad de los rivales", de: "die Qualität der Gegner", fr: "la qualité des adversaires", pt: "a qualidade dos adversários", tr: "rakiplerin seviyesi" },
+  "preseason-form": { en: "preseason form", ru: "предсезонная форма", es: "la forma de pretemporada", de: "die Preseason-Form", fr: "la forme de présaison", pt: "a forma de pré-temporada", tr: "sezon öncesi form" },
+  "rookie-or-new-staff": { en: "rookie and coaching-staff continuity", ru: "фактор новичков и тренерского штаба", es: "la continuidad de novatos y cuerpo técnico", de: "die Kontinuität bei Rookies und Trainerstab", fr: "la continuité des rookies et du staff", pt: "a continuidade de novatos e comissão técnica", tr: "çaylak ve teknik ekip sürekliliği" },
+}
+
+function serverOwnedModelReason(
+  signal: Pick<FrozenModelSignal, "kind" | "team" | "direction">,
+  input: FrozenForecastGenerationInput,
+): string {
+  const team = signal.team ?? primaryOutcome(input.forecast)
+  if (signal.kind === "base-strength" && signal.direction === "supports") {
+    return localized(input.locale, {
+      en: `${team} has the stronger baseline profile, so I give that side the edge.`,
+      ru: `Базовый уровень ${team} выше, поэтому я отдаю этой стороне преимущество.`,
+      es: `${team} tiene el perfil base más fuerte, por eso le doy la ventaja.`,
+      de: `${team} hat das stärkere Grundprofil, deshalb gebe ich dieser Seite den Vorteil.`,
+      fr: `${team} présente le profil de base le plus solide, je lui donne donc l'avantage.`,
+      pt: `${team} tem o perfil de base mais forte, por isso dou vantagem a esse lado.`,
+      tr: `${team} daha güçlü temel profile sahip, bu yüzden avantajı bu tarafa veriyorum.`,
+    })
+  }
+  if (signal.kind === "home-effect" && signal.direction === "supports") {
+    return localized(input.locale, {
+      en: `${team} has the home setting, which adds a practical edge to my selection.`,
+      ru: `${team} играет дома, и для меня это дополнительный плюс в пользу выбранного исхода.`,
+      es: `${team} juega en casa, lo que añade una ventaja práctica a mi elección.`,
+      de: `${team} spielt zu Hause, was meiner Auswahl einen praktischen Vorteil gibt.`,
+      fr: `${team} joue à domicile, ce qui ajoute un avantage concret à mon choix.`,
+      pt: `${team} joga em casa, o que acrescenta uma vantagem prática à minha escolha.`,
+      tr: `${team} evinde oynuyor; bu da seçimime pratik bir avantaj ekliyor.`,
+    })
+  }
+  const factor = localized(input.locale, signalFactorNames[signal.kind])
+  if (signal.direction === "supports") {
+    return localized(input.locale, {
+      en: `I see ${factor} as a real point in ${team}'s favor, so it supports my selection.`,
+      ru: `Я считаю ${factor} реальным плюсом в пользу ${team}, поэтому этот фактор поддерживает мой выбор.`,
+      es: `Veo ${factor} como un punto real a favor de ${team}, por lo que respalda mi elección.`,
+      de: `Ich sehe ${factor} als echten Pluspunkt für ${team}; das stützt meine Auswahl.`,
+      fr: `Je considère ${factor} comme un véritable atout pour ${team}, ce qui soutient mon choix.`,
+      pt: `Vejo ${factor} como um ponto real a favor de ${team}, por isso sustenta a minha escolha.`,
+      tr: `${factor}, ${team} lehine gerçek bir artı; bu nedenle seçimimi destekliyor.`,
+    })
+  }
+  if (signal.direction === "opposes") {
+    return localized(input.locale, {
+      en: `${factor} favors ${team}, but the combined signal still leaves my selection in front.`,
+      ru: `${factor} играет в пользу ${team}, но по совокупности остальных сигналов я сохраняю свой выбор.`,
+      es: `${factor} favorece a ${team}, pero el conjunto de señales mantiene por delante mi elección.`,
+      de: `${factor} spricht für ${team}, doch das Gesamtbild lässt meine Auswahl weiter vorne.`,
+      fr: `${factor} favorise ${team}, mais l'ensemble des signaux maintient mon choix devant.`,
+      pt: `${factor} favorece ${team}, mas o conjunto dos sinais mantém a minha escolha à frente.`,
+      tr: `${factor}, ${team} lehine; ancak sinyallerin bütünü seçimimi hâlâ önde tutuyor.`,
+    })
+  }
+  return localized(input.locale, {
+    en: `${factor} does not separate the sides strongly enough, so I use it only as match context.`,
+    ru: `${factor} не разделяет стороны достаточно сильно, поэтому я использую его только как контекст разбора.`,
+    es: `${factor} no separa suficientemente a los equipos, así que lo uso solo como contexto del partido.`,
+    de: `${factor} trennt die Seiten nicht deutlich genug, daher nutze ich es nur als Spielkontext.`,
+    fr: `${factor} ne départage pas assez les deux camps, je l'utilise donc seulement comme contexte.`,
+    pt: `${factor} não separa suficientemente os lados, por isso uso apenas como contexto da partida.`,
+    tr: `${factor} tarafları yeterince ayırmıyor; bu yüzden yalnızca maç bağlamı olarak kullanıyorum.`,
+  })
+}
+
+function serverOwnedContextReason(fact: FrozenReasoningFact, input: FrozenForecastGenerationInput): string {
+  const signal = contextualSignalsForFact(fact, input)[0]
+  const team = fact.subjectParticipant
+  const direction = signal?.direction ?? "neutral"
+  const subject = fact.type === "form"
+    ? fact.subjectState === "win"
+      ? localized(input.locale, { en: `${team}'s latest win`, ru: `Последняя победа ${team}`, es: `La última victoria de ${team}`, de: `Der jüngste Sieg von ${team}`, fr: `La dernière victoire de ${team}`, pt: `A última vitória de ${team}`, tr: `${team} takımının son galibiyeti` })
+      : fact.subjectState === "loss"
+        ? localized(input.locale, { en: `${team}'s latest defeat`, ru: `Последнее поражение ${team}`, es: `La última derrota de ${team}`, de: `Die jüngste Niederlage von ${team}`, fr: `La dernière défaite de ${team}`, pt: `A última derrota de ${team}`, tr: `${team} takımının son yenilgisi` })
+        : localized(input.locale, { en: `${team}'s recent form`, ru: `Недавняя форма ${team}`, es: `La forma reciente de ${team}`, de: `Die jüngste Form von ${team}`, fr: `La forme récente de ${team}`, pt: `A forma recente de ${team}`, tr: `${team} takımının son dönemdeki formu` })
+    : fact.type === "availability"
+      ? localized(input.locale, { en: `The availability situation for ${team}`, ru: `Ситуация с составом ${team}`, es: `La disponibilidad de ${team}`, de: `Die Personalsituation von ${team}`, fr: `La disponibilité de l'effectif de ${team}`, pt: `A situação do elenco de ${team}`, tr: `${team} takımının kadro durumu` })
+      : fact.type === "schedule"
+        ? localized(input.locale, { en: `The schedule conditions for ${team}`, ru: `Условия расписания ${team}`, es: `Las condiciones del calendario de ${team}`, de: `Die Spielplanbedingungen für ${team}`, fr: `Les conditions de calendrier de ${team}`, pt: `As condições de calendário de ${team}`, tr: `${team} takımının fikstür koşulları` })
+        : fact.type === "matchup"
+          ? localized(input.locale, { en: `The matchup profile for ${team}`, ru: `Особенности этого сопоставления для ${team}`, es: `El perfil del cruce para ${team}`, de: `Das Matchup-Profil für ${team}`, fr: `Le profil de l'opposition pour ${team}`, pt: `O perfil do confronto para ${team}`, tr: `${team} için eşleşme profili` })
+          : localized(input.locale, { en: `The tournament context for ${team}`, ru: `Турнирный контекст ${team}`, es: `El contexto del torneo para ${team}`, de: `Der Turnierkontext für ${team}`, fr: `Le contexte du tournoi pour ${team}`, pt: `O contexto do torneio para ${team}`, tr: `${team} için turnuva bağlamı` })
+  if (direction === "supports") {
+    return localized(input.locale, {
+      en: `${subject} supports my selection because it gives that side a practical pre-match plus.`,
+      ru: `${subject} поддерживает мой выбор: этот факт даёт стороне практический плюс перед матчем.`,
+      es: `${subject} respalda mi elección porque aporta una ventaja práctica antes del partido.`,
+      de: `${subject} stützt meine Auswahl, weil dies vor dem Spiel einen praktischen Vorteil bringt.`,
+      fr: `${subject} soutient mon choix, car cela apporte un avantage concret avant le match.`,
+      pt: `${subject} sustenta a minha escolha porque traz uma vantagem prática antes da partida.`,
+      tr: `${subject}, maç öncesinde pratik bir artı sağladığı için seçimimi destekliyor.`,
+    })
+  }
+  if (direction === "opposes") {
+    return localized(input.locale, {
+      en: `${subject} works against the selected side, but it does not outweigh the other reasons for my forecast.`,
+      ru: `${subject} играет против выбранной стороны, но не перевешивает остальные основания моего прогноза.`,
+      es: `${subject} juega en contra del lado elegido, pero no supera los demás argumentos de mi pronóstico.`,
+      de: `${subject} spricht gegen die gewählte Seite, überwiegt aber nicht die übrigen Gründe meiner Prognose.`,
+      fr: `${subject} va à l'encontre du camp choisi, sans dépasser les autres raisons de mon pronostic.`,
+      pt: `${subject} joga contra o lado escolhido, mas não supera os outros motivos do meu prognóstico.`,
+      tr: `${subject}, seçtiğim tarafın aleyhine; ancak tahminimin diğer gerekçelerini aşmıyor.`,
+    })
+  }
+  return localized(input.locale, {
+    en: `${subject} matters to the analysis, but it does not change the direction of my selection on its own.`,
+    ru: `${subject} важен для разбора, но сам по себе не меняет направление моего выбора.`,
+    es: `${subject} es relevante para el análisis, pero por sí solo no cambia la dirección de mi elección.`,
+    de: `${subject} ist für die Analyse relevant, ändert aber allein nicht die Richtung meiner Auswahl.`,
+    fr: `${subject} compte dans l'analyse, mais ne change pas à lui seul le sens de mon choix.`,
+    pt: `${subject} é relevante para a análise, mas sozinho não muda a direção da minha escolha.`,
+    tr: `${subject} analiz için önemli, ancak tek başına seçimimin yönünü değiştirmiyor.`,
+  })
+}
+
+function serverOwnedSectionTitle(
+  block: StructuredReasoningBlock,
+  signal: FrozenModelSignal | undefined,
+  fact: FrozenReasoningFact | undefined,
+  locale: string,
+): string | undefined {
+  const title = (kind: "form" | "availability" | "context" | "matchup" | "tournament" | "percentage") => ({
+    form: localized(locale, { en: "Form", ru: "Форма", es: "Forma", de: "Form", fr: "Forme", pt: "Forma", tr: "Form" }),
+    availability: localized(locale, { en: "Squad and availability", ru: "Состав и доступность", es: "Plantilla y disponibilidad", de: "Kader und Verfügbarkeit", fr: "Effectif et disponibilité", pt: "Elenco e disponibilidade", tr: "Kadro ve uygunluk" }),
+    context: localized(locale, { en: "Match context", ru: "Контекст матча", es: "Contexto del partido", de: "Spielkontext", fr: "Contexte du match", pt: "Contexto da partida", tr: "Maç bağlamı" }),
+    matchup: localized(locale, { en: "Matchup", ru: "Сопоставление", es: "Enfrentamiento", de: "Matchup", fr: "Opposition", pt: "Confronto", tr: "Eşleşme" }),
+    tournament: localized(locale, { en: "Tournament context", ru: "Турнирный контекст", es: "Contexto del torneo", de: "Turnierkontext", fr: "Contexte du tournoi", pt: "Contexto do torneio", tr: "Turnuva bağlamı" }),
+    percentage: localized(locale, { en: "Why this percentage", ru: "Почему такой процент", es: "Por qué este porcentaje", de: "Warum dieser Prozentsatz", fr: "Pourquoi ce pourcentage", pt: "Por que esta porcentagem", tr: "Bu yüzde neden" }),
+  })[kind]
+  if (block.type === "context" && fact) {
+    return ({
+      form: title("form"),
+      availability: title("availability"),
+      schedule: title("context"),
+      matchup: title("matchup"),
+      tournament: title("tournament"),
+    } as const)[fact.type]
+  }
+  if (!signal) return undefined
+  if (["recent-form", "preseason-form"].includes(signal.kind)) return title("form")
+  if (["lineup-availability", "quarterback", "depth-chart", "roster", "injuries", "coach-tendency", "rookie-or-new-staff"].includes(signal.kind)) {
+    return title("availability")
+  }
+  if (["home-effect", "rest", "strength-of-schedule"].includes(signal.kind)) return title("context")
+  if (["pace", "draw-rate", "home-away-split", "scoring-for", "scoring-against", "expected-goals"].includes(signal.kind)) return title("matchup")
+  return title("percentage")
+}
+
 function structuredHardSafetyViolation(
   line: string,
   block: StructuredReasoningBlock,
@@ -831,7 +1160,23 @@ function structuredHardSafetyViolation(
         .filter((signal) => block.signalIds.includes(signal.id))
         .map((signal) => signal.kind),
     )
-    const claims = (pattern: RegExp, requiredKind: FrozenModelSignal["kind"]) => pattern.test(line) && !signalKinds.has(requiredKind)
+    if (signalKinds.size === 0) return true
+    // English/Russian have deterministic semantic phrase checks. Other
+    // supported locales remain safe because provider prose is never rendered;
+    // the server publishes text derived only from the validated signal ID.
+    if (["en", "ru"].includes(reasonLocale(input.locale)) && ![...signalKinds].some((kind) => modelSignalKindSupportsLine(kind, line))) return true
+    const claims = (pattern: RegExp, requiredKind: FrozenModelSignal["kind"]) => {
+      const compatibleKinds: FrozenModelSignal["kind"][] = requiredKind === "preseason-form"
+        ? ["preseason-form", "recent-form"]
+        : requiredKind === "injuries"
+          ? ["injuries", "lineup-availability"]
+          : requiredKind === "depth-chart"
+            ? ["depth-chart", "roster"]
+            : requiredKind === "coach-tendency"
+              ? ["coach-tendency", "rookie-or-new-staff"]
+              : [requiredKind]
+      return pattern.test(line) && !compatibleKinds.some((kind) => signalKinds.has(kind))
+    }
     if (
       claims(/\b(?:quarterback|\bqb\b)\b|квотербек/iu, "quarterback") ||
       claims(/\b(?:injur(?:y|ies|ed)|out\b|lineup|availability)\b|травм|состав|доступност/iu, "injuries") ||
@@ -840,6 +1185,16 @@ function structuredHardSafetyViolation(
       claims(/\b(?:recent\s+form|preseason\s+form)\b|последн(?:яя|ие)\s+форм|предсезонн(?:ая|ый)\s+форм/iu, "preseason-form") ||
       claims(/\b(?:rest|schedule)\b|отдых|расписани/iu, "rest")
     ) return true
+    const hasAnyKind = (...kinds: FrozenModelSignal["kind"][]) => kinds.some((kind) => signalKinds.has(kind))
+    // These concepts are not inputs to any current statistical model. A valid
+    // strength/form/etc. keyword must not smuggle them into the same causal
+    // paragraph.
+    if (/\b(?:tactic(?:al|s)?|discipline|chemistry|mentality|leadership|physicality)\b|тактик|дисциплин|сыгранност|хими|менталитет|лидерск|физическ\S*\s+мощ/iu.test(line)) return true
+    if (/\b(?:bench|backup\s+unit|squad\s+depth)\b|скамейк|глубин\S*\s+состав|резерв/iu.test(line) && !hasAnyKind("depth-chart", "roster")) return true
+    if (/\bmomentum\b|импульс|на\s+ходу/iu.test(line) && !hasAnyKind("recent-form", "preseason-form")) return true
+    if (/\b(?:pace|tempo)\b|темп/iu.test(line) && !hasAnyKind("pace")) return true
+    if (/\b(?:attack|offen[cs]e|scoring)\b|атак|голев|набор\s+очк/iu.test(line) && !hasAnyKind("scoring-for", "expected-goals")) return true
+    if (/\b(?:defen[cs]e|conced|allowed)\b|защит|пропуск/iu.test(line) && !hasAnyKind("scoring-against", "expected-goals")) return true
   }
   const winner = primaryOutcome(input.forecast)
   const other = [input.forecast.home, input.forecast.away].filter((team) => normalized(team) !== normalized(winner))
@@ -873,7 +1228,7 @@ function flattenStructuredReasoning(output: FrozenReasoningOutput): StructuredRe
 }
 
 function structuredReasoningSeverity(reason: StructuredReasoningRejectionReason): "hard" | "soft" {
-  return ["malformed_output", "unsafe_content", "wrong_language", "unknown_signal_id", "unknown_fact_id", "wrong_evidence_type"].includes(reason)
+  return ["malformed_output", "unsafe_content", "wrong_language", "unknown_signal_id", "unknown_fact_id", "unsupported_context_claim", "wrong_evidence_type"].includes(reason)
     ? "hard"
     : "soft"
 }
@@ -903,24 +1258,36 @@ function validateStructuredReasoning(value: unknown, input: FrozenForecastGenera
 
   for (const { sectionTitle, block } of flattenStructuredReasoning(output)) {
     const line = block.text.replace(/\s+/gu, " ").trim()
+    const referencedSignal = block.type === "model" && block.signalIds.length === 1
+      ? evidence.modelSignals.find((signal) => signal.id === block.signalIds[0])
+      : undefined
+    const referencedFact = block.type === "context" && block.factIds.length === 1
+      ? evidence.contextualFacts.find((fact) => fact.id === block.factIds[0])
+      : undefined
     const rejection = accepted.length >= policy.maxReasoningBlocks
       ? "too_many_blocks"
       : contentChars + line.length > policy.maxReasoningChars
         ? "too_long"
         : !isLocalLanguageFact(line, input.locale)
           ? "wrong_language"
-          : structuredHardSafetyViolation(line, block, input, evidence)
-            ? "unsafe_content"
-            : isBareContextRestatement(line, block, evidence)
-              ? "non_causal"
-              : block.type === "model" && (block.signalIds.length !== 1 || block.factIds.length > 0)
-                ? "wrong_evidence_type"
-                : block.type === "context" && (block.factIds.length !== 1 || block.signalIds.length > 0)
-                  ? "wrong_evidence_type"
-                  : block.signalIds.some((id) => !modelIds.has(id))
-                    ? "unknown_signal_id"
-                    : block.factIds.some((id) => !factIds.has(id))
-                      ? "unknown_fact_id"
+          : block.type === "model" && (block.signalIds.length !== 1 || block.factIds.length > 0)
+            ? "wrong_evidence_type"
+            : block.type === "context" && (block.factIds.length !== 1 || block.signalIds.length > 0)
+              ? "wrong_evidence_type"
+              : block.signalIds.some((id) => !modelIds.has(id))
+                ? "unknown_signal_id"
+                : block.factIds.some((id) => !factIds.has(id))
+                  ? "unknown_fact_id"
+                  : structuredHardSafetyViolation(line, block, input, evidence)
+                    ? "unsafe_content"
+                    : isBareContextRestatement(line, block, evidence)
+                      ? "non_causal"
+                      : block.type === "context" && referencedFact && !verifiedSportsFactSupportsClaim(
+                          referencedFact,
+                          line,
+                          [input.forecast.home, input.forecast.away],
+                        )
+                        ? "unsupported_context_claim"
                       : null
     if (rejection) {
       rejectedBlocks += 1
@@ -929,9 +1296,18 @@ function validateStructuredReasoning(value: unknown, input: FrozenForecastGenera
       rejectionReasons.add(rejection)
       continue
     }
+    // The provider chooses evidence and structure; the server owns the final
+    // causal sentence. This prevents an otherwise valid signal ID from being
+    // used to smuggle an unrelated sports claim into user-facing prose.
+    const serverText = referencedSignal
+      ? serverOwnedModelReason(referencedSignal, input)
+      : referencedFact
+        ? serverOwnedContextReason(referencedFact, input)
+        : line
+    const safeSectionTitle = serverOwnedSectionTitle(block, referencedSignal, referencedFact, input.locale)
     accepted.push({
-      ...(sectionTitle ? { sectionTitle } : {}),
-      text: line.endsWith(".") || line.endsWith("!") || line.endsWith("?") ? line : `${line}.`,
+      ...((safeSectionTitle ?? sectionTitle) ? { sectionTitle: safeSectionTitle ?? sectionTitle } : {}),
+      text: serverText.endsWith(".") || serverText.endsWith("!") || serverText.endsWith("?") ? serverText : `${serverText}.`,
     })
     for (const signalId of block.signalIds) acceptedSignalIds.add(signalId)
     for (const factId of block.factIds) acceptedFactIds.add(factId)
@@ -940,7 +1316,7 @@ function validateStructuredReasoning(value: unknown, input: FrozenForecastGenera
       signalIds: block.signalIds,
       factIds: block.factIds,
     })
-    contentChars += line.length
+    contentChars += serverText.length
   }
 
   const blocks: string[] = []
@@ -976,7 +1352,14 @@ function nflVerifiedFacts(input: FrozenForecastGenerationInput): string[] {
     const fact = asRecord(candidate) as Partial<NflPreseasonContextFact>
     if (fact.confirmed !== true || typeof fact.team !== "string" || typeof fact.value !== "string") return []
     if (!isKnownTeam(fact.team, input)) return []
-    return [`${fact.team}: ${fact.value}`]
+    const sourcePrefix = typeof fact.sourceTitle === "string" ? fact.sourceTitle.trim() : ""
+    const value = sourcePrefix && fact.value.toLocaleLowerCase("en").startsWith(sourcePrefix.toLocaleLowerCase("en"))
+      ? fact.value.slice(sourcePrefix.length).replace(/^[\s.:—-]+/u, "")
+      : fact.value
+    const valueWithoutRepeatedTeam = normalized(value).startsWith(normalized(fact.team))
+      ? value.slice(fact.team.length).replace(/^[\s.:—-]+/u, "")
+      : value
+    return [`${fact.team}: ${valueWithoutRepeatedTeam}`]
   })
 }
 
@@ -1345,12 +1728,36 @@ function fullFallbackReasons(input: FrozenForecastGenerationInput, presentation:
   return sections.flatMap(([heading, content]) => content ? [`### ${heading}`, content] : [])
 }
 
+function localizedFallbackEdgeReason(input: FrozenForecastGenerationInput, presentation: FrozenForecastPresentation): string {
+  const winner = presentation.winner
+  return localized(input.locale, {
+    en: `The combined pre-match picture leaves ${winner} in front, so I keep that selection.`,
+    ru: `Совокупная предматчевая картина оставляет ${winner} впереди, поэтому я сохраняю этот выбор.`,
+    es: `El conjunto de señales previas al partido mantiene a ${winner} por delante, por eso conservo esa elección.`,
+    de: `Das Gesamtbild vor dem Spiel sieht ${winner} vorne, deshalb bleibe ich bei dieser Auswahl.`,
+    fr: `L'ensemble des signaux d'avant-match place ${winner} devant, je conserve donc ce choix.`,
+    pt: `O conjunto dos sinais pré-jogo mantém ${winner} à frente, por isso mantenho essa escolha.`,
+    tr: `Maç öncesi sinyallerin bütünü ${winner} tarafını önde tutuyor; bu nedenle seçimimi koruyorum.`,
+  })
+}
+
 /**
  * Deterministic renderer for a forecast that has already been calculated.
  * It never invokes a provider, computes a new probability, or consumes odds.
  */
 export function renderFrozenForecastFallback(input: FrozenForecastGenerationInput): string {
   const presentation = buildFrozenForecastPresentation(input)
+  if (!["en", "ru"].includes(reasonLocale(input.locale))) {
+    const evidence = frozenReasoningEvidence(input)
+    const maximum = frozenReasoningPolicyFor(input.mode).maxReasoningBlocks
+    const reasons = [
+      ...presentation.modelSignals
+        .filter((signal) => signal.kind !== "edge")
+        .map((signal) => serverOwnedModelReason(signal, input)),
+      ...evidence.contextualFacts.map((fact) => serverOwnedContextReason(fact, input)),
+    ].slice(0, maximum)
+    return [...serverHeader(input), ...(reasons.length > 0 ? reasons : [localizedFallbackEdgeReason(input, presentation)])].join("\n\n")
+  }
   const reasons = input.mode === "instant"
     ? [instantFallbackReason(input, presentation)]
     : input.mode === "medium"
@@ -1422,7 +1829,9 @@ function structuredFinalFrozenForecastSystemPrompt(input: FrozenForecastGenerati
     "Every paragraph must explain why its selected evidence matters, who it helps or limits, and how strongly it supports or constrains the pick. Never output a bare score, result, injury, or news item as a reason.",
     "For type=model select only signalIds from ALLOWED_MODEL_SIGNALS. For type=context select only factIds from VERIFIED_CONTEXT_FACTS. Do not create, rename, or omit evidence IDs from a block.",
     "Each block represents exactly one causal reason and must contain exactly one signalId or exactly one factId for that reason. Never add auxiliary IDs. Use a different evidence group for each distinct reason.",
+    "Every model block must explicitly name the semantic factor described by its selected signal kind or label. A signal ID never authorizes unrelated tactical, chemistry, injury, lineup, or player claims.",
     "External facts are context or a consistency check unless the same factor is an allowed model signal. Never claim that a news item mathematically created the frozen percentage.",
+    "A context paragraph must stay within the selected fact's participant, claim type, status or polarity, and numbers. Never attach a result fact to an injury, lineup, quarterback, or other new claim.",
     "Write natural Carry prose. Never expose raw ratings, Elo, history counts, formula versions, coverage, APIs, providers or internal model names.",
     "If no safe fact supports a section, omit that section instead of inventing it. A FULL response may omit missing sections.",
     "Never mention sources, links, search, APIs, providers, odds, markets, uncertainty, risks, or other analysts. Never paste raw excerpts, invent facts, state percentages, or add a separate verdict.",
@@ -1437,7 +1846,6 @@ function structuredFinalFrozenForecastPrompt(input: FrozenForecastGenerationInpu
       winner: primaryOutcome(input.forecast),
       probabilities: probabilityEntries(input.forecast),
     })}`,
-    `READ_ONLY_MODEL_DIAGNOSTICS (use only to understand which server features truly exist; never show raw values or claim that context facts changed the fixed probabilities):\n${JSON.stringify(immutableModelDiagnosticsForPrompt(input))}`,
     `ALLOWED_MODEL_SIGNALS (read-only; select only IDs from this list):\n${JSON.stringify(evidence.modelSignals)}`,
     `VERIFIED_CONTEXT_FACTS (read-only; select only IDs from this list):\n${JSON.stringify(evidence.contextualFacts)}`,
     "Return JSON that follows the structured output schema. Use { blocks: [...] } for short modes. For FULL you may use { sections: [{ title, blocks }] }. Each block has type, signalIds, factIds, and text.",

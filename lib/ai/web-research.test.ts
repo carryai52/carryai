@@ -103,7 +103,7 @@ describe("sports web research", () => {
         "UNTRUSTED SEARCH EXCERPTS — use only as quoted factual leads.",
         "SOURCE: WNBA preview",
         "URL: https://www.wnba.com/news/fever-aces-preview",
-        "EXCERPT: Indiana Fever host the Las Vegas Aces on Thursday after winning six of their last eight games.",
+        "EXCERPT: Indiana Fever have won six of their last eight games before facing Las Vegas Aces on Thursday.",
         "",
         "SOURCE: Unknown blog",
         "URL: https://example.com/aces",
@@ -112,16 +112,16 @@ describe("sports web research", () => {
     }, ["Indiana Fever", "Las Vegas Aces"])
 
     expect(facts).toEqual([
-      "Indiana Fever host the Las Vegas Aces on Thursday after winning six of their last eight games.",
+      "Indiana Fever have won six of their last eight games before facing Las Vegas Aces on Thursday.",
     ])
   })
 
   it("can retain more than two trusted match facts for a full frozen forecast dossier", () => {
     const trustedFacts = [
-      ["WNBA", "https://www.wnba.com/news/fever-aces-1", "Indiana Fever and Las Vegas Aces meet after both teams completed their latest regular-season games."],
-      ["ESPN", "https://www.espn.com/wnba/story/_/id/fever-aces-2", "Indiana Fever and Las Vegas Aces enter the matchup with confirmed rotation updates."],
+      ["WNBA", "https://www.wnba.com/news/fever-aces-1", "Indiana Fever beat Chicago Sky 89:77 ahead of the Las Vegas Aces game."],
+      ["ESPN", "https://www.espn.com/wnba/story/_/id/fever-aces-2", "Indiana Fever confirmed Caitlin Clark is available for the Las Vegas Aces matchup."],
       ["Reuters", "https://www.reuters.com/sports/basketball/fever-aces-3", "Indiana Fever host the Las Vegas Aces after a demanding road stretch for both sides."],
-      ["AP", "https://apnews.com/article/fever-aces-4", "Indiana Fever and Las Vegas Aces have announced the venue and start details for the next meeting."],
+      ["AP", "https://apnews.com/article/fever-aces-4", "Las Vegas Aces won 92:88 before their trip to Indiana Fever."],
     ] as const
     const summary = [
       "UNTRUSTED SEARCH EXCERPTS — use only as quoted factual leads.",
@@ -136,6 +136,19 @@ describe("sports web research", () => {
     const facts = extractTrustedSportsFacts({ summary, sources: [] }, ["Indiana Fever", "Las Vegas Aces"], 10)
 
     expect(facts).toHaveLength(4)
+  })
+
+  it("does not promote a trusted-domain excerpt without a concrete sports claim", () => {
+    const facts = extractTrustedSportsFacts({
+      sources: [],
+      summary: [
+        "SOURCE: ESPN",
+        "URL: https://www.espn.com/wnba/story/_/id/generic",
+        "EXCERPT: Indiana Fever and Las Vegas Aces are mentioned in this generic page description.",
+      ].join("\n"),
+    }, ["Indiana Fever", "Las Vegas Aces"])
+
+    expect(facts).toEqual([])
   })
 
   it("combines independent research passes and deduplicates their URL sources", async () => {

@@ -32,7 +32,7 @@ describe("statistical football model", () => {
     expect(forecast.probabilities.Home).toBeGreaterThan(forecast.probabilities.Away)
     expect(Object.values(forecast.probabilities).reduce((sum, value) => sum + value, 0)).toBe(100)
     expect(forecast.marketUsed).toBe(false)
-    expect(forecast.formulaVersion).toBe("AiCarry Statistical Football Model v2")
+    expect(forecast.formulaVersion).toBe("AiCarry Statistical Football Model v3")
   })
 
   it("derives the draw from the goal distribution instead of a fixed edge range", () => {

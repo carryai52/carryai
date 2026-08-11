@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { finalFrozenForecastGeneration, frozenReasoningEvidence, renderFrozenForecastFallback } from "./final-frozen-forecast"
 import { calculateNflPreseasonForecast } from "./nfl-forecast-service"
-import { collectNflPreseasonContext } from "./nfl-preseason-context"
+import { collectNflPreseasonContext, nflPreseasonContextTtlMs } from "./nfl-preseason-context"
 
 const base = {
   home: "New England Patriots",
@@ -30,12 +30,17 @@ function researchMany(sources: Array<{ title: string; url: string; excerpt: stri
 }
 
 describe("NFL preseason internal context", () => {
+  it("refreshes context every five minutes near kickoff", () => {
+    const now = Date.parse("2032-08-19T23:30:00Z")
+    expect(nflPreseasonContextTtlMs("2032-08-20T00:00:00Z", now)).toBe(5 * 60_000)
+  })
+
   it("works without an external JSON feed", async () => {
     const context = await collectNflPreseasonContext({ eventId: "no-feed-2032", ...base }, { research: async () => null })
     const forecast = calculateNflPreseasonForecast({ eventId: "no-feed-2032", ...base, context, contextFacts: context.facts })
 
     expect(context.externalFeedUsed).toBe(false)
-    expect(forecast.formulaVersion).toBe("AiCarry NFL Preseason Model v1")
+    expect(forecast.formulaVersion).toBe("AiCarry NFL Preseason Model v2")
   })
 
   it("does not invent a quarterback advantage when quarterback information is absent", async () => {
@@ -162,24 +167,23 @@ describe("NFL preseason internal context", () => {
           sections: [{
             title: "Availability",
             blocks: [
-              ...modelSignals.map((signal, index) => ({
+              ...modelSignals.map((signal) => ({
                 type: "model" as const,
                 signalIds: [signal.id],
                 factIds: [],
-                text: `The ${index + 1}st separate factor gives New England a more favorable setup, adding a distinct reason for the preference.`,
+                text: `The ${signal.kind.replaceAll("-", " ")} signal gives New England a more favorable setup, adding a distinct reason for the preference.`,
               })),
               {
                 type: "context" as const,
                 signalIds: [],
                 factIds: [quarterbackFact!.id],
-                text: "The quarterback absence removes continuity from New England's planned rotation, which makes their position less convincing in this matchup.",
+                text: "New England Patriots confirmed their quarterback is unavailable, which makes their position less convincing.",
               },
             ],
           }],
         }
       },
     })
-
     expect(generated.fallbackRendererUsed).toBe(false)
     expect(generated.answer).toContain(`**${base.home} ${forecast.probabilities[base.home]}% — ${base.away} ${forecast.probabilities[base.away]}%**`)
   })

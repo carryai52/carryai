@@ -73,10 +73,19 @@ describe("final frozen forecast generation", () => {
         eventId: "nfl-patriots-giants",
         home: "New England Patriots",
         away: "New York Giants",
-        formulaVersion: "AiCarry NFL Preseason Model v1" as const,
+        formulaVersion: "AiCarry NFL Preseason Model v2" as const,
+        modelVersion: "AiCarry NFL Preseason Model v2" as const,
+        calibrationVersion: "uncalibrated-v1",
+        sportProfile: "nfl-preseason" as const,
         marketUsed: false as const,
         probabilities: { "New England Patriots": 53, "New York Giants": 47 },
+        rawProbabilities: { "New England Patriots": 53, "New York Giants": 47 },
+        calibratedProbabilities: { "New England Patriots": 53, "New York Giants": 47 },
         coverage: 0.72,
+        signals: [],
+        evidenceIds: [],
+        createdAt: "2031-08-18T12:00:00Z",
+        dataSnapshotAt: "2031-08-18T12:00:00Z",
         features: {
           model: "nfl-preseason-signals" as const,
           historyMatchCount: 14,
@@ -110,6 +119,7 @@ describe("final frozen forecast generation", () => {
           preseasonFormDiff: "unavailable" as const,
           restDiff: 2,
           homeAdvantage: 0.16,
+          featureAvailability: {},
           nflContextFacts: [],
           nflContextCoverage: 0.72,
           nflContextSources: [],
@@ -260,20 +270,25 @@ describe("final frozen forecast generation", () => {
     })
 
     expect(result.fallbackRendererUsed).toBe(false)
-    expect(result.answer).toContain("opening environment")
+    expect(result.answer).toContain("home setting")
+    expect(result.answer).not.toContain("opening environment")
   })
 
   it("keeps a natural model explanation when it does not use a canned causal keyword", async () => {
     const generateReasoning = vi.fn(async (request) => {
       expect(Object.keys(request).sort()).toEqual(["prompt", "system"])
-      expect(request.prompt).toContain('"formulaVersion"')
-      expect(request.prompt).toContain('"featureAvailability"')
+      expect(request.prompt).toContain("ALLOWED_MODEL_SIGNALS")
+      expect(request.prompt).not.toContain('"formulaVersion"')
+      expect(request.prompt).not.toContain('"historyMatchCount"')
+      expect(request.prompt).not.toContain('"homeRating"')
+      expect(request.prompt).not.toContain('"featureAvailability"')
       return modelBlock("Indiana Fever look better equipped across the court for this particular matchup.")
     })
     const result = await finalFrozenForecastGeneration(input, { generateReasoning })
 
     expect(result.fallbackRendererUsed).toBe(false)
-    expect(result.answer).toContain("better equipped")
+    expect(result.answer).toContain("stronger baseline")
+    expect(result.answer).not.toContain("better equipped")
   })
 
   it("does not accept a raw context fact as FULL reasoning without an explanation", async () => {
@@ -455,6 +470,219 @@ describe("final frozen forecast generation", () => {
 
     expect(result.fallbackRendererUsed).toBe(true)
     expect(result.answer).not.toContain("mathematically drives")
+  })
+
+  it("rejects a quarterback claim attached to a verified result fact", async () => {
+    const result = await finalFrozenForecastGeneration({
+      ...input,
+      mode: "instant",
+      verifiedFacts: ["Indiana Fever defeated Chicago Sky 89:77 in their latest game."],
+    }, {
+      generateReasoning: async () => ({
+        blocks: [{
+          type: "context",
+          signalIds: [],
+          factIds: ["fact_1"],
+          text: "Indiana Fever's quarterback injury weakens their lineup, so the selection is less convincing.",
+        }],
+      }),
+    })
+
+    expect(result.fallbackRendererUsed).toBe(true)
+    expect(result.providerAttempts[0]?.acceptedBlocks).toBe(0)
+    expect(result.answer).not.toContain("quarterback injury")
+  })
+
+  it("accepts a causal paraphrase of the same verified result", async () => {
+    const result = await finalFrozenForecastGeneration({
+      ...input,
+      mode: "instant",
+      verifiedFacts: ["Indiana Fever defeated Chicago Sky 89:77 in their latest game."],
+    }, {
+      generateReasoning: async () => ({
+        blocks: [{
+          type: "context",
+          signalIds: [],
+          factIds: ["fact_1"],
+          text: "Indiana Fever's latest win supports their current form, so it reinforces the selection without deciding it alone.",
+        }],
+      }),
+    })
+
+    expect(result.fallbackRendererUsed).toBe(false)
+    expect(result.answer).toContain("latest win")
+  })
+
+  it("renders a verified result for its explicit subject rather than the forecast winner", async () => {
+    const arsenalInput = {
+      ...input,
+      mode: "instant" as const,
+      exactEvent: { ...input.exactEvent, home: "Arsenal", away: "Chelsea" },
+      forecast: {
+        ...input.forecast,
+        home: "Arsenal",
+        away: "Chelsea",
+        probabilities: { Arsenal: 61, Chelsea: 39 },
+      },
+      verifiedFacts: ["Chelsea lost 2:1 to Arsenal."],
+    }
+    const result = await finalFrozenForecastGeneration(arsenalInput, {
+      generateReasoning: async () => ({
+        blocks: [{
+          type: "context",
+          signalIds: [],
+          factIds: ["fact_1"],
+          text: "Chelsea's latest 2:1 defeat works against them and supports the Arsenal selection.",
+        }],
+      }),
+    })
+
+    expect(result.fallbackRendererUsed).toBe(false)
+    expect(result.answer).toContain("Chelsea's latest defeat")
+    expect(result.answer).not.toContain("Arsenal's latest defeat")
+  })
+
+  it("does not expose an ambiguous multi-team availability fact as causal evidence", () => {
+    expect(frozenReasoningEvidence({
+      ...input,
+      verifiedFacts: ["Indiana Fever vs Las Vegas Aces: Wilson is unavailable."],
+    }).contextualFacts).toEqual([])
+  })
+
+  it("keeps server-owned final reasoning in the selected supported locale", async () => {
+    const result = await finalFrozenForecastGeneration({ ...input, locale: "es", mode: "instant" }, {
+      generateReasoning: async () => modelBlock(
+        "Indiana Fever tiene el perfil general más fuerte, por lo que esta señal respalda la elección.",
+      ),
+    })
+
+    expect(result.fallbackRendererUsed).toBe(false)
+    expect(result.answer).toContain("Creo que ganará Indiana Fever")
+    expect(result.answer).toContain("perfil base más fuerte")
+    expect(result.answer).not.toContain("I think")
+  })
+
+  it("rejects an opponent substituted under a valid result fact ID", async () => {
+    const result = await finalFrozenForecastGeneration({
+      ...input,
+      mode: "instant",
+      verifiedFacts: ["Indiana Fever defeated Chicago Sky 89:77 in their latest game."],
+    }, {
+      generateReasoning: async () => ({
+        blocks: [{
+          type: "context",
+          signalIds: [],
+          factIds: ["fact_1"],
+          text: "Indiana Fever's win over New York Liberty supports their current form and reinforces the selection.",
+        }],
+      }),
+    })
+
+    expect(result.fallbackRendererUsed).toBe(true)
+    expect(result.providerAttempts[0]?.acceptedBlocks).toBe(0)
+    expect(result.answer).not.toContain("New York Liberty")
+  })
+
+  it("rejects a new number that is absent from the selected fact", async () => {
+    const result = await finalFrozenForecastGeneration({
+      ...input,
+      mode: "instant",
+      verifiedFacts: ["Indiana Fever defeated Chicago Sky 89:77 in their latest game."],
+    }, {
+      generateReasoning: async () => ({
+        blocks: [{
+          type: "context",
+          signalIds: [],
+          factIds: ["fact_1"],
+          text: "Indiana Fever's latest win extends a 5-game run, so their form supports the selection.",
+        }],
+      }),
+    })
+
+    expect(result.fallbackRendererUsed).toBe(true)
+    expect(result.providerAttempts[0]?.rejectionReasons).toContain("unsupported_context_claim")
+  })
+
+  it("accepts a non-NFL recent-form signal without requiring an NFL preseason kind", async () => {
+    const basketballInput = {
+      ...input,
+      mode: "instant" as const,
+      forecast: {
+        ...input.forecast,
+        signals: [{ id: "basketball:recent-form", featureIds: ["recentForm"], favoredSide: "home" as const, strength: "small" as const }],
+      },
+    }
+    expect(frozenReasoningEvidence(basketballInput).modelSignals).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "basketball:recent-form", kind: "recent-form" }),
+    ]))
+
+    const result = await finalFrozenForecastGeneration(basketballInput, {
+      generateReasoning: async () => modelBlock(
+        "Indiana Fever's recent form provides a separate positive signal, so it supports the selection.",
+        ["basketball:recent-form"],
+      ),
+    })
+
+    expect(result.fallbackRendererUsed).toBe(false)
+  })
+
+  it("rejects causal prose that is unrelated to its selected model signal", async () => {
+    const result = await finalFrozenForecastGeneration({ ...input, mode: "instant" }, {
+      generateReasoning: async () => modelBlock(
+        "Indiana Fever have the stronger overall profile because their tactical discipline and bench chemistry separate the teams.",
+      ),
+    })
+
+    expect(result.fallbackRendererUsed).toBe(true)
+    expect(result.providerAttempts[0]?.acceptedBlocks).toBe(0)
+  })
+
+  it("never publishes unmodeled causal details from otherwise acceptable provider prose", async () => {
+    const result = await finalFrozenForecastGeneration({ ...input, mode: "instant" }, {
+      generateReasoning: async () => modelBlock(
+        "Indiana Fever have the stronger overall profile because their ball movement and rebounding control separate the teams.",
+      ),
+    })
+
+    expect(result.fallbackRendererUsed).toBe(false)
+    expect(result.answer).toContain("stronger baseline")
+    expect(result.answer).not.toMatch(/ball movement|rebounding/i)
+  })
+
+  it("does not synthesize legacy causes when an explicit signal envelope contains only unknown signals", () => {
+    const unknownSignalInput = {
+      ...input,
+      forecast: {
+        ...input.forecast,
+        signals: [{ id: "basketball:tactical-discipline", featureIds: ["tacticalDiscipline"], favoredSide: "home" as const, strength: "strong" as const }],
+      },
+    }
+
+    expect(frozenReasoningEvidence(unknownSignalInput).modelSignals.map((signal) => signal.id)).toEqual(["forecast_edge"])
+  })
+
+  it("maps tennis player strength to a bounded semantic signal", async () => {
+    const tennisInput = {
+      ...input,
+      mode: "instant" as const,
+      exactEvent: { ...input.exactEvent, sport: "tennis", sportKey: "tennis_wta" },
+      forecast: {
+        ...input.forecast,
+        signals: [{ id: "tennis:player-strength", featureIds: ["overallElo", "surfaceElo"], favoredSide: "home" as const, strength: "small" as const }],
+      },
+    }
+    expect(frozenReasoningEvidence(tennisInput).modelSignals).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "tennis:player-strength", kind: "player-strength" }),
+    ]))
+
+    const result = await finalFrozenForecastGeneration(tennisInput, {
+      generateReasoning: async () => modelBlock(
+        "Indiana Fever's stronger individual and surface profile provides a small but relevant advantage.",
+        ["tennis:player-strength"],
+      ),
+    })
+
+    expect(result.fallbackRendererUsed).toBe(false)
   })
 
   it("rejects an invented team or player claim even when its evidence ID is allowed", async () => {

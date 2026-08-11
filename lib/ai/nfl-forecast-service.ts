@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import {
   NFL_PRESEASON_MODEL_VERSION,
   type HistoricalFootballMatch,
@@ -8,12 +9,36 @@ import {
   type NflQuarterbackRoom,
   type NflQuarterbackStatus,
 } from "./forecast-engine"
-import { collectNflPreseasonContext } from "./nfl-preseason-context"
+import {
+  collectNflPreseasonContext,
+  nflPreseasonContextTtlMs,
+  type NflPreseasonContextCollection,
+} from "./nfl-preseason-context"
+import {
+  unavailableSportFeature,
+  type SportForecastModel,
+  type SportModelEvent,
+  type SportModelFeature,
+  type SportModelSignal,
+  type SportRawPrediction,
+} from "./sport-forecast-model"
+import { collectTheSportsDbTeamHistory, type TeamHistoricalData } from "./team-history-provider"
 
 type UnknownRecord = Record<string, unknown>
 const EXTERNAL_CONTEXT_TTL_MS = 45 * 60 * 1_000
 const MAX_EXTERNAL_CONTEXT_CACHE_ENTRIES = 100
 const externalContextCache = new Map<string, { expiresAt: number; context: NflPreseasonContext | null }>()
+const nflForecastRuntimeTimings = new WeakMap<object, { contextCollectionMs: number }>()
+const MAX_CONTEXT_REVISIONS = 500
+const verifiedContextByEvent = new Map<string, {
+  revision: string
+  context: NflPreseasonContextCollection
+  expiresAt: number
+}>()
+
+export function getNflForecastRuntimeTimings(forecast: NflPreseasonForecast): { contextCollectionMs: number } {
+  return nflForecastRuntimeTimings.get(forecast as object) ?? { contextCollectionMs: 0 }
+}
 
 function pruneExternalContextCache(now: number): void {
   for (const [key, cached] of externalContextCache) {
@@ -25,6 +50,60 @@ function pruneExternalContextCache(now: number): void {
     if (!oldest) break
     externalContextCache.delete(oldest[0])
   }
+}
+
+export function nflPreseasonContextRevision(context: NflPreseasonContextCollection): string {
+  const confirmed = context.facts
+    .filter((fact) => fact.confirmed)
+    .map((fact) => JSON.stringify({
+      type: fact.type,
+      team: fact.team,
+      player: fact.player ?? null,
+      value: fact.value,
+      sourceUrl: fact.sourceUrl,
+      publishedAt: fact.publishedAt ?? null,
+    }))
+    .sort()
+  const verifiedFeatureSnapshot = JSON.stringify({
+    home: context.home ?? null,
+    away: context.away ?? null,
+    externalFeedUsed: context.externalFeedUsed,
+  })
+  return confirmed.length > 0 || context.home || context.away
+    ? `sha256:${createHash("sha256").update(`${confirmed.join("|")}|${verifiedFeatureSnapshot}`).digest("hex")}`
+    : "no-confirmed-context"
+}
+
+function rememberVerifiedContext(
+  eventId: string,
+  context: NflPreseasonContextCollection,
+  startTime: string,
+): { revision: string; context: NflPreseasonContextCollection; changed: boolean } {
+  const now = Date.now()
+  for (const [key, cached] of verifiedContextByEvent) {
+    if (cached.expiresAt <= now) verifiedContextByEvent.delete(key)
+  }
+  const previous = verifiedContextByEvent.get(eventId)
+  const hasVerifiedInputs = context.facts.some((fact) => fact.confirmed) || Boolean(context.home || context.away)
+  // A temporary search outage is not evidence that previously confirmed QB
+  // or injury facts ceased to exist. Keep the last verified snapshot for one
+  // bounded research-cache window, never for the process lifetime.
+  if (!hasVerifiedInputs && previous) {
+    return { revision: previous.revision, context: previous.context, changed: false }
+  }
+  const revision = nflPreseasonContextRevision(context)
+  verifiedContextByEvent.delete(eventId)
+  verifiedContextByEvent.set(eventId, {
+    revision,
+    context,
+    expiresAt: now + nflPreseasonContextTtlMs(startTime, now),
+  })
+  while (verifiedContextByEvent.size > MAX_CONTEXT_REVISIONS) {
+    const oldest = verifiedContextByEvent.keys().next().value
+    if (!oldest) break
+    verifiedContextByEvent.delete(oldest)
+  }
+  return { revision, context, changed: Boolean(previous && previous.revision !== revision) }
 }
 
 export interface NflPreseasonForecastRequest {
@@ -265,15 +344,19 @@ function presentationSignal(
   kind: NflPreseasonPresentationSignalKind,
   homeValue: number | null,
   awayValue: number | null,
+  allowOneSidedAdverse = false,
 ): NflPreseasonPresentationSignal | null {
-  if (homeValue === null && awayValue === null) return null
-  const resolvedHome = homeValue ?? 0
-  const resolvedAway = awayValue ?? 0
-  if (resolvedHome === resolvedAway) return null
+  let difference: number | null = null
+  if (homeValue !== null && awayValue !== null) difference = homeValue - awayValue
+  else if (allowOneSidedAdverse && homeValue !== null && homeValue < 0) difference = homeValue
+  else if (allowOneSidedAdverse && awayValue !== null && awayValue < 0) difference = -awayValue
+  // Unknown opposition never creates a positive advantage. A one-sided
+  // signal is allowed only for a confirmed adverse condition such as QB OUT.
+  if (difference === null || difference === 0) return null
   return {
     kind,
-    favoredSide: resolvedHome > resolvedAway ? "home" : "away",
-    strength: signalStrength(kind, resolvedHome - resolvedAway),
+    favoredSide: difference > 0 ? "home" : "away",
+    strength: signalStrength(kind, difference),
   }
 }
 
@@ -295,10 +378,21 @@ function probabilityCoverage(
   return Math.round(Math.min(1, 0.22 + derivedGroups * 0.22 + Math.max(0, Math.min(1, nflContextCoverage)) * 0.3) * 1_000) / 1_000
 }
 
-/** A single confirmed disadvantage may be used; two missing inputs are unavailable. */
-function featureDifference(home: number | null, away: number | null): number | "unavailable" {
-  if (home === null && away === null) return "unavailable"
-  return Math.round(((home ?? 0) - (away ?? 0)) * 1_000) / 1_000
+/** Missing data can never create a positive edge; a confirmed adverse fact may still apply a penalty. */
+function featureDifference(
+  home: number | null,
+  away: number | null,
+  allowOneSidedAdverse = false,
+): number | "unavailable" {
+  let difference: number | null = null
+  if (home !== null && away !== null) difference = home - away
+  else if (allowOneSidedAdverse && home !== null && home < 0) difference = home
+  else if (allowOneSidedAdverse && away !== null && away < 0) difference = -away
+  return difference === null ? "unavailable" : Math.round(difference * 1_000) / 1_000
+}
+
+function weightedDifference(value: number | "unavailable", weight: number): number {
+  return value === "unavailable" ? 0 : value * weight
 }
 
 export function calculateNflPreseasonForecast(input: NflPreseasonCalculationInput): NflPreseasonForecast {
@@ -314,8 +408,6 @@ export function calculateNflPreseasonForecast(input: NflPreseasonCalculationInpu
     throw new Error("nfl_preseason_statistical_data_unavailable")
   }
 
-  const resolvedHomeStrength = homeStrength ?? 50
-  const resolvedAwayStrength = awayStrength ?? 50
   const homeRest = boundedRestDays(homeContext?.restDays) ?? restDays(history, input.homeTeam.id, input.startTime)
   const awayRest = boundedRestDays(awayContext?.restDays) ?? restDays(history, input.awayTeam.id, input.startTime)
   const homeForm = signedValue(homeContext?.preseasonForm) ?? preseasonForm(history, input.homeTeam.id)
@@ -338,32 +430,51 @@ export function calculateNflPreseasonForecast(input: NflPreseasonCalculationInpu
   const awayScheduleStrength = signedValue(awayContext?.strengthOfSchedule)
   const homeRookieOrNewStaff = signedValue(homeContext?.rookieOrNewStaff)
   const awayRookieOrNewStaff = signedValue(awayContext?.rookieOrNewStaff)
-  const quarterbackAvailability = featureDifference(homeQuarterbackValue, awayQuarterbackValue)
+  const quarterbackAvailability = featureDifference(homeQuarterbackValue, awayQuarterbackValue, true)
   const quarterbackPlayingTime = featureDifference(
     homeQuarterbacks.qb1.projectedSnaps,
     awayQuarterbacks.qb1.projectedSnaps,
   )
-  const depthChartStrength = featureDifference(homeDepthValue, awayDepthValue)
-  const injuryImpact = featureDifference(homeInjuries, awayInjuries)
-  const rosterContinuity = featureDifference(homeRoster, awayRoster)
-  const coachingPreseasonTendency = featureDifference(homeCoachTendency, awayCoachTendency)
+  const depthChartStrength = featureDifference(homeDepthValue, awayDepthValue, true)
+  const injuryImpact = featureDifference(homeInjuries, awayInjuries, true)
+  const rosterContinuity = featureDifference(homeRoster, awayRoster, true)
+  const coachingPreseasonTendency = featureDifference(homeCoachTendency, awayCoachTendency, true)
   const previousSeasonStrength = featureDifference(homePreviousEfficiency, awayPreviousEfficiency)
   const preseasonFormDifference = featureDifference(homeForm, awayForm)
   const restDifference = featureDifference(homeRest, awayRest)
+  const baseStrengthDifference = featureDifference(homeStrength, awayStrength)
+  const scheduleStrengthDifference = featureDifference(homeScheduleStrength, awayScheduleStrength)
+  const rookieOrNewStaffDifference = featureDifference(homeRookieOrNewStaff, awayRookieOrNewStaff)
+  const availableDifferences = [
+    baseStrengthDifference,
+    restDifference,
+    preseasonFormDifference,
+    quarterbackAvailability,
+    depthChartStrength,
+    rosterContinuity,
+    injuryImpact,
+    coachingPreseasonTendency,
+    previousSeasonStrength,
+    scheduleStrengthDifference,
+    rookieOrNewStaffDifference,
+  ].filter((value) => value !== "unavailable")
+  if (availableDifferences.length === 0) throw new Error("nfl_preseason_statistical_data_unavailable")
   const score =
-    (resolvedHomeStrength - resolvedAwayStrength) * 0.075 +
+    weightedDifference(baseStrengthDifference, 0.075) +
     0.16 + // verified home designation, intentionally small in preseason
-    ((homeRest ?? 0) - (awayRest ?? 0)) * 0.025 +
-    ((homeForm ?? 0) - (awayForm ?? 0)) * 0.12 + // exhibition form is deliberately low-weight
-    ((homeQuarterbackValue ?? 0) - (awayQuarterbackValue ?? 0)) * 0.75 +
-    ((homeDepthValue ?? 0) - (awayDepthValue ?? 0)) * 0.55 +
-    ((homeRoster ?? 0) - (awayRoster ?? 0)) * 0.38 +
-    ((homeInjuries ?? 0) - (awayInjuries ?? 0)) * 0.55 +
-    ((homeCoachTendency ?? 0) - (awayCoachTendency ?? 0)) * 0.42 +
-    ((homePreviousEfficiency ?? 0) - (awayPreviousEfficiency ?? 0)) * 0.44 +
-    ((homeScheduleStrength ?? 0) - (awayScheduleStrength ?? 0)) * 0.2 +
-    ((homeRookieOrNewStaff ?? 0) - (awayRookieOrNewStaff ?? 0)) * 0.24
-  const homeProbability = Math.max(0.12, Math.min(0.88, logistic(score) * 0.76 + 0.12))
+    weightedDifference(restDifference, 0.025) +
+    weightedDifference(preseasonFormDifference, 0.12) + // exhibition form is deliberately low-weight
+    weightedDifference(quarterbackAvailability, 0.75) +
+    weightedDifference(depthChartStrength, 0.55) +
+    weightedDifference(rosterContinuity, 0.38) +
+    weightedDifference(injuryImpact, 0.55) +
+    weightedDifference(coachingPreseasonTendency, 0.42) +
+    weightedDifference(previousSeasonStrength, 0.44) +
+    weightedDifference(scheduleStrengthDifference, 0.2) +
+    weightedDifference(rookieOrNewStaffDifference, 0.24)
+  const coverage = probabilityCoverage(history, homeContext, awayContext, input.contextCoverage)
+  const unregularizedHomeProbability = Math.max(0.12, Math.min(0.88, logistic(score) * 0.76 + 0.12))
+  const homeProbability = 0.5 + (unregularizedHomeProbability - 0.5) * (0.35 + coverage * 0.65)
   const sources = [
     ...(history.length > 0 ? [{ source: "TheSportsDB", detail: "completed NFL team results and event dates" }] : []),
     ...(hasExternalContext(homeContext) || hasExternalContext(awayContext)
@@ -371,33 +482,92 @@ export function calculateNflPreseasonForecast(input: NflPreseasonCalculationInpu
       : []),
   ]
   const presentationSignals = [
-    presentationSignal("quarterback", homeQuarterbackValue, awayQuarterbackValue),
-    presentationSignal("depth-chart", homeDepthValue, awayDepthValue),
+    presentationSignal("quarterback", homeQuarterbackValue, awayQuarterbackValue, true),
+    presentationSignal("depth-chart", homeDepthValue, awayDepthValue, true),
     presentationSignal("rest", homeRest, awayRest),
-    presentationSignal("roster", homeRoster, awayRoster),
-    presentationSignal("injuries", homeInjuries, awayInjuries),
-    presentationSignal("coach-tendency", homeCoachTendency, awayCoachTendency),
+    presentationSignal("roster", homeRoster, awayRoster, true),
+    presentationSignal("injuries", homeInjuries, awayInjuries, true),
+    presentationSignal("coach-tendency", homeCoachTendency, awayCoachTendency, true),
     presentationSignal("previous-season-efficiency", homePreviousEfficiency, awayPreviousEfficiency),
     presentationSignal("strength-of-schedule", homeScheduleStrength, awayScheduleStrength),
     presentationSignal("preseason-form", homeForm, awayForm),
     presentationSignal("rookie-or-new-staff", homeRookieOrNewStaff, awayRookieOrNewStaff),
   ].filter((signal): signal is NflPreseasonPresentationSignal => signal !== null)
+  const probabilities = roundToHundred([
+    { key: input.homeTeam.name, value: homeProbability * 100 },
+    { key: input.awayTeam.name, value: (1 - homeProbability) * 100 },
+  ])
+  const rawProbabilities = {
+    [input.homeTeam.name]: homeProbability * 100,
+    [input.awayTeam.name]: (1 - homeProbability) * 100,
+  }
+  const featureIdForSignal: Record<NflPreseasonPresentationSignalKind, string> = {
+    quarterback: "qbAvailabilityDiff",
+    "depth-chart": "depthChartStrengthDiff",
+    rest: "restDiff",
+    roster: "rosterContinuityDiff",
+    injuries: "injuryImpactDiff",
+    "coach-tendency": "coachingPreseasonTendencyDiff",
+    "previous-season-efficiency": "previousSeasonStrengthDiff",
+    "strength-of-schedule": "strengthOfSchedule",
+    "preseason-form": "preseasonFormDiff",
+    "rookie-or-new-staff": "rookieOrNewStaff",
+  }
+  const signals = presentationSignals.map((signal) => ({
+    id: `nfl-preseason:${signal.kind}`,
+    featureIds: [featureIdForSignal[signal.kind]],
+    favoredSide: signal.favoredSide,
+    strength: signal.strength,
+  }))
+  signals.push({
+    id: "nfl-preseason:home-factor",
+    featureIds: ["homeAdvantage"],
+    favoredSide: "home",
+    strength: "small",
+  })
+  const evidenceIds = [...new Set([
+    ...history.map((match) => `history:${match.id}`),
+    ...contextFacts.map((fact) => `context:${fact.type}:${fact.team}:${fact.sourceUrl}`),
+  ])]
+  const historicalEvidenceIds = history.map((match) => `history:${match.id}`)
+  const contextEvidenceIds = contextFacts.map((fact) => `context:${fact.type}:${fact.team}:${fact.sourceUrl}`)
+  const featureFromDifference = (
+    id: string,
+    difference: number | "unavailable",
+    sourceType: SportModelFeature["sourceType"] = "verified-context",
+  ): SportModelFeature => difference === "unavailable"
+    ? unavailableSportFeature(id)
+    : {
+        id,
+        value: difference,
+        available: true,
+        confidence: Math.max(0.1, Math.min(1, input.contextCoverage ?? 0.5)),
+        evidenceIds: sourceType === "historical-results" ? historicalEvidenceIds : contextEvidenceIds,
+        sourceType,
+      }
+  const createdAt = new Date().toISOString()
   return {
     eventId: input.eventId,
     home: input.homeTeam.name,
     away: input.awayTeam.name,
     formulaVersion: NFL_PRESEASON_MODEL_VERSION,
+    modelVersion: NFL_PRESEASON_MODEL_VERSION,
+    calibrationVersion: "uncalibrated-v1",
+    sportProfile: "nfl-preseason",
     marketUsed: false,
-    probabilities: roundToHundred([
-      { key: input.homeTeam.name, value: homeProbability * 100 },
-      { key: input.awayTeam.name, value: (1 - homeProbability) * 100 },
-    ]),
-    coverage: probabilityCoverage(history, homeContext, awayContext, input.contextCoverage),
+    probabilities,
+    rawProbabilities,
+    calibratedProbabilities: rawProbabilities,
+    coverage,
+    signals,
+    evidenceIds,
+    createdAt,
+    dataSnapshotAt: createdAt,
     features: {
       model: "nfl-preseason-signals",
       historyMatchCount: history.length,
-      homeRating: Math.round(resolvedHomeStrength * 20),
-      awayRating: Math.round(resolvedAwayStrength * 20),
+      homeRating: homeStrength === null ? null : Math.round(homeStrength * 20),
+      awayRating: awayStrength === null ? null : Math.round(awayStrength * 20),
       homeField: "small",
       restDays: { home: homeRest, away: awayRest },
       quarterback: {
@@ -423,6 +593,32 @@ export function calculateNflPreseasonForecast(input: NflPreseasonCalculationInpu
       preseasonFormDiff: preseasonFormDifference,
       restDiff: restDifference,
       homeAdvantage: 0.16,
+      featureAvailability: {
+        baseStrength: featureFromDifference(
+          "baseStrength",
+          baseStrengthDifference,
+          homeContext?.strengthRating !== undefined && awayContext?.strengthRating !== undefined
+            ? "verified-context"
+            : "historical-results",
+        ),
+        qbAvailabilityDiff: featureFromDifference("qbAvailabilityDiff", quarterbackAvailability),
+        qbProjectedPlayingTimeDiff: featureFromDifference("qbProjectedPlayingTimeDiff", quarterbackPlayingTime),
+        depthChartStrengthDiff: featureFromDifference("depthChartStrengthDiff", depthChartStrength),
+        injuryImpactDiff: featureFromDifference("injuryImpactDiff", injuryImpact),
+        rosterContinuityDiff: featureFromDifference("rosterContinuityDiff", rosterContinuity),
+        coachingPreseasonTendencyDiff: featureFromDifference("coachingPreseasonTendencyDiff", coachingPreseasonTendency),
+        previousSeasonStrengthDiff: featureFromDifference("previousSeasonStrengthDiff", previousSeasonStrength),
+        preseasonFormDiff: featureFromDifference("preseasonFormDiff", preseasonFormDifference, "historical-results"),
+        restDiff: featureFromDifference("restDiff", restDifference, "historical-results"),
+        homeAdvantage: {
+          id: "homeAdvantage",
+          value: 0.16,
+          available: true,
+          confidence: 1,
+          evidenceIds: [`fixture:${input.eventId}`],
+          sourceType: "fixture",
+        },
+      },
       nflContextFacts: contextFacts,
       nflContextCoverage: Math.max(0, Math.min(1, input.contextCoverage ?? 0)),
       nflContextSources: input.contextSources ?? [],
@@ -441,8 +637,22 @@ function contextFromPayload(payload: unknown, eventId: string): NflPreseasonCont
   return record.eventId === eventId ? record as NflPreseasonContext : null
 }
 
-export class NFLForecastService {
-  async loadExternalContext(eventId: string): Promise<NflPreseasonContext | null> {
+type NflRuntimeFeatures = NflPreseasonCalculationInput
+
+interface NflRuntimePrediction extends SportRawPrediction {
+  forecast: NflPreseasonForecast
+}
+
+export class NFLForecastService implements SportForecastModel<
+  TeamHistoricalData,
+  NflPreseasonContextCollection,
+  NflRuntimeFeatures,
+  NflRuntimePrediction
+> {
+  readonly id = "nfl-preseason-signals"
+  readonly modelVersion = NFL_PRESEASON_MODEL_VERSION
+
+  async loadExternalContext(eventId: string, startTime: string): Promise<NflPreseasonContext | null> {
     const url = process.env.CARRY_NFL_PRESEASON_CONTEXT_URL?.trim()
     if (!url) return null
     const cacheKey = `${url}:${eventId}`
@@ -459,16 +669,23 @@ export class NFLForecastService {
     } catch {
       context = null
     }
-    externalContextCache.set(cacheKey, { expiresAt: Date.now() + EXTERNAL_CONTEXT_TTL_MS, context })
+    externalContextCache.set(cacheKey, {
+      expiresAt: Date.now() + Math.min(EXTERNAL_CONTEXT_TTL_MS, nflPreseasonContextTtlMs(startTime)),
+      context,
+    })
     pruneExternalContextCache(Date.now())
     return context
   }
 
   async calculate(input: Omit<NflPreseasonCalculationInput, "context"> & { context?: NflPreseasonContext | null }): Promise<NflPreseasonForecast> {
-    if (input.context !== undefined) return calculateNflPreseasonForecast({ ...input, context: input.context })
+    if (input.context !== undefined) {
+      const forecast = calculateNflPreseasonForecast({ ...input, context: input.context })
+      nflForecastRuntimeTimings.set(forecast as object, { contextCollectionMs: 0 })
+      return forecast
+    }
 
-    const externalContext = await this.loadExternalContext(input.eventId)
-    const collected = await collectNflPreseasonContext({
+    const externalContext = await this.loadExternalContext(input.eventId, input.startTime)
+    const collectedAttempt = await collectNflPreseasonContext({
       eventId: input.eventId,
       home: input.home,
       away: input.away,
@@ -476,6 +693,7 @@ export class NFLForecastService {
       externalContext,
       externalSourceUrl: process.env.CARRY_NFL_PRESEASON_CONTEXT_URL?.trim() || undefined,
     })
+    const { context: collected } = rememberVerifiedContext(input.eventId, collectedAttempt, input.startTime)
     console.info("[aicarry:nfl-context]", {
       eventId: input.eventId,
       nflContextCollectionMs: collected.collectionMs,
@@ -485,7 +703,7 @@ export class NFLForecastService {
       nflContextSources: collected.sources.map((source) => source.url),
       nflExternalFeedUsed: collected.externalFeedUsed,
     })
-    return calculateNflPreseasonForecast({
+    const forecast = calculateNflPreseasonForecast({
       ...input,
       context: collected,
       contextFacts: collected.facts,
@@ -493,6 +711,91 @@ export class NFLForecastService {
       contextSources: collected.sources,
       externalFeedUsed: collected.externalFeedUsed,
     })
+    nflForecastRuntimeTimings.set(forecast as object, { contextCollectionMs: collected.collectionMs })
+    return forecast
+  }
+
+  collectHistoricalData(event: SportModelEvent): Promise<TeamHistoricalData> {
+    return collectTheSportsDbTeamHistory(event)
+  }
+
+  async collectContext(event: SportModelEvent): Promise<NflPreseasonContextCollection> {
+    const externalContext = await this.loadExternalContext(event.eventId, event.startTime)
+    return collectNflPreseasonContext({
+      eventId: event.eventId,
+      home: event.home,
+      away: event.away,
+      startTime: event.startTime,
+      externalContext,
+      externalSourceUrl: process.env.CARRY_NFL_PRESEASON_CONTEXT_URL?.trim() || undefined,
+    })
+  }
+
+  /** Refreshes the verified context before frozen-cache lookup. */
+  async refreshContextSnapshot(event: SportModelEvent): Promise<{ revision: string; changed: boolean }> {
+    const collected = await this.collectContext(event)
+    const remembered = rememberVerifiedContext(event.eventId, collected, event.startTime)
+    return { revision: remembered.revision, changed: remembered.changed }
+  }
+
+  buildFeatures(
+    event: SportModelEvent,
+    historical: TeamHistoricalData,
+    context: NflPreseasonContextCollection,
+  ): NflRuntimeFeatures {
+    return {
+      eventId: event.eventId,
+      home: event.home,
+      away: event.away,
+      startTime: event.startTime,
+      homeTeam: historical.home,
+      awayTeam: historical.away,
+      history: historical.history,
+      context,
+      contextFacts: context.facts,
+      contextCoverage: context.coverage,
+      contextSources: context.sources,
+      externalFeedUsed: context.externalFeedUsed,
+    }
+  }
+
+  predict(features: NflRuntimeFeatures): NflRuntimePrediction {
+    const forecast = calculateNflPreseasonForecast(features)
+    return { probabilities: forecast.rawProbabilities, forecast }
+  }
+
+  calibrate(rawPrediction: NflRuntimePrediction): SportRawPrediction {
+    return { probabilities: rawPrediction.probabilities }
+  }
+
+  buildSignals(_features: NflRuntimeFeatures, prediction: SportRawPrediction): SportModelSignal[] {
+    return (prediction as NflRuntimePrediction).forecast.signals
+  }
+
+  async calculateEvent(event: SportModelEvent): Promise<{
+    forecast: NflPreseasonForecast
+    historical: TeamHistoricalData
+  }> {
+    const [historical, contextAttempt] = await Promise.all([
+      this.collectHistoricalData(event),
+      this.collectContext(event),
+    ])
+    const { context } = rememberVerifiedContext(event.eventId, contextAttempt, event.startTime)
+    console.info("[aicarry:nfl-context]", {
+      eventId: event.eventId,
+      nflContextCollectionMs: context.collectionMs,
+      nflContextFactsFound: context.facts.length,
+      nflContextConfirmedFacts: context.facts.filter((fact) => fact.confirmed).length,
+      nflContextCoverage: context.coverage,
+      nflContextSources: context.sources.map((source) => source.url),
+      nflExternalFeedUsed: context.externalFeedUsed,
+    })
+    const features = this.buildFeatures(event, historical, context)
+    const raw = this.predict(features)
+    const calibrated = await this.calibrate(raw)
+    this.buildSignals(features, { ...raw, probabilities: calibrated.probabilities })
+    nflForecastRuntimeTimings.set(raw.forecast as object, { contextCollectionMs: context.collectionMs })
+    return { forecast: raw.forecast, historical }
   }
 }
 

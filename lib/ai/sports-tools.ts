@@ -3,8 +3,9 @@ import { z } from "zod"
 import { summarizeH2HMarket } from "./odds"
 import { formatEventTime, isValidIanaTimeZone } from "../localization"
 import { FIXTURE_IDENTITY_EVIDENCE_SOURCE } from "./forecast-engine"
-import { getTheSportsDbTeamSnapshot } from "./the-sports-db"
+import { getTheSportsDbTeamSnapshot, theSportsDbV1Url } from "./the-sports-db"
 import { formatOddsApiTimestamp, normalizeUpcomingEvents, type UpcomingSport } from "./upcoming-events"
+import { sportRegistry } from "./sport-profiles"
 
 const toolTimeoutMs = Math.min(Math.max(Number(process.env.CARRY_TOOL_TIMEOUT_MS) || 10_000, 2_000), 30_000)
 const dailyOddsPageLimit = Math.min(Math.max(Number(process.env.CARRY_DAILY_ODDS_PAGE_LIMIT) || 12, 1), 30)
@@ -228,8 +229,8 @@ function serverConfirmedFallbackDailyFootballMatch(fixture: UnknownRecord): Unkn
     sport: "Soccer",
     // This is an internal server-side provider key, deliberately not an
     // API-Football soccer_ key: the fallback event is confirmed by
-    // TheSportsDB and must use the generic model instead of re-running the
-    // unavailable API-Football resolver.
+    // TheSportsDB and uses the football-specific model with TheSportsDB
+    // history instead of pretending another sport is a generic team match.
     sportKey: "sportsdb_soccer",
     isUpcoming,
   }
@@ -308,7 +309,11 @@ async function loadActiveOddsSports(deadline: number): Promise<UpcomingSport[]> 
     if (!Array.isArray(payload)) return []
     const sports = payload.flatMap((value): UpcomingSport[] => {
       const item = asRecord(value)
-      return item.active === true && item.has_outrights !== true && typeof item.key === "string"
+      return item.active === true && item.has_outrights !== true && typeof item.key === "string" && sportRegistry.canFeature({
+        sport: String(item.group ?? item.title ?? item.key),
+        sportKey: item.key,
+        tournament: String(item.title ?? item.key),
+      })
         ? [{ key: item.key, title: String(item.title ?? item.key), group: String(item.group ?? item.title ?? item.key) }]
         : []
     })
@@ -617,7 +622,7 @@ async function fetchTheSportsDbDailyFootball(
   const pages = await Promise.all(theSportsDbQueryDates(date).map(async (providerDate) => {
     try {
       const response = await fetch(
-        `https://www.thesportsdb.com/api/v1/json/3/eventsday.php?d=${encodeURIComponent(providerDate)}&s=Soccer`,
+        theSportsDbV1Url(`/eventsday.php?d=${encodeURIComponent(providerDate)}&s=Soccer`),
         { cache: "no-store", signal: AbortSignal.timeout(toolTimeoutMs) },
       )
       if (!response.ok) return { error: `TheSportsDB ${providerDate} status ${response.status}`, events: null }
@@ -1193,7 +1198,7 @@ export const sportsTools = {
 
   listOddsSports: tool({
     description:
-      "List all currently active sport keys on The Odds API (e.g. soccer leagues, esports, mma). Call this FIRST if you are not sure which sportKey to use for getMatchOdds.",
+      "List active sport keys that have a production-capable AiCarry forecast model. Call this FIRST if you are not sure which sportKey to use.",
     inputSchema: z.object({}),
     execute: async () => {
       const data = await fetchWithKeyRotation(
@@ -1201,7 +1206,13 @@ export const sportsTools = {
         "ODDS_API_KEY",
       )
       if (Array.isArray(data)) {
-        return data.map((s: Record<string, unknown>) => ({ key: s.key, title: s.title, group: s.group }))
+        return data
+          .filter((s: Record<string, unknown>) => typeof s.key === "string" && sportRegistry.canFeature({
+            sport: String(s.group ?? s.title ?? s.key),
+            sportKey: s.key,
+            tournament: String(s.title ?? s.key),
+          }))
+          .map((s: Record<string, unknown>) => ({ key: s.key, title: s.title, group: s.group }))
       }
       return data
     },
@@ -1209,7 +1220,7 @@ export const sportsTools = {
 
   searchUpcomingEvents: tool({
     description:
-      "Search scheduled events up to 30 days ahead without using bookmaker prices. Covers every currently active sport/competition from The Odds API, or one supplied sportKey. Use this before asking the user to clarify sport/tournament when two participants are already named, and for requests about future schedules.",
+      "Search scheduled events up to 30 days ahead without using bookmaker prices. Returns only sport keys with an implemented AiCarry forecast model.",
     inputSchema: z.object({
       teamFilter: z.string().min(2).max(80).optional().describe("Optional participant/team name"),
       sportKey: z.string().min(2).max(120).optional().describe("Optional active sport key from listOddsSports"),

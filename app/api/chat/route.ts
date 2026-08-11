@@ -42,7 +42,8 @@ import {
   searchUpcomingEventsData,
   sportsTools,
 } from "@/lib/ai/sports-tools"
-import { calculateServerForecast } from "@/lib/ai/statistical-forecast-service"
+import { calculateServerForecast, getForecastRuntimeTimings } from "@/lib/ai/statistical-forecast-service"
+import { sportRegistry } from "@/lib/ai/sport-profiles"
 import { serverForecastRequestFromConfirmedEvent } from "@/lib/ai/server-forecast-request"
 import {
   finalFrozenForecastGeneration,
@@ -55,6 +56,7 @@ import {
 import { recordFinalGenerationOutcome } from "@/lib/ai/final-generation-metrics"
 import { confirmedTeamContextFacts } from "@/lib/ai/frozen-forecast-context"
 import { buildFollowUpsData, buildMatchSummaryData } from "@/lib/ai/chat-presentation"
+import { selectUniqueUpcomingEventByTeams } from "@/lib/ai/confirmed-event-selection"
 import {
   allowedSportsTools,
   canFinishSportsAnalysis,
@@ -118,8 +120,20 @@ type AnalysisErrorCode =
 interface AnalysisTiming {
   requestId: string
   mode: AnalysisMode
+  sportsForecastRequested: boolean
   eventId?: string
   sport?: string
+  sportProfile?: string
+  league?: string
+  modelVersion?: string
+  calibrationVersion?: string
+  probabilitySource?: string
+  contextCoverage?: number
+  featureCoverage?: number
+  availableSignalIds: string[]
+  availableFactIds: string[]
+  requiredMinimumBlocks: number
+  acceptedBlocks: number
   resolveEventMs: number
   generationAttemptMs: number
   qualityRepairMs: number
@@ -127,6 +141,7 @@ interface AnalysisTiming {
   generationTimedOut: boolean
   fallbackRendererUsed: boolean
   statisticalForecastMs: number
+  historicalDataMs: number
   researchMs: number
   teamContextMs: number
   contextCollectionMs: number
@@ -139,6 +154,15 @@ interface AnalysisTiming {
   fallbackRateByProvider?: Record<string, number>
   fallbackRateByMode?: Record<AnalysisMode, number>
   fallbackRateBySport?: Record<string, number>
+}
+
+function finalGenerationProvider(value: string): "deepseek" | "gemini" | "groq" | "openrouter" | "server-renderer" {
+  const normalized = value.toLocaleLowerCase("en")
+  if (normalized.includes("deepseek")) return "deepseek"
+  if (normalized.includes("gemini")) return "gemini"
+  if (normalized.includes("groq")) return "groq"
+  if (normalized.includes("openrouter")) return "openrouter"
+  return "server-renderer"
 }
 
 function serverPreparationRemainingMs(analysisStartedAt: number): number {
@@ -212,7 +236,7 @@ function errorMessage(error: unknown): string {
 function analysisErrorCode(error: unknown): AnalysisErrorCode {
   const message = errorMessage(error).toLocaleLowerCase("en")
   if (/match_not_found|independent_forecast_without_eligible_upcoming_event/u.test(message)) return "match_not_found"
-  if (/(?:football_)?statistical_data_unavailable|server_forecast_identity|generic_pre_match_input|team_history_statistical_data_unavailable|server_preparation_timeout/u.test(message)) {
+  if (/statistical_data_unavailable|model_not_promoted|unsupported_sport_key|server_forecast_identity|generic_pre_match_input|team_history_statistical_data_unavailable|server_preparation_timeout/u.test(message)) {
     return "statistical_data_unavailable"
   }
   if (/provider|api.?football|thesportsdb|brave|no ai provider|key.*configured|unauthorized|forbidden|rate.?limit/u.test(message)) {
@@ -251,6 +275,35 @@ function logAnalysisTiming(
     ...(input.eventId ? { eventId: input.eventId } : {}),
     ...(input.error ? { outcome: "error", errorCode: analysisErrorCode(input.error) } : { outcome: "ok" }),
   })
+  if (timing.sportsForecastRequested) {
+    console.info("[aicarry:forecast]", JSON.stringify({
+      requestId: timing.requestId,
+      eventId: input.eventId ?? timing.eventId ?? null,
+      sportProfile: timing.sportProfile ?? timing.sport ?? "unknown",
+      league: timing.league ?? null,
+      mode: timing.mode,
+      modelVersion: timing.modelVersion,
+      calibrationVersion: timing.calibrationVersion ?? "uncalibrated",
+      probabilitySource: timing.probabilitySource ?? "server-statistical-model",
+      contextCoverage: timing.contextCoverage ?? 0,
+      featureCoverage: timing.featureCoverage ?? 0,
+      availableSignalIds: timing.availableSignalIds,
+      availableFactIds: timing.availableFactIds,
+      requiredMinimumBlocks: timing.requiredMinimumBlocks,
+      acceptedBlocks: timing.acceptedBlocks,
+      generationProvider: finalGenerationProvider(timing.generationProvider),
+      providerAttempts: timing.finalGenerationProviderAttempts,
+      fallbackRendererUsed: timing.fallbackRendererUsed,
+      fallbackReason: timing.fallbackReason ?? null,
+      resolveEventMs: timing.resolveEventMs,
+      contextCollectionMs: timing.contextCollectionMs,
+      historicalDataMs: timing.historicalDataMs,
+      statisticalForecastMs: timing.statisticalForecastMs,
+      finalGenerationMs: timing.generationAttemptMs,
+      totalMs: Date.now() - startedAt,
+      ...(input.error ? { outcome: "error", errorCode: analysisErrorCode(input.error) } : { outcome: "ok" }),
+    }))
+  }
 }
 
 async function timedAnalysisStage<T>(
@@ -371,20 +424,6 @@ function eventParticipantNames(value: unknown): string[] {
     })
     : []
   return [...direct, ...participants].map((name) => name.trim()).filter(Boolean)
-}
-
-function eventMatchesClassifiedTeams(value: unknown, teams: string[]) {
-  const names = eventParticipantNames(value).map(normalizeParticipantSearchText).filter(Boolean)
-  const neededTeams = teams.slice(0, 2).map(normalizeParticipantSearchText).filter(Boolean)
-  if (names.length < 2 || neededTeams.length < 2) return false
-  return neededTeams.every((team) => names.some((name) => name.includes(team) || team.includes(name)))
-}
-
-function findClassifiedUpcomingEvent(resolved: unknown, teams: string[]) {
-  if (!resolved || typeof resolved !== "object" || Array.isArray(resolved)) return null
-  const record = resolved as Record<string, unknown>
-  const events = Array.isArray(record.events) ? record.events : []
-  return events.find((event) => eventMatchesClassifiedTeams(event, teams)) ?? null
 }
 
 interface MatchResearchTarget {
@@ -612,7 +651,7 @@ VOICE AND VERDICT:
 6. EVIDENCE ORDER: exact fixture identity/date; official current sources and public verified social posts; long-term team strength; opponent-adjusted recent form; efficiency; confirmed availability; venue/rest/travel; matchup; recent comparable head-to-head. Head-to-head from old seasons is weak evidence. Do not double-count a signal.
 7. Injuries, confirmed lineups, roster changes and breaking news may be used ONLY when they are explicitly present in fetched current data. Never reconstruct them from model memory. If they are unavailable, say briefly that they are not verified and do not use them to move the probabilities.
 8. NEVER mention tools, functions, APIs, errors or internal mechanics. If current data is incomplete, omit that unconfirmed detail and base the estimate only on verified facts. Never invent a tournament, fixture, statistic, injury, lineup or bookmaker number.
-9. SERVER STATISTICAL MODEL: the frozen forecast is already present in verified evidence. For football the server builds Elo, recency-adjusted form, attack, defence and expected goals from completed results; it derives 1X2 from the score distribution. Confirmed availability is stored as a fact and will affect the number only when its server-trained player impact exists. For other sports the server uses completed results and Elo until a sport-specific model exists. Your role is to explain the frozen result with verified facts, never to calculate or replace it.
+9. SERVER STATISTICAL MODEL: the frozen forecast is already present in verified evidence. For football the server builds recency-adjusted strength, form, attack, defence and expected goals from completed results; it derives 1X2 from the score distribution. Every other enabled sport uses its registered sport-specific formula; a sport without approved specialized data fails closed and is not replaced by generic Elo. Confirmed availability affects the number only through a deterministic server feature backed by verified evidence. Your role is to explain the frozen result, never to calculate or replace it.
 10. BOOKMAKER FIREWALL: freeze the AiCarry formula result before looking at any odds. Odds are never a feature, prior, baseline, calibration target or reason for changing your percentages. Only if the user explicitly asks about value, fetch odds afterward and compare the already-fixed AiCarry probability against the market in a separate sentence.
 11. DAILY FOOTBALL SCHEDULE: for a factual schedule request, call getFootballDailySchedule with the requested local date and timezone ${context.timeZone}. For a prediction request such as “today”, “tomorrow”, “best match” or “best bet” without named teams, the server has already selected a server-confirmed upcoming fixture and frozen its forecast before you answer. Do not call the daily schedule again when that frozen evidence is present. Never recommend a finished, live, cancelled or postponed fixture.
  12. Do not repeatedly announce missing data. Never write boilerplate such as “в доступных результатах нет признака...” or “ссылки прикреплены ниже”. Use the verified facts that are available and finish with a firm pick; never translate a provider limitation into “there is only one match”.
@@ -890,8 +929,9 @@ export async function POST(req: Request) {
       let finalized = false
       const analysisStartedAt = Date.now()
       const analysisTiming: AnalysisTiming = {
-        requestId: crypto.randomUUID(),
-        mode,
+      requestId: crypto.randomUUID(),
+      mode,
+      sportsForecastRequested: false,
         resolveEventMs: 0,
         generationAttemptMs: 0,
         qualityRepairMs: 0,
@@ -899,12 +939,17 @@ export async function POST(req: Request) {
         generationTimedOut: false,
         fallbackRendererUsed: false,
         statisticalForecastMs: 0,
+        historicalDataMs: 0,
         researchMs: 0,
         teamContextMs: 0,
         contextCollectionMs: 0,
         webResearchMs: 0,
         remainingBudgetBeforeFinalGeneration: 0,
         finalGenerationProviderAttempts: [],
+        availableSignalIds: [],
+        availableFactIds: [],
+        requiredMinimumBlocks: 0,
+        acceptedBlocks: 0,
       }
       let timingEventId: string | undefined
       const sourceNames = new Set<string>()
@@ -927,6 +972,7 @@ export async function POST(req: Request) {
               ? "analysis"
               : "general"
         const shouldValidateSportsAnswer = queryKind === "analysis"
+        analysisTiming.sportsForecastRequested = shouldValidateSportsAnswer
         const shouldGuardSportsEvidence = sportsIntent.isSportsQuery
         const shouldQualityGate = shouldValidateSportsAnswer || shouldGuardSportsEvidence
         const allowMarketComparison = requestsMarketComparison(userText)
@@ -1019,7 +1065,7 @@ export async function POST(req: Request) {
             if (typeof resolvedRecord.error === "string" && resolvedRecord.error.trim()) {
               resolverFailure = new Error(`provider_unavailable:${resolvedRecord.error}`)
             }
-            const resolvedExactEvent = findClassifiedUpcomingEvent(resolved, resolverTeams)
+            const resolvedExactEvent = selectUniqueUpcomingEventByTeams(resolved, resolverTeams)
             if (resolvedExactEvent && typeof resolved === "object" && !Array.isArray(resolved)) {
               exactEvent = resolvedExactEvent as Record<string, unknown>
               exactEventOutput = { ...resolvedRecord, events: [exactEvent] }
@@ -1174,7 +1220,30 @@ export async function POST(req: Request) {
           if (shouldValidateSportsAnswer) {
             if (forecastResult.value === null) throw new Error("statistical_data_unavailable")
             frozenForecast = forecastResult.value
+            const forecastRuntime = getForecastRuntimeTimings(frozenForecast)
+            analysisTiming.historicalDataMs = forecastRuntime.historicalDataMs
+            analysisTiming.contextCollectionMs = Math.max(
+              analysisTiming.contextCollectionMs,
+              forecastRuntime.contextCollectionMs,
+            )
             analysisTiming.sport = confirmedForecastRequest?.sportKey || confirmedForecastRequest?.sport || "unknown"
+            if (confirmedForecastRequest) {
+              const confirmedProfile = sportRegistry.resolve(confirmedForecastRequest)
+              analysisTiming.sportProfile = confirmedProfile.id
+              analysisTiming.league = confirmedForecastRequest.tournament
+              analysisTiming.modelVersion = frozenForecast.formulaVersion
+              analysisTiming.probabilitySource = confirmedProfile.forecastModel.id
+              analysisTiming.featureCoverage = frozenForecast.coverage
+              analysisTiming.calibrationVersion = "calibrationVersion" in frozenForecast
+                ? String(frozenForecast.calibrationVersion)
+                : "legacy-or-unavailable"
+              const forecastRecord = frozenForecast as unknown as {
+                signals?: Array<{ id?: unknown }>
+              }
+              analysisTiming.availableSignalIds = [...new Set(
+                (forecastRecord.signals ?? []).flatMap((signal) => typeof signal.id === "string" ? [signal.id] : []),
+              )]
+            }
             seededToolEvidence.push(createSportsToolEvidence(SPORTS_FORECAST_TOOL_NAME, frozenForecast))
           }
           if (researchResult.status === "fulfilled") webResearch = researchResult.value
@@ -1194,6 +1263,16 @@ export async function POST(req: Request) {
             eventParticipantNames(exactEvent),
             frozenReasoningPolicy.trustedFactLimit,
           )
+          analysisTiming.contextCoverage = Math.round(Math.min(
+            1,
+            (trustedWebFacts.length + confirmedContextFacts.length) /
+              Math.max(1, frozenReasoningPolicy.trustedFactLimit + frozenReasoningPolicy.teamContextFactLimit),
+          ) * 1_000) / 1_000
+          const frozenFeatures = frozenForecast?.features as { nflContextCoverage?: unknown } | undefined
+          const nflContextCoverage = typeof frozenFeatures?.nflContextCoverage === "number" && Number.isFinite(frozenFeatures.nflContextCoverage)
+            ? frozenFeatures.nflContextCoverage
+            : 0
+          analysisTiming.contextCoverage = Math.max(analysisTiming.contextCoverage, nflContextCoverage)
           verifiedFeaturedPrompt = `\n\nSERVER-CONFIRMED UPCOMING EVENT (facts only; do not alter identity):\n${JSON.stringify(exactEvent)}\n\nFROZEN SERVER FORECAST (the independent statistical calculation is already complete; copy these probabilities exactly and do not recalculate or change them):\n${frozenForecast ? JSON.stringify(frozenForecast) : "not required for this request"}${teamContexts.length > 0 ? `\n\nSERVER-PREFETCHED TEAM CONTEXT:\n${JSON.stringify(teamContexts)}` : ""}`
         } else if (queryKind !== "general") {
           // Factual sports requests do not necessarily identify one fixture,
@@ -1302,6 +1381,10 @@ export async function POST(req: Request) {
               acceptedSignalIds: generated.qualityDiagnostics.acceptedSignalIds,
               acceptedFactIds: generated.qualityDiagnostics.acceptedFactIds,
             })
+            analysisTiming.availableSignalIds = generated.qualityDiagnostics.availableModelSignalIds
+            analysisTiming.availableFactIds = generated.qualityDiagnostics.availableFactIds
+            analysisTiming.requiredMinimumBlocks = generated.qualityDiagnostics.requiredMinimumBlocks
+            analysisTiming.acceptedBlocks = generated.qualityDiagnostics.acceptedBlocks
             if (process.env.NODE_ENV !== "production") {
               console.info("[aicarry:final-generation-debug]", {
                 requestId: analysisTiming.requestId,
@@ -1360,13 +1443,13 @@ export async function POST(req: Request) {
             analysisTiming.fallbackRateByProvider = fallbackMetrics.fallbackRateByProvider
             analysisTiming.fallbackRateByMode = fallbackMetrics.fallbackRateByMode
             analysisTiming.fallbackRateBySport = fallbackMetrics.fallbackRateBySport
-            if (fallbackMetrics.fallbackRate1h > 1) {
+            if (fallbackMetrics.fallbackRate24h > 1) {
               console.warn("[aicarry:final-generation-alert]", {
                 requestId: analysisTiming.requestId,
                 eventId: confirmedEventId,
                 sport: analysisTiming.sport,
                 mode,
-                fallbackRate1h: fallbackMetrics.fallbackRate1h,
+                fallbackRate24h: fallbackMetrics.fallbackRate24h,
                 targetPercent: 1,
               })
             }

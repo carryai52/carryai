@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server"
 import {
   settleExpiredFootballForecasts,
+  settleExpiredSportForecasts,
+  runHistoricalFootballBacktest,
+  runHistoricalSportBacktests,
   syncConfiguredFootballHistory,
 } from "@/lib/ai/statistical-forecast-service"
 
@@ -18,19 +21,29 @@ export async function GET(request: Request) {
   }
 
   try {
-    const [settlementResult, historyResult] = await Promise.allSettled([
-      settleExpiredFootballForecasts(24),
-      syncConfiguredFootballHistory(1),
-    ])
-    if (settlementResult.status !== "fulfilled") throw settlementResult.reason
-    if (historyResult.status === "rejected") {
-      console.error("[aicarry] Statistical history import failed:", historyResult.reason)
+    // Settlement and historical replay both write results and rebuild metrics.
+    // Keep those phases ordered so an older backtest rebuild cannot overwrite
+    // metrics produced from newly settled production forecasts.
+    const footballSettlement = await settleExpiredFootballForecasts(24)
+    const sportSettlement = await settleExpiredSportForecasts(40)
+    let history = { attempted: 0, importedSeasons: 0, importedMatches: 0, completedSeasons: 0 }
+    let backtest = {
+      football: { considered: 0, forecasted: 0, skippedInsufficientHistory: 0 },
+      otherSports: { considered: 0, forecasted: 0, skippedInsufficientHistory: 0, bySport: {} },
     }
-    const settlement = settlementResult.value
-    const history = historyResult.status === "fulfilled"
-      ? historyResult.value
-      : { attempted: 0, importedSeasons: 0, importedMatches: 0, completedSeasons: 0 }
-    return NextResponse.json({ ok: true, settlement, history })
+    try {
+      history = await syncConfiguredFootballHistory(1)
+      const football = await runHistoricalFootballBacktest(24)
+      const otherSports = await runHistoricalSportBacktests(12)
+      backtest = { football, otherSports }
+    } catch (error) {
+      console.error("[aicarry] Statistical history/backtest job failed:", error)
+    }
+    const settlement = {
+      football: footballSettlement,
+      otherSports: sportSettlement,
+    }
+    return NextResponse.json({ ok: true, settlement, history, backtest })
   } catch (error) {
     console.error("[aicarry] Statistical model settlement job failed:", error)
     return NextResponse.json({ error: "settlement_failed" }, { status: 500 })

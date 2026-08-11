@@ -8,6 +8,7 @@ export interface CalibrationMetrics {
   logLoss: number | null
   brierScore: number | null
   calibrationError: number | null
+  accuracy: number | null
   temperature: number
   calibration: {
     bins: Array<{ lower: number; upper: number; count: number; predicted: number; observed: number }>
@@ -51,7 +52,7 @@ function rounded(value: number): number {
 export function calculateCalibrationMetrics(samples: CalibrationSample[]): CalibrationMetrics {
   const valid = samples.filter((sample) => normalize(sample.probabilities).some(([label]) => label === sample.actualOutcome))
   if (valid.length === 0) {
-    return { sampleSize: 0, logLoss: null, brierScore: null, calibrationError: null, temperature: 1, calibration: { bins: [] } }
+    return { sampleSize: 0, logLoss: null, brierScore: null, calibrationError: null, accuracy: null, temperature: 1, calibration: { bins: [] } }
   }
 
   let temperature = 1
@@ -74,9 +75,12 @@ export function calculateCalibrationMetrics(samples: CalibrationSample[]): Calib
     observedTotal: 0,
   }))
   let brier = 0
+  let correct = 0
   for (const sample of valid) {
     const calibrated = applyTemperatureCalibration(sample.probabilities, temperature)
     const entries = normalize(calibrated)
+    const predicted = entries.reduce((best, entry) => entry[1] > best[1] ? entry : best)
+    if (predicted[0] === sample.actualOutcome) correct += 1
     let sampleBrier = 0
     for (const [label, probability] of entries) {
       const actual = label === sample.actualOutcome ? 1 : 0
@@ -106,6 +110,7 @@ export function calculateCalibrationMetrics(samples: CalibrationSample[]): Calib
     logLoss: rounded(logLoss(valid, temperature)),
     brierScore: rounded(brier / valid.length),
     calibrationError: rounded(calibrationError),
+    accuracy: rounded(correct / valid.length),
     temperature,
     calibration: { bins: calibration.map((bin) => ({ ...bin, predicted: rounded(bin.predicted), observed: rounded(bin.observed) })) },
   }

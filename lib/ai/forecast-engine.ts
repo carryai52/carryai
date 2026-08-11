@@ -8,16 +8,42 @@ import {
 
 export const FIXTURE_IDENTITY_EVIDENCE_SOURCE = "AiCarry fixture registry" as const
 export const STATISTICAL_RATING_MODEL_VERSION = "AiCarry Statistical Rating Model v2" as const
-export const NFL_PRESEASON_MODEL_VERSION = "AiCarry NFL Preseason Model v1" as const
+export const NFL_PRESEASON_MODEL_VERSION = "AiCarry NFL Preseason Model v2" as const
+export const BASKETBALL_MODEL_VERSION = "AiCarry Basketball Margin Model v1" as const
+export const NFL_REGULAR_MODEL_VERSION = "AiCarry NFL Regular Margin Model v1" as const
+export const HOCKEY_MODEL_VERSION = "AiCarry Hockey Goal Distribution Model v1" as const
+export const BASEBALL_MODEL_VERSION = "AiCarry Baseball Run Distribution Model v1" as const
+export const CRICKET_T20_MODEL_VERSION = "AiCarry Cricket T20 Form Model v1" as const
+export const CRICKET_ODI_MODEL_VERSION = "AiCarry Cricket ODI Form Model v1" as const
+export const CRICKET_TEST_MODEL_VERSION = "AiCarry Cricket Test Outcome Model v1" as const
+export const RUGBY_MODEL_VERSION = "AiCarry Rugby Margin Model v1" as const
+export const VOLLEYBALL_MODEL_VERSION = "AiCarry Volleyball Set Model v1" as const
+export const HANDBALL_MODEL_VERSION = "AiCarry Handball Goal Model v1" as const
+export const TENNIS_MODEL_VERSION = "AiCarry Tennis Player Model v1" as const
+
+export type SportSpecificModelVersion =
+  | typeof BASKETBALL_MODEL_VERSION
+  | typeof NFL_REGULAR_MODEL_VERSION
+  | typeof HOCKEY_MODEL_VERSION
+  | typeof BASEBALL_MODEL_VERSION
+  | typeof CRICKET_T20_MODEL_VERSION
+  | typeof CRICKET_ODI_MODEL_VERSION
+  | typeof CRICKET_TEST_MODEL_VERSION
+  | typeof RUGBY_MODEL_VERSION
+  | typeof VOLLEYBALL_MODEL_VERSION
+  | typeof HANDBALL_MODEL_VERSION
+  | typeof TENNIS_MODEL_VERSION
 
 export type { FootballPreMatchFeatures, HistoricalFootballMatch, StatisticalFootballForecast }
 export { STATISTICAL_FOOTBALL_MODEL_VERSION, isStatisticalFootballForecast }
 
+/** Read-only compatibility shape for snapshots created before sport profiles. */
 export interface GenericRatingForecast {
   eventId: string
   home: string
   away: string
   formulaVersion: typeof STATISTICAL_RATING_MODEL_VERSION
+  calibrationVersion?: string
   marketUsed: false
   probabilities: Record<string, number>
   coverage: number
@@ -35,6 +61,59 @@ export interface GenericRatingForecast {
       available: boolean
       confidence: number
       evidenceIds: string[]
+      sourceType?: string
+    }>
+    sources: Array<{ source: string; detail: string }>
+  }
+}
+
+export interface SportSpecificTeamForecast {
+  eventId: string
+  home: string
+  away: string
+  formulaVersion: SportSpecificModelVersion
+  modelVersion: SportSpecificModelVersion
+  calibrationVersion: string
+  sportProfile: string
+  marketUsed: false
+  probabilities: Record<string, number>
+  rawProbabilities: Record<string, number>
+  calibratedProbabilities: Record<string, number>
+  coverage: number
+  signals: Array<{
+    id: string
+    featureIds: string[]
+    favoredSide: "home" | "away" | "neutral"
+    strength: "tiny" | "small" | "moderate" | "strong"
+  }>
+  evidenceIds: string[]
+  createdAt: string
+  dataSnapshotAt: string
+  features: {
+    model:
+      | "basketball-margin"
+      | "nfl-regular-margin"
+      | "hockey-goal-distribution"
+      | "baseball-run-distribution"
+      | "cricket-t20-form"
+      | "cricket-odi-form"
+      | "cricket-test-outcome"
+      | "rugby-margin"
+      | "volleyball-set"
+      | "handball-goal"
+      | "tennis-player-model"
+    historyMatchCount: number
+    homeRating: number
+    awayRating: number
+    homeAdvantage?: number
+    sportProfile: string
+    featureAvailability: Record<string, {
+      id: string
+      value?: number
+      available: boolean
+      confidence: number
+      evidenceIds: string[]
+      sourceType: string
     }>
     sources: Array<{ source: string; detail: string }>
   }
@@ -45,14 +124,28 @@ export interface NflPreseasonForecast {
   home: string
   away: string
   formulaVersion: typeof NFL_PRESEASON_MODEL_VERSION
+  modelVersion: typeof NFL_PRESEASON_MODEL_VERSION
+  calibrationVersion: string
+  sportProfile: "nfl-preseason"
   marketUsed: false
   probabilities: Record<string, number>
+  rawProbabilities: Record<string, number>
+  calibratedProbabilities: Record<string, number>
   coverage: number
+  signals: Array<{
+    id: string
+    featureIds: string[]
+    favoredSide: "home" | "away" | "neutral"
+    strength: "tiny" | "small" | "moderate" | "strong"
+  }>
+  evidenceIds: string[]
+  createdAt: string
+  dataSnapshotAt: string
   features: {
     model: "nfl-preseason-signals"
     historyMatchCount: number
-    homeRating: number
-    awayRating: number
+    homeRating: number | null
+    awayRating: number | null
     homeField: "none" | "small" | "meaningful"
     restDays: { home: number | null; away: number | null }
     quarterback: {
@@ -82,6 +175,14 @@ export interface NflPreseasonForecast {
     preseasonFormDiff: number | "unavailable"
     restDiff: number | "unavailable"
     homeAdvantage: number
+    featureAvailability: Record<string, {
+      id: string
+      value?: number
+      available: boolean
+      confidence: number
+      evidenceIds: string[]
+      sourceType: "historical-results" | "fixture" | "official-context" | "verified-context" | "unavailable"
+    }>
     nflContextFacts: NflPreseasonContextFact[]
     nflContextCoverage: number
     nflContextSources: Array<{ title: string; url: string }>
@@ -145,7 +246,7 @@ export interface NflPreseasonContextFact {
   confirmed: boolean
 }
 
-export type AiCarryForecast = StatisticalFootballForecast | GenericRatingForecast | NflPreseasonForecast
+export type AiCarryForecast = StatisticalFootballForecast | GenericRatingForecast | SportSpecificTeamForecast | NflPreseasonForecast
 
 export interface LegacyAiCarryForecast {
   eventId: string
@@ -159,129 +260,6 @@ export interface LegacyAiCarryForecast {
 }
 
 export type RecognizedAiCarryForecast = AiCarryForecast | LegacyAiCarryForecast
-
-export interface GenericPreMatchInput {
-  eventId: string
-  home: { id: string; name: string }
-  away: { id: string; name: string }
-  history: HistoricalFootballMatch[]
-  sources?: Array<{ source: string; detail: string }>
-  /** A server-confirmed home-team convention for team sports only. */
-  homeAdvantage?: number
-  /** Profiles use this marker so the baseline never masquerades as a generic answer. */
-  sportProfile?: string
-  /** Team profiles must fail closed rather than manufacture a 55/45 from listing order. */
-  minimumTeamHistory?: number
-}
-
-function clamp(value: number, min: number, max: number): number {
-  return Math.min(Math.max(value, min), max)
-}
-
-function roundToHundred(values: Array<{ key: string; value: number }>): Record<string, number> {
-  const floors = values.map((item) => ({ ...item, floor: Math.floor(item.value), fraction: item.value - Math.floor(item.value) }))
-  let remainder = 100 - floors.reduce((sum, item) => sum + item.floor, 0)
-  floors.sort((left, right) => right.fraction - left.fraction)
-  for (let index = 0; index < floors.length && remainder > 0; index += 1, remainder -= 1) floors[index].floor += 1
-  return Object.fromEntries(floors.map((item) => [item.key, item.floor]))
-}
-
-function completedHistory(input: HistoricalFootballMatch[]): HistoricalFootballMatch[] {
-  const seen = new Set<string>()
-  return input
-    .filter((match) => {
-      const kickoff = Date.parse(match.kickoffAt)
-      return Boolean(
-        match.id &&
-        match.homeTeamId &&
-        match.awayTeamId &&
-        match.homeTeamId !== match.awayTeamId &&
-        Number.isFinite(kickoff) &&
-        Number.isFinite(match.homeGoals) &&
-        Number.isFinite(match.awayGoals),
-      )
-    })
-    .sort((left, right) => Date.parse(left.kickoffAt) - Date.parse(right.kickoffAt))
-    .filter((match) => {
-      if (seen.has(match.id)) return false
-      seen.add(match.id)
-      return true
-    })
-}
-
-/**
- * A server-only bridge for sports that do not yet have a sport-specific
- * scoring model. It uses only completed results and Elo; no LLM values enter.
- */
-export function calculateGenericRatingForecast(input: GenericPreMatchInput): GenericRatingForecast {
-  if (!input.eventId.trim() || !input.home.id || !input.away.id || input.home.id === input.away.id) {
-    throw new Error("generic_pre_match_input_invalid")
-  }
-  const history = completedHistory(input.history)
-  const homeHistory = history.filter((match) => match.homeTeamId === input.home.id || match.awayTeamId === input.home.id).length
-  const awayHistory = history.filter((match) => match.homeTeamId === input.away.id || match.awayTeamId === input.away.id).length
-  const minimumTeamHistory = Math.max(0, Math.floor(input.minimumTeamHistory ?? 0))
-  if (minimumTeamHistory > 0 && (homeHistory < minimumTeamHistory || awayHistory < minimumTeamHistory)) {
-    throw new Error("team_history_statistical_data_unavailable")
-  }
-  const homeAdvantage = Number.isFinite(input.homeAdvantage) ? input.homeAdvantage! : 35
-  const ratings = new Map<string, number>()
-  const ratingFor = (teamId: string) => ratings.get(teamId) ?? 1_500
-
-  for (const match of history) {
-    const homeRating = ratingFor(match.homeTeamId)
-    const awayRating = ratingFor(match.awayTeamId)
-    const expectedHome = 1 / (1 + 10 ** ((awayRating - homeRating - homeAdvantage) / 400))
-    const actualHome = match.homeGoals === match.awayGoals ? 0.5 : match.homeGoals > match.awayGoals ? 1 : 0
-    const margin = 1 + Math.min(0.25, Math.max(0, Math.abs(match.homeGoals - match.awayGoals) - 1) * 0.06)
-    const delta = 22 * margin * (actualHome - expectedHome)
-    ratings.set(match.homeTeamId, homeRating + delta)
-    ratings.set(match.awayTeamId, awayRating - delta)
-  }
-
-  const homeRating = ratings.get(input.home.id) ?? 1_500
-  const awayRating = ratings.get(input.away.id) ?? 1_500
-  const homeShare = clamp(1 / (1 + 10 ** ((awayRating - homeRating - homeAdvantage) / 400)), 0.08, 0.92)
-  const coverage = clamp((Math.min(homeHistory, 12) + Math.min(awayHistory, 12)) / 24, 0, 1)
-
-  return {
-    eventId: input.eventId.trim(),
-    home: input.home.name,
-    away: input.away.name,
-    formulaVersion: STATISTICAL_RATING_MODEL_VERSION,
-    marketUsed: false,
-    probabilities: roundToHundred([
-      { key: input.home.name, value: homeShare * 100 },
-      { key: input.away.name, value: (1 - homeShare) * 100 },
-    ]),
-    coverage: Math.round(coverage * 1_000) / 1_000,
-    features: {
-      model: input.sportProfile ? "team-baseline-rating" : "elo-rating",
-      historyMatchCount: history.length,
-      homeRating: Math.round(homeRating),
-      awayRating: Math.round(awayRating),
-      homeAdvantage,
-      ...(input.sportProfile ? {
-        sportProfile: input.sportProfile,
-        featureAvailability: {
-          teamStrength: {
-            value: Math.round(Math.abs(homeRating - awayRating)),
-            available: true,
-            confidence: Math.round(coverage * 1_000) / 1_000,
-            evidenceIds: history.map((match) => `history:${match.id}`).slice(0, 24),
-          },
-          homeField: {
-            value: homeAdvantage,
-            available: homeAdvantage > 0,
-            confidence: homeAdvantage > 0 ? 1 : 0,
-            evidenceIds: homeAdvantage > 0 ? [`fixture:${input.eventId}`] : [],
-          },
-        },
-      } : {}),
-      sources: input.sources ?? [],
-    },
-  }
-}
 
 export function isAiCarryForecast(value: unknown): value is AiCarryForecast {
   if (isStatisticalFootballForecast(value)) return true
@@ -305,7 +283,30 @@ export function isAiCarryForecast(value: unknown): value is AiCarryForecast {
     typeof record.probabilities === "object" &&
     Boolean(record.features) &&
     typeof record.features === "object"
-  return generic || nfl
+  const sportSpecificVersions = new Set<string>([
+    BASKETBALL_MODEL_VERSION,
+    NFL_REGULAR_MODEL_VERSION,
+    HOCKEY_MODEL_VERSION,
+    BASEBALL_MODEL_VERSION,
+    CRICKET_T20_MODEL_VERSION,
+    CRICKET_ODI_MODEL_VERSION,
+    CRICKET_TEST_MODEL_VERSION,
+    RUGBY_MODEL_VERSION,
+    VOLLEYBALL_MODEL_VERSION,
+    HANDBALL_MODEL_VERSION,
+    TENNIS_MODEL_VERSION,
+  ])
+  const sportSpecific = typeof record.formulaVersion === "string" &&
+    sportSpecificVersions.has(record.formulaVersion) &&
+    record.marketUsed === false &&
+    typeof record.eventId === "string" &&
+    typeof record.home === "string" &&
+    typeof record.away === "string" &&
+    Boolean(record.probabilities) &&
+    typeof record.probabilities === "object" &&
+    Boolean(record.features) &&
+    typeof record.features === "object"
+  return generic || nfl || sportSpecific
 }
 
 /** Read-only compatibility for forecasts already persisted before v2. */

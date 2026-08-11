@@ -391,6 +391,7 @@ export const preMatchFeatures = pgTable(
     id: text("id").primaryKey(),
     eventId: text("eventId").notNull(),
     providerFixtureId: text("providerFixtureId"),
+    fixtureProvider: text("fixtureProvider"),
     sport: text("sport").notNull(),
     leagueId: text("leagueId"),
     modelVersion: text("modelVersion").notNull(),
@@ -419,6 +420,13 @@ export const modelForecasts = pgTable(
     awayTeam: text("awayTeam").notNull(),
     kickoffAt: timestamp("kickoffAt").notNull(),
     probabilities: jsonb("probabilities").notNull(),
+    rawProbabilities: jsonb("rawProbabilities"),
+    calibratedProbabilities: jsonb("calibratedProbabilities"),
+    calibrationVersion: text("calibrationVersion"),
+    dataSnapshotAt: timestamp("dataSnapshotAt"),
+    contextCoverage: doublePrecision("contextCoverage"),
+    featureCoverage: doublePrecision("featureCoverage"),
+    evidenceIds: jsonb("evidenceIds"),
     expectedGoals: jsonb("expectedGoals"),
     createdAt: timestamp("createdAt").notNull().defaultNow(),
     settledAt: timestamp("settledAt"),
@@ -427,6 +435,28 @@ export const modelForecasts = pgTable(
     uniqueIndex("model_forecasts_event_model_uidx").on(t.eventId, t.modelVersion),
     index("model_forecasts_pending_settlement_idx").on(t.kickoffAt, t.settledAt),
     index("model_forecasts_league_created_idx").on(t.leagueId, t.createdAt),
+  ],
+)
+
+/**
+ * Cross-instance immutable forecast cache. Vercel isolates do not share the
+ * in-memory Map used for the fast path, so a snapshot key must resolve to one
+ * persisted probability vector until its data window expires.
+ */
+export const forecastSnapshots = pgTable(
+  "forecast_snapshots",
+  {
+    snapshotKey: text("snapshotKey").primaryKey(),
+    eventId: text("eventId").notNull(),
+    sportProfile: text("sportProfile").notNull(),
+    modelVersion: text("modelVersion").notNull(),
+    forecastPayload: jsonb("forecastPayload").notNull(),
+    expiresAt: timestamp("expiresAt").notNull(),
+    createdAt: timestamp("createdAt").notNull().defaultNow(),
+  },
+  (t) => [
+    index("forecast_snapshots_event_model_idx").on(t.eventId, t.modelVersion),
+    index("forecast_snapshots_expiry_idx").on(t.expiresAt),
   ],
 )
 
@@ -457,6 +487,8 @@ export const modelMetrics = pgTable(
     logLoss: doublePrecision("logLoss"),
     brierScore: doublePrecision("brierScore"),
     calibrationError: doublePrecision("calibrationError"),
+    accuracy: doublePrecision("accuracy"),
+    calibrationVersion: text("calibrationVersion"),
     temperature: doublePrecision("temperature"),
     calibration: jsonb("calibration").notNull(),
     calculatedAt: timestamp("calculatedAt").notNull().defaultNow(),

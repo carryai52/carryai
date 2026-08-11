@@ -193,6 +193,7 @@ describe("featured match", () => {
       tournament: "FIFA World Cup",
       home: "Spain",
       away: "Argentina",
+      scheduleKey: "sportsdb_soccer",
     })
     const copy = buildFeaturedMatchCopy(match!, "ru", "20 июля 2026 г., 05:00 (UTC+05:00)")
     expect(copy).toEqual({

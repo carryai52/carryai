@@ -57,6 +57,28 @@ describe("featured match source", () => {
     })
   })
 
+  it("does not feature a sport whose statistical model has no approved data", async () => {
+    const primary: FeaturedScheduleProvider = {
+      kind: "odds",
+      name: "The Odds API",
+      completeByDesign: true,
+      listSports: async () => [
+        { active: true, group: "Basketball", has_outrights: false, key: "basketball_wnba", title: "WNBA" },
+        { active: true, group: "MMA", has_outrights: false, key: "mma_ufc", title: "UFC" },
+      ],
+      listEvents: async (sport) => [{
+        id: sport.key,
+        commence_time: "2026-07-18T18:00:00Z",
+        home_team: "Home",
+        away_team: "Away",
+      }],
+    }
+    const result = await createFeaturedMatchSource({ primary, fallback: unusedFallback() }).load(fixedNow)
+
+    expect(result.candidates.map((candidate) => candidate.id)).toEqual(["basketball_wnba"])
+    expect(result.coverage.competitionsDiscovered).toBe(1)
+  })
+
   it("shares an in-flight load and reuses the cached result until its TTL expires", async () => {
     let clock = 1_000
     let listSportsCalls = 0
@@ -110,7 +132,7 @@ describe("featured match source", () => {
         active: true,
         group: "Sport",
         has_outrights: false,
-        key: `sport_${index}`,
+        key: `basketball_test_${index}`,
         title: `Competition ${index}`,
       })),
       listEvents: async (sport) => {
@@ -146,7 +168,7 @@ describe("featured match source", () => {
         active: true,
         group: "Sport",
         has_outrights: false,
-        key: `sport_${index}`,
+        key: `basketball_test_${index}`,
         title: `Competition ${index}`,
       })),
       listEvents: async (sport) => {
@@ -173,8 +195,8 @@ describe("featured match source", () => {
       competitionsDiscovered: 3,
       competitionsQueried: 1,
       competitionsLoaded: 0,
-      failedCompetitions: ["sport_0"],
-      unqueriedCompetitions: ["sport_1", "sport_2"],
+      failedCompetitions: ["basketball_test_0"],
+      unqueriedCompetitions: ["basketball_test_1", "basketball_test_2"],
     })
   })
 
@@ -234,6 +256,8 @@ describe("featured match source", () => {
       "fallback-observed",
       "primary-observed",
     ])
+    expect(result.candidates.find((candidate) => candidate.id === "fallback-observed")?.scheduleKey)
+      .toBe("basketball_sportsdb")
     expect(result.coverage).toMatchObject({
       complete: false,
       fallback: true,
@@ -330,6 +354,7 @@ describe("featured match source", () => {
       to: "2026-08-15T10:00:00Z",
     })
     expect(result.candidates.map((candidate) => candidate.id)).toEqual(["fallback-event"])
+    expect(result.candidates[0]?.scheduleKey).toBe("basketball_sportsdb")
     expect(result.coverage).toMatchObject({
       source: "TheSportsDB",
       fallback: true,

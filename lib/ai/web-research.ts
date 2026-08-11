@@ -2,6 +2,7 @@ import { and, eq, gt, lt } from "drizzle-orm"
 import { db } from "../db"
 import { matchResearchCache } from "../db/schema"
 import type { AnalysisMode } from "./types"
+import { classifyVerifiedSportsFact } from "./verified-sports-fact"
 
 const MAX_RESEARCH_CHARS = 12_000
 const MAX_RESEARCH_PASS_CHARS = 4_000
@@ -232,8 +233,8 @@ export function extractTrustedSportsFacts(
       if (!url || !TRUSTED_SPORTS_FACT_HOST.test(new URL(url).hostname)) return []
       const excerpt = extractResearchHighlights(block, 1)[0]
       if (!excerpt) return []
-      const normalizedExcerpt = normalizedResearchText(excerpt)
-      return participantNames.some((name) => normalizedExcerpt.includes(name)) ? [excerpt] : []
+      const claims = classifyVerifiedSportsFact(excerpt, participants)
+      return claims?.concrete === true ? [excerpt] : []
     })
     .filter((fact, index, all) => all.indexOf(fact) === index)
     .slice(0, Math.max(0, maximum))

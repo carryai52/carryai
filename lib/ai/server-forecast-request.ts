@@ -7,6 +7,8 @@ export interface ServerForecastRequest {
   home: string
   away: string
   startTime: string
+  /** Server/provider revision for lineup, injury or fixture updates. */
+  dataSnapshotVersion?: string
 }
 
 function textField(value: unknown) {
@@ -56,9 +58,21 @@ export function serverForecastRequestFromConfirmedEvent(event: unknown): ServerF
   const sportKey = textField(record.sportKey)
   const tournament = textField(record.tournament) || textField(record.league)
   const startTime = textField(record.startTime)
+  const dataSnapshotVersion = textField(record.dataSnapshotVersion)
+    || textField(record.updatedAt)
+    || textField(record.lastUpdate)
   const [home, away] = eventParticipantNames(record)
   if (!eventId || !sport || !sportKey || !home || !away || home === away || !Number.isFinite(Date.parse(startTime))) {
     return null
   }
-  return { eventId, sport, sportKey, ...(tournament ? { tournament } : {}), home, away, startTime }
+  return {
+    eventId,
+    sport,
+    sportKey,
+    ...(tournament ? { tournament } : {}),
+    home,
+    away,
+    startTime,
+    ...(dataSnapshotVersion ? { dataSnapshotVersion } : {}),
+  }
 }

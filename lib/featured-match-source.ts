@@ -5,6 +5,8 @@ import {
   type FeaturedSportDescriptor,
 } from "./featured-match"
 import { formatOddsApiTimestamp } from "./ai/upcoming-events"
+import { sportRegistry } from "./ai/sport-profiles"
+import { theSportsDbV1Url } from "./ai/the-sports-db"
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const ODDS_EVENT_LOOKBACK_MS = 6 * DAY_MS
@@ -107,7 +109,12 @@ function normalizeProviderEvents(
     const candidate = provider.kind === "odds"
       ? normalizeOddsApiFeaturedEvent(value, sport)
       : normalizeTheSportsDbFeaturedEvent(value)
-    return candidate ? [candidate] : []
+    if (!candidate) return []
+    return sportRegistry.canFeature({
+      sport: candidate.sport,
+      sportKey: candidate.scheduleKey ?? "",
+      tournament: candidate.tournament,
+    }) ? [candidate] : []
   })
 }
 
@@ -193,7 +200,14 @@ export function createFeaturedMatchSource(
       }
     }
 
-    const sports = activeSports(sportsPayload)
+    const discoveredSports = activeSports(sportsPayload)
+    const sports = provider.kind === "odds"
+      ? discoveredSports.filter((sport) => sportRegistry.canFeature({
+          sport: sport.group,
+          sportKey: sport.key,
+          tournament: sport.title,
+        }))
+      : discoveredSports
     const failedCompetitions: string[] = []
     const candidates: FeaturedMatchCandidate[] = []
     let competitionsLoaded = 0
@@ -456,10 +470,8 @@ function createTheSportsDbFallbackProvider(): FeaturedScheduleProvider {
       title: date,
     })),
     listEvents: async (date, _window, signal) => {
-      const configured = process.env.THESPORTSDB_API_KEY?.trim()
-      const key = configured && /^[a-z0-9_-]+$/iu.test(configured) ? configured : "3"
       const response = await fetch(
-        `https://www.thesportsdb.com/api/v1/json/${encodeURIComponent(key)}/eventsday.php?d=${encodeURIComponent(date.key)}`,
+        theSportsDbV1Url(`/eventsday.php?d=${encodeURIComponent(date.key)}`),
         { cache: "no-store", signal },
       )
       if (!response.ok) throw new Error(`TheSportsDB fallback failed with status ${response.status}`)

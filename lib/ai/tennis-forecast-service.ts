@@ -1,4 +1,14 @@
-import { STATISTICAL_RATING_MODEL_VERSION, type AiCarryForecast } from "./forecast-engine"
+import {
+  TENNIS_MODEL_VERSION,
+  type AiCarryForecast,
+  type SportSpecificTeamForecast,
+} from "./forecast-engine"
+import type {
+  SportForecastModel,
+  SportModelEvent,
+  SportModelSignal,
+  SportRawPrediction,
+} from "./sport-forecast-model"
 
 /**
  * Tennis is player- and surface-specific. The service is intentionally unable
@@ -109,11 +119,55 @@ function weightedDifference(home: TennisPlayerSnapshot, away: TennisPlayerSnapsh
   return { value, available, total }
 }
 
-export class TennisForecastService {
-  async calculate(request: TennisForecastRequest): Promise<AiCarryForecast> {
-    const snapshots = await loadSnapshots()
-    const home = snapshotFor(snapshots, request.home)
-    const away = snapshotFor(snapshots, request.away)
+interface TennisRuntimeContext {
+  verifiedFactIds: string[]
+}
+
+type RatedTennisPlayerSnapshot = TennisPlayerSnapshot & {
+  overallElo: number
+  surfaceElo: number
+}
+
+interface TennisRuntimeFeatures {
+  event: SportModelEvent
+  home: RatedTennisPlayerSnapshot
+  away: RatedTennisPlayerSnapshot
+  difference: ReturnType<typeof weightedDifference>
+  evidenceIds: string[]
+  coverage: number
+}
+
+interface TennisRuntimePrediction extends SportRawPrediction {
+  forecast: SportSpecificTeamForecast
+}
+
+export class TennisForecastService implements SportForecastModel<
+  TennisPlayerSnapshot[],
+  TennisRuntimeContext,
+  TennisRuntimeFeatures,
+  TennisRuntimePrediction
+> {
+  readonly id = "tennis-player-model"
+  readonly modelVersion = TENNIS_MODEL_VERSION
+
+  collectHistoricalData(_event: SportModelEvent): Promise<TennisPlayerSnapshot[]> {
+    void _event
+    return loadSnapshots()
+  }
+
+  async collectContext(_event: SportModelEvent): Promise<TennisRuntimeContext> {
+    void _event
+    return { verifiedFactIds: [] }
+  }
+
+  buildFeatures(
+    event: SportModelEvent,
+    snapshots: TennisPlayerSnapshot[],
+    _context: TennisRuntimeContext,
+  ): TennisRuntimeFeatures {
+    void _context
+    const home = snapshotFor(snapshots, event.home)
+    const away = snapshotFor(snapshots, event.away)
     if (!home || !away || home.availability === "out" || away.availability === "out") {
       throw new Error("tennis_statistical_data_unavailable")
     }
@@ -123,17 +177,51 @@ export class TennisForecastService {
     if (home.overallElo === undefined || away.overallElo === undefined || home.surfaceElo === undefined || away.surfaceElo === undefined || difference.available < 0.6) {
       throw new Error("tennis_statistical_data_unavailable")
     }
-    const homeProbability = 1 / (1 + Math.exp(-difference.value / 75))
     const evidenceIds = [...new Set([...(home.evidenceIds ?? []), ...(away.evidenceIds ?? [])])]
     const coverage = Math.round((difference.available / difference.total) * 1_000) / 1_000
     return {
-      eventId: request.eventId,
-      home: request.home,
-      away: request.away,
-      formulaVersion: STATISTICAL_RATING_MODEL_VERSION,
-      marketUsed: false,
-      probabilities: roundToHundred(request.home, request.away, homeProbability),
+      event,
+      home: home as RatedTennisPlayerSnapshot,
+      away: away as RatedTennisPlayerSnapshot,
+      difference,
+      evidenceIds,
       coverage,
+    }
+  }
+
+  predict(features: TennisRuntimeFeatures): TennisRuntimePrediction {
+    const { event, home, away, difference, evidenceIds, coverage } = features
+    const homeProbability = 1 / (1 + Math.exp(-difference.value / 75))
+    const probabilities = roundToHundred(event.home, event.away, homeProbability)
+    const rawProbabilities = {
+      [event.home]: homeProbability * 100,
+      [event.away]: (1 - homeProbability) * 100,
+    }
+    const createdAt = new Date().toISOString()
+    const forecast: SportSpecificTeamForecast = {
+      eventId: event.eventId,
+      home: event.home,
+      away: event.away,
+      formulaVersion: TENNIS_MODEL_VERSION,
+      modelVersion: TENNIS_MODEL_VERSION,
+      calibrationVersion: "uncalibrated-v1",
+      sportProfile: "tennis",
+      marketUsed: false,
+      probabilities,
+      rawProbabilities,
+      calibratedProbabilities: rawProbabilities,
+      coverage,
+      signals: [
+        {
+          id: "tennis:player-strength",
+          featureIds: ["overallElo", "surfaceElo"],
+          favoredSide: homeProbability === 0.5 ? "neutral" : homeProbability > 0.5 ? "home" : "away",
+          strength: Math.abs(homeProbability - 0.5) >= 0.2 ? "strong" : Math.abs(homeProbability - 0.5) >= 0.1 ? "moderate" : "small",
+        },
+      ],
+      evidenceIds,
+      createdAt,
+      dataSnapshotAt: createdAt,
       features: {
         model: "tennis-player-model",
         historyMatchCount: 0,
@@ -141,15 +229,45 @@ export class TennisForecastService {
         awayRating: Math.round(away.overallElo),
         sportProfile: "tennis",
         featureAvailability: {
-          overallElo: { value: Math.abs(home.overallElo - away.overallElo), available: true, confidence: 1, evidenceIds },
-          surfaceElo: { value: Math.abs(home.surfaceElo - away.surfaceElo), available: true, confidence: 1, evidenceIds },
-          serveReturn: { available: difference.available >= 0.8, confidence: coverage, evidenceIds },
-          fatigue: { available: home.fatigue !== undefined && away.fatigue !== undefined, confidence: coverage, evidenceIds },
-          availability: { available: home.availability !== undefined && away.availability !== undefined, confidence: coverage, evidenceIds },
+          overallElo: { id: "overallElo", value: Math.abs(home.overallElo - away.overallElo), available: true, confidence: 1, evidenceIds, sourceType: "verified-context" },
+          surfaceElo: { id: "surfaceElo", value: Math.abs(home.surfaceElo - away.surfaceElo), available: true, confidence: 1, evidenceIds, sourceType: "verified-context" },
+          serveReturn: { id: "serveReturn", available: difference.available >= 0.8, confidence: coverage, evidenceIds, sourceType: "verified-context" },
+          fatigue: { id: "fatigue", available: home.fatigue !== undefined && away.fatigue !== undefined, confidence: coverage, evidenceIds, sourceType: "verified-context" },
+          availability: { id: "availability", available: home.availability !== undefined && away.availability !== undefined, confidence: coverage, evidenceIds, sourceType: "verified-context" },
         },
         sources: [{ source: "Tennis player context", detail: "server-provided player and surface metrics" }],
       },
     }
+    return { probabilities: rawProbabilities, forecast }
+  }
+
+  calibrate(rawPrediction: TennisRuntimePrediction): SportRawPrediction {
+    return { probabilities: rawPrediction.probabilities }
+  }
+
+  buildSignals(_features: TennisRuntimeFeatures, prediction: SportRawPrediction): SportModelSignal[] {
+    return (prediction as TennisRuntimePrediction).forecast.signals
+  }
+
+  async calculate(request: TennisForecastRequest): Promise<AiCarryForecast> {
+    const event: SportModelEvent = {
+      eventId: request.eventId,
+      sport: request.sport,
+      sportKey: request.sportKey,
+      league: request.tournament,
+      home: request.home,
+      away: request.away,
+      startTime: request.startTime,
+    }
+    const [historical, context] = await Promise.all([
+      this.collectHistoricalData(event),
+      this.collectContext(event),
+    ])
+    const features = this.buildFeatures(event, historical, context)
+    const raw = this.predict(features)
+    const calibrated = await this.calibrate(raw)
+    this.buildSignals(features, { ...raw, probabilities: calibrated.probabilities })
+    return raw.forecast
   }
 }
 

@@ -1,39 +1,64 @@
 import {
-  calculateGenericRatingForecast,
+  NFL_PRESEASON_MODEL_VERSION,
   type AiCarryForecast,
   type HistoricalFootballMatch,
 } from "./forecast-engine"
-import { buildFootballPreMatchFeatures, predictFootballMatch } from "./football-model"
 import {
-  calibratedProbabilities,
+  buildFootballPreMatchFeatures,
+  predictFootballMatch,
+  STATISTICAL_FOOTBALL_MODEL_VERSION,
+  type FootballPreMatchFeatures,
+  type ServerLineupImpact,
+  type StatisticalFootballForecast,
+} from "./football-model"
+import {
+  calibrationApplication,
   getHistoryImportProgress,
   listPendingFootballForecasts,
+  listPendingSportForecasts,
+  listHistoricalBacktestCandidates,
+  listHistoricalFootballBacktestCandidates,
+  loadFrozenForecastSnapshot,
   loadHistoricalMatchesForTeams,
+  modelVersionMayServe,
   persistHistoricalMatches,
+  persistFrozenForecastSnapshot,
   persistStatisticalForecast,
   recordModelResult,
   rebuildModelMetrics,
   saveHistoryImportProgress,
+  withFrozenForecastSnapshotLock,
 } from "./model-store"
-import { getTheSportsDbTeamSnapshot } from "./the-sports-db"
-import { nflForecastService } from "./nfl-forecast-service"
+import { collectTheSportsDbTeamHistory } from "./team-history-provider"
+import {
+  calculateNflPreseasonForecast,
+  getNflForecastRuntimeTimings,
+  nflForecastService,
+} from "./nfl-forecast-service"
 import { tennisForecastService } from "./tennis-forecast-service"
+import { theSportsDbV1Url } from "./the-sports-db"
+import { isTheSportsDbNoResult, theSportsDbCricketOutcome, type HistoricalMatchOutcome } from "./the-sports-db-result"
 import type { ServerForecastRequest } from "./server-forecast-request"
 import { sportRegistry, type SportProfileId } from "./sport-profiles"
 import {
-  baseballForecastService,
-  basketballForecastService,
-  hockeyForecastService,
-  nflRegularForecastService,
-  TeamSportForecastService,
+  teamSportForecastService,
+  teamHistorySportForecastModels,
+  type TeamModelSport,
 } from "./team-sport-forecast-service"
+import { historicalSourcePayloadBelongsToSport } from "./sport-history-classification"
+import type {
+  SportForecastModel,
+  SportModelEvent,
+  SportModelSignal,
+  SportRawPrediction,
+} from "./sport-forecast-model"
 
 type UnknownRecord = Record<string, unknown>
 
 const API_FOOTBALL_BASE_URL = "https://v3.football.api-sports.io"
 const serviceTimeoutMs = Math.min(Math.max(Number(process.env.CARRY_STAT_MODEL_TIMEOUT_MS) || 9_000, 2_000), 20_000)
 const fixtureStartToleranceMs = 36 * 60 * 60_000
-const FORECAST_DATA_VERSION = "sport-profile-v1"
+const FORECAST_DATA_VERSION = "sport-profile-v3"
 const MAX_FROZEN_FORECAST_CACHE = 500
 
 interface FrozenForecastCacheEntry {
@@ -43,9 +68,19 @@ interface FrozenForecastCacheEntry {
 
 const frozenForecastCache = new Map<string, FrozenForecastCacheEntry>()
 const frozenForecastLoads = new Map<string, Promise<AiCarryForecast>>()
+const eventSnapshotVersions = new Map<string, string>()
+const forecastRuntimeTimings = new WeakMap<object, { historicalDataMs: number; contextCollectionMs: number }>()
 
-function frozenForecastCacheKey(request: ServerForecastRequest): string {
-  return `${FORECAST_DATA_VERSION}:${request.eventId}`
+export function getForecastRuntimeTimings(forecast: AiCarryForecast): { historicalDataMs: number; contextCollectionMs: number } {
+  return forecastRuntimeTimings.get(forecast as object) ?? { historicalDataMs: 0, contextCollectionMs: 0 }
+}
+
+export function frozenForecastSnapshotKey(request: ServerForecastRequest): string {
+  const profile = sportRegistry.resolve(request)
+  const ttl = frozenForecastCacheTtlMs(request.startTime)
+  const automaticSnapshotWindow = Math.floor(Date.now() / ttl)
+  const dataSnapshotVersion = request.dataSnapshotVersion?.trim() || `ttl-window:${automaticSnapshotWindow}`
+  return `${FORECAST_DATA_VERSION}:${profile.id}:${profile.forecastModel.modelVersion}:${request.eventId}:${request.startTime}:${dataSnapshotVersion}`
 }
 
 function frozenForecastCacheTtlMs(startTime: string): number {
@@ -108,17 +143,27 @@ async function applyStoredCalibration(
   input: { sport: string; leagueId?: string | null },
 ): Promise<AiCarryForecast> {
   try {
-    const adjusted = await calibratedProbabilities({
+    const application = await calibrationApplication({
       modelVersion: forecast.formulaVersion,
       sport: input.sport,
       leagueId: input.leagueId,
-      probabilities: forecast.probabilities,
+      probabilities: "rawProbabilities" in forecast ? forecast.rawProbabilities : forecast.probabilities,
     })
+    const adjusted = application.probabilities
     const total = Object.values(adjusted).reduce((sum, value) => sum + (Number.isFinite(value) ? value : 0), 0)
     if (total <= 0) return forecast
+    const probabilities = roundToHundred(Object.entries(adjusted).map(([key, value]) => ({ key, value: (value / total) * 100 })))
     return {
       ...forecast,
-      probabilities: roundToHundred(Object.entries(adjusted).map(([key, value]) => ({ key, value: (value / total) * 100 }))),
+      probabilities,
+      ...("calibratedProbabilities" in forecast
+        ? {
+            calibratedProbabilities: Object.fromEntries(
+              Object.entries(adjusted).map(([key, value]) => [key, value / total * 100]),
+            ),
+          }
+        : {}),
+      calibrationVersion: application.calibrationVersion,
     }
   } catch (error) {
     console.warn("[aicarry] Unable to load model calibration:", error)
@@ -145,13 +190,16 @@ function configuredNumbers(name: string): number[] {
 async function fetchApiFootball(path: string): Promise<unknown> {
   const keys = collectKeys("API_SPORTS_KEY")
   if (keys.length === 0) return { error: "API_SPORTS_KEY_not_configured" }
+  const deadline = Date.now() + serviceTimeoutMs
 
   for (const key of keys) {
+    const remainingMs = deadline - Date.now()
+    if (remainingMs <= 0) break
     try {
       const response = await fetch(`${API_FOOTBALL_BASE_URL}${path}`, {
         headers: { "x-apisports-key": key },
         cache: "no-store",
-        signal: AbortSignal.timeout(serviceTimeoutMs),
+        signal: AbortSignal.timeout(remainingMs),
       })
       if (response.ok) return await response.json()
       if (![401, 403, 429].includes(response.status)) return { error: `api_football_status_${response.status}` }
@@ -369,6 +417,243 @@ export async function syncConfiguredFootballHistory(limit = 1): Promise<{
   return { attempted, importedSeasons, importedMatches, completedSeasons }
 }
 
+/**
+ * Replays imported football fixtures with only rows whose kickoff precedes
+ * the target match. The target result is persisted after the frozen forecast,
+ * producing a real chronological holdout corpus instead of synthetic scores.
+ */
+export async function runHistoricalFootballBacktest(limit = 24): Promise<{
+  considered: number
+  forecasted: number
+  skippedInsufficientHistory: number
+}> {
+  const maximum = Math.min(Math.max(limit, 1), 50)
+  const candidates = await listHistoricalFootballBacktestCandidates(
+    STATISTICAL_FOOTBALL_MODEL_VERSION,
+    maximum * 10,
+  )
+  let forecasted = 0
+  let skippedInsufficientHistory = 0
+  const leagues = new Set<string>()
+  for (const candidate of candidates) {
+    if (forecasted >= maximum) break
+    const history = await loadHistoricalMatchesForTeams({
+      sport: "football",
+      homeTeamId: candidate.homeTeamId,
+      awayTeamId: candidate.awayTeamId,
+      before: candidate.kickoffAt,
+      limit: 500,
+    })
+    const homeMatches = history.filter((match) => match.homeTeamId === candidate.homeTeamId || match.awayTeamId === candidate.homeTeamId).length
+    const awayMatches = history.filter((match) => match.homeTeamId === candidate.awayTeamId || match.awayTeamId === candidate.awayTeamId).length
+    if (homeMatches < 3 || awayMatches < 3) {
+      skippedInsufficientHistory += 1
+      continue
+    }
+    const eventId = `backtest:api-football:${candidate.providerFixtureId}`
+    const forecast = predictFootballMatch(buildFootballPreMatchFeatures({
+      eventId,
+      kickoffAt: candidate.kickoffAt.toISOString(),
+      home: { id: candidate.homeTeamId, name: candidate.homeTeamName },
+      away: { id: candidate.awayTeamId, name: candidate.awayTeamName },
+      history,
+      leagueId: candidate.leagueId ?? undefined,
+      lineupImpact: { confirmed: false },
+      sources: [{ source: "Carry historical store", detail: "chronological pre-kickoff replay" }],
+    }))
+    await persistStatisticalForecast({
+      forecast,
+      history,
+      providerFixtureId: candidate.providerFixtureId,
+      leagueId: candidate.leagueId,
+      sport: "football",
+      kickoffAt: candidate.kickoffAt.toISOString(),
+    })
+    await recordModelResult({
+      eventId,
+      providerFixtureId: candidate.providerFixtureId,
+      sport: "football",
+      homeScore: candidate.homeScore,
+      awayScore: candidate.awayScore,
+      completedAt: candidate.kickoffAt,
+      sourcePayload: candidate.sourcePayload,
+      modelVersion: forecast.formulaVersion,
+      leagueId: candidate.leagueId,
+      rebuildMetrics: false,
+    })
+    if (candidate.leagueId) leagues.add(candidate.leagueId)
+    forecasted += 1
+  }
+  if (forecasted > 0) {
+    await rebuildModelMetrics({ modelVersion: STATISTICAL_FOOTBALL_MODEL_VERSION, sport: "football" })
+    for (const leagueId of leagues) {
+      await rebuildModelMetrics({ modelVersion: STATISTICAL_FOOTBALL_MODEL_VERSION, sport: "football", leagueId })
+    }
+  }
+  return { considered: candidates.length, forecasted, skippedInsufficientHistory }
+}
+
+const TEAM_BACKTEST_SPORTS: readonly TeamModelSport[] = [
+  "basketball",
+  "american-football",
+  "hockey",
+  "baseball",
+  "cricket-t20",
+  "cricket-odi",
+  "cricket-test",
+  "rugby",
+  "volleyball",
+  "handball",
+]
+
+function replayScheduleContext(
+  history: readonly HistoricalFootballMatch[],
+  homeTeamId: string,
+  awayTeamId: string,
+  kickoffAt: Date,
+) {
+  const rest = (teamId: string) => {
+    const latest = history
+      .filter((match) => match.homeTeamId === teamId || match.awayTeamId === teamId)
+      .sort((left, right) => Date.parse(right.kickoffAt) - Date.parse(left.kickoffAt))[0]
+    if (!latest) return { days: null, evidenceId: null }
+    const previous = Date.parse(latest.kickoffAt)
+    if (!Number.isFinite(previous)) return { days: null, evidenceId: null }
+    return {
+      days: Math.round(Math.max(0, (kickoffAt.getTime() - previous) / 86_400_000) * 10) / 10,
+      evidenceId: `schedule:${latest.id}`,
+    }
+  }
+  const home = rest(homeTeamId)
+  const away = rest(awayTeamId)
+  return {
+    homeRestDays: home.days,
+    awayRestDays: away.days,
+    evidenceIds: [home.evidenceId, away.evidenceId].filter((value): value is string => Boolean(value)),
+  }
+}
+
+export interface HistoricalSportBacktestSummary {
+  considered: number
+  forecasted: number
+  skippedInsufficientHistory: number
+  bySport: Record<string, { considered: number; forecasted: number; skippedInsufficientHistory: number }>
+}
+
+/**
+ * Replays every visible team-sport baseline from durable, pre-kickoff rows.
+ * No live context or post-match values are read while constructing a target
+ * forecast. Individual sports without a licensed historical corpus stay
+ * explicitly unavailable instead of receiving synthetic evaluation scores.
+ */
+export async function runHistoricalSportBacktests(limitPerSport = 12): Promise<HistoricalSportBacktestSummary> {
+  const maximum = Math.min(Math.max(limitPerSport, 1), 30)
+  const summary: HistoricalSportBacktestSummary = {
+    considered: 0,
+    forecasted: 0,
+    skippedInsufficientHistory: 0,
+    bySport: {},
+  }
+  const configs = [
+    ...TEAM_BACKTEST_SPORTS.map((sport) => ({ sport, modelVersion: teamHistorySportForecastModels[sport].modelVersion })),
+    { sport: "nfl-preseason" as const, modelVersion: NFL_PRESEASON_MODEL_VERSION },
+  ]
+
+  for (const config of configs) {
+    const candidates = (await listHistoricalBacktestCandidates({
+      sport: config.sport,
+      modelVersion: config.modelVersion,
+      limit: maximum * 10,
+    })).filter((candidate) => (
+      historicalSourcePayloadBelongsToSport(candidate.sourcePayload, config.sport)
+      && (config.sport !== "cricket-test" || Boolean(candidate.outcome))
+    ))
+    const sportSummary = { considered: candidates.length, forecasted: 0, skippedInsufficientHistory: 0 }
+    const leagues = new Set<string>()
+    for (const candidate of candidates) {
+      if (sportSummary.forecasted >= maximum) break
+      const history = await loadHistoricalMatchesForTeams({
+        sport: config.sport,
+        homeTeamId: candidate.homeTeamId,
+        awayTeamId: candidate.awayTeamId,
+        before: candidate.kickoffAt,
+        limit: 500,
+      })
+      const eventId = `backtest:${config.sport}:${candidate.providerFixtureId}`
+      let forecast: AiCarryForecast
+      try {
+        if (config.sport === "nfl-preseason") {
+          forecast = calculateNflPreseasonForecast({
+            eventId,
+            home: candidate.homeTeamName,
+            away: candidate.awayTeamName,
+            startTime: candidate.kickoffAt.toISOString(),
+            homeTeam: { id: candidate.homeTeamId, name: candidate.homeTeamName },
+            awayTeam: { id: candidate.awayTeamId, name: candidate.awayTeamName },
+            history,
+          })
+        } else {
+          forecast = teamSportForecastService.calculate({
+            eventId,
+            sport: config.sport,
+            home: { id: candidate.homeTeamId, name: candidate.homeTeamName },
+            away: { id: candidate.awayTeamId, name: candidate.awayTeamName },
+            history,
+            sources: [{ source: "Carry historical store", detail: "chronological pre-kickoff replay" }],
+            startTime: candidate.kickoffAt.toISOString(),
+            scheduleContext: replayScheduleContext(
+              history,
+              candidate.homeTeamId,
+              candidate.awayTeamId,
+              candidate.kickoffAt,
+            ),
+          })
+        }
+      } catch (error) {
+        if (/statistical_data_unavailable|minimum_history/u.test(error instanceof Error ? error.message : String(error))) {
+          sportSummary.skippedInsufficientHistory += 1
+          continue
+        }
+        throw error
+      }
+      await persistStatisticalForecast({
+        forecast,
+        history,
+        providerFixtureId: candidate.providerFixtureId,
+        leagueId: candidate.leagueId,
+        sport: config.sport,
+        kickoffAt: candidate.kickoffAt.toISOString(),
+      })
+      await recordModelResult({
+        eventId,
+        providerFixtureId: candidate.providerFixtureId,
+        sport: config.sport,
+        homeScore: candidate.homeScore,
+        awayScore: candidate.awayScore,
+        outcome: candidate.outcome,
+        completedAt: candidate.kickoffAt,
+        sourcePayload: candidate.sourcePayload,
+        modelVersion: forecast.formulaVersion,
+        leagueId: candidate.leagueId,
+        rebuildMetrics: false,
+      })
+      if (candidate.leagueId) leagues.add(candidate.leagueId)
+      sportSummary.forecasted += 1
+    }
+    if (sportSummary.forecasted > 0) {
+      await rebuildModelMetrics({ modelVersion: config.modelVersion, sport: config.sport })
+      for (const leagueId of leagues) {
+        await rebuildModelMetrics({ modelVersion: config.modelVersion, sport: config.sport, leagueId })
+      }
+    }
+    summary.bySport[config.sport] = sportSummary
+    summary.considered += sportSummary.considered
+    summary.forecasted += sportSummary.forecasted
+    summary.skippedInsufficientHistory += sportSummary.skippedInsufficientHistory
+  }
+  return summary
+}
+
 async function storedFootballHistory(homeTeamId: string, awayTeamId: string, kickoffAt: string): Promise<HistoricalFootballMatch[]> {
   const before = new Date(kickoffAt)
   if (!Number.isFinite(before.getTime())) return []
@@ -388,181 +673,202 @@ async function storedFootballHistory(homeTeamId: string, awayTeamId: string, kic
   }
 }
 
-function countConfirmedAbsences(value: unknown, teamName: string): number {
-  return apiFootballRows(value).filter((entry) => sameTeam(asRecord(entry.team).name, teamName)).length
-}
-
-interface FootballForecastAttempt {
-  forecast: AiCarryForecast | null
-  recognizedFootball: boolean
-}
-
-async function collectFootballForecast(request: ServerForecastRequest): Promise<FootballForecastAttempt> {
-  const [home, away] = await Promise.all([findApiFootballTeam(request.home), findApiFootballTeam(request.away)])
-  if (!home || !away) return { forecast: null, recognizedFootball: false }
-  const fixture = await resolveApiFootballFixture(request, home, away)
-  // Select the football model only after the provider confirms the exact
-  // home team, away team and a bounded kick-off time. Name similarity alone
-  // must never send another sport through the football Poisson model.
-  if (!fixture) return { forecast: null, recognizedFootball: false }
-  const [homeHistory, awayHistory, storedHistory, injuries] = await Promise.all([
-    apiFootballHistory(home.id),
-    apiFootballHistory(away.id),
-    storedFootballHistory(home.id, away.id, fixture.kickoffAt),
-    fetchApiFootball(`/injuries?fixture=${encodeURIComponent(fixture.id)}`),
-  ])
-  const history = [...new Map([...storedHistory, ...homeHistory, ...awayHistory].map((match) => [match.id, match])).values()]
-  if (history.length === 0) return { forecast: null, recognizedFootball: true }
-
-  const confirmedAbsences = injuries && !apiFootballHasError(injuries)
-  // A missing player is stored as a factual availability event. It does not
-  // receive an invented percentage until player-impact ratings are trained.
-  const features = buildFootballPreMatchFeatures({
-    eventId: request.eventId,
-    kickoffAt: fixture.kickoffAt,
-    home,
-    away,
-    history,
-    leagueId: fixture.leagueId,
-    lineupImpact: { confirmed: false },
-    sources: [
-      { source: "API-Football", detail: "completed team fixtures and fixture metadata" },
-      ...(storedHistory.length > 0
-        ? [{ source: "Carry statistical history", detail: `${storedHistory.length} cached completed fixtures before kick-off` }]
-        : []),
-      ...(confirmedAbsences
-        ? [{
-            source: "API-Football", 
-            detail: `reported absences: ${home.name} ${countConfirmedAbsences(injuries, home.name)}, ${away.name} ${countConfirmedAbsences(injuries, away.name)}`,
-          }]
-        : []),
-    ],
-  })
-  const forecast = await applyStoredCalibration(predictFootballMatch(features), {
-    sport: "football",
-    leagueId: fixture.leagueId,
-  })
-  try {
-    await persistStatisticalForecast({
-      forecast,
-      history,
-      providerFixtureId: fixture.id,
-      leagueId: fixture.leagueId,
-      sport: "football",
-      kickoffAt: fixture.kickoffAt,
-    })
-  } catch (error) {
-    console.warn("[aicarry] Unable to persist football model snapshot:", error)
-  }
-  return { forecast, recognizedFootball: true }
-}
-
-interface SportsDbTeamHistory {
-  team: { id: string; name: string }
+interface FootballHistoricalData {
+  home: ApiFootballTeam
+  away: ApiFootballTeam
+  kickoffAt: string
+  leagueId?: string
+  providerFixtureId?: string
+  fixtureProvider: "API-Football" | "TheSportsDB"
   history: HistoricalFootballMatch[]
+  sources: Array<{ source: string; detail: string }>
 }
 
-async function fetchTheSportsDbTeamHistory(name: string): Promise<SportsDbTeamHistory | null> {
-  const snapshot = await getTheSportsDbTeamSnapshot(name)
-  if (!snapshot) return null
-  const history = snapshot.recentEvents.flatMap((event): HistoricalFootballMatch[] => {
-    const idEvent = typeof event.idEvent === "string" ? event.idEvent : ""
-    const kickoffAt = typeof event.strTimestamp === "string"
-      ? event.strTimestamp
-      : typeof event.dateEvent === "string"
-        ? `${event.dateEvent}T12:00:00Z`
-        : ""
-    const homeGoals = finiteNumber(event.intHomeScore)
-    const awayGoals = finiteNumber(event.intAwayScore)
-    const homeTeamId = typeof event.idHomeTeam === "string" ? event.idHomeTeam : normalized(event.strHomeTeam)
-    const awayTeamId = typeof event.idAwayTeam === "string" ? event.idAwayTeam : normalized(event.strAwayTeam)
-    const competition = typeof event.strLeague === "string" ? event.strLeague.trim() : ""
-    const eventName = typeof event.strEvent === "string" ? event.strEvent.trim() : ""
-    if (!idEvent || !kickoffAt || homeGoals === null || awayGoals === null || !homeTeamId || !awayTeamId) return []
-    return [{
-      id: idEvent,
-      kickoffAt,
-      homeTeamId,
-      awayTeamId,
-      homeGoals,
-      awayGoals,
-      homeTeamName: typeof event.strHomeTeam === "string" ? event.strHomeTeam : homeTeamId,
-      awayTeamName: typeof event.strAwayTeam === "string" ? event.strAwayTeam : awayTeamId,
-      provider: "TheSportsDB",
-      status: "finished",
-      ...(competition ? { competition } : {}),
-      ...(/preseason/iu.test(`${competition} ${eventName}`) ? { isPreseason: true } : {}),
-    }]
-  })
-  return { team: { id: snapshot.team.id, name: snapshot.team.name }, history }
+interface FootballContextData {
+  lineupImpact: ServerLineupImpact
 }
 
-async function collectGenericForecast(request: ServerForecastRequest): Promise<AiCarryForecast> {
-  const [home, away] = await Promise.all([
-    fetchTheSportsDbTeamHistory(request.home),
-    fetchTheSportsDbTeamHistory(request.away),
-  ])
-  const homeTeam = home?.team ?? { id: normalized(request.home) || request.home, name: request.home }
-  const awayTeam = away?.team ?? { id: normalized(request.away) || request.away, name: request.away }
-  const history = [...new Map([...(home?.history ?? []), ...(away?.history ?? [])].map((match) => [match.id, match])).values()]
-  const rawForecast = calculateGenericRatingForecast({
-    eventId: request.eventId,
-    home: homeTeam,
-    away: awayTeam,
-    history,
-    sources: [{ source: "TheSportsDB", detail: "completed team results" }],
-    homeAdvantage: 20,
-    minimumTeamHistory: 3,
-    sportProfile: "team-baseline",
-  })
-  const sport = normalized(request.sport) || "other"
-  const forecast = await applyStoredCalibration(rawForecast, { sport })
-  try {
-    await persistStatisticalForecast({
-      forecast,
-      history,
-      sport,
-      kickoffAt: request.startTime,
-    })
-  } catch (error) {
-    console.warn("[aicarry] Unable to persist generic model snapshot:", error)
+interface FootballRuntimePrediction extends SportRawPrediction {
+  forecast: StatisticalFootballForecast
+}
+
+class FootballSportForecastModel implements SportForecastModel<
+  FootballHistoricalData,
+  FootballContextData,
+  FootballPreMatchFeatures,
+  FootballRuntimePrediction
+> {
+  readonly id = "football-poisson-dixon-coles"
+  readonly modelVersion = STATISTICAL_FOOTBALL_MODEL_VERSION
+
+  async collectHistoricalData(event: SportModelEvent): Promise<FootballHistoricalData> {
+    if (event.sportKey !== "sportsdb_soccer") {
+      const [home, away] = await Promise.all([findApiFootballTeam(event.home), findApiFootballTeam(event.away)])
+      if (home && away) {
+        const [fixture, homeHistory, awayHistory, storedHistory] = await Promise.all([
+          resolveApiFootballFixture(event, home, away),
+          apiFootballHistory(home.id),
+          apiFootballHistory(away.id),
+          storedFootballHistory(home.id, away.id, event.startTime),
+        ])
+        if (fixture) {
+          const history = [...new Map([...storedHistory, ...homeHistory, ...awayHistory].map((match) => [match.id, match])).values()]
+          if (history.length > 0) {
+            return {
+              home,
+              away,
+              kickoffAt: fixture.kickoffAt,
+              leagueId: fixture.leagueId,
+              providerFixtureId: fixture.id,
+              fixtureProvider: "API-Football",
+              history,
+              sources: [
+                { source: "API-Football", detail: "completed team fixtures and fixture metadata" },
+                ...(storedHistory.length > 0
+                  ? [{ source: "Carry statistical history", detail: `${storedHistory.length} cached completed fixtures before kick-off` }]
+                  : []),
+              ],
+            }
+          }
+        }
+      }
+    }
+
+    const historical = await collectTheSportsDbTeamHistory(event)
+    const homeMatches = historical.history.filter((match) => match.homeTeamId === historical.home.id || match.awayTeamId === historical.home.id).length
+    const awayMatches = historical.history.filter((match) => match.homeTeamId === historical.away.id || match.awayTeamId === historical.away.id).length
+    if (homeMatches < 3 || awayMatches < 3) throw new Error("football_statistical_data_unavailable")
+    return {
+      home: historical.home,
+      away: historical.away,
+      kickoffAt: event.startTime,
+      leagueId: event.league,
+      ...(historical.providerFixtureId
+        ? { providerFixtureId: historical.providerFixtureId }
+        : event.sportKey === "sportsdb_soccer"
+          ? { providerFixtureId: event.eventId }
+          : {}),
+      fixtureProvider: "TheSportsDB",
+      history: historical.history,
+      sources: [{ source: "TheSportsDB", detail: "completed football results before kick-off" }],
+    }
   }
-  return forecast
+
+  async collectContext(_event: SportModelEvent): Promise<FootballContextData> {
+    void _event
+    return { lineupImpact: { confirmed: false } }
+  }
+
+  buildFeatures(
+    event: SportModelEvent,
+    historical: FootballHistoricalData,
+    context: FootballContextData,
+  ): FootballPreMatchFeatures {
+    return buildFootballPreMatchFeatures({
+      eventId: event.eventId,
+      kickoffAt: historical.kickoffAt,
+      home: historical.home,
+      away: historical.away,
+      history: historical.history,
+      leagueId: historical.leagueId,
+      lineupImpact: context.lineupImpact,
+      sources: historical.sources,
+    })
+  }
+
+  predict(features: FootballPreMatchFeatures): FootballRuntimePrediction {
+    const forecast = predictFootballMatch(features)
+    return { probabilities: forecast.rawProbabilities, forecast }
+  }
+
+  async calibrate(rawPrediction: FootballRuntimePrediction): Promise<FootballRuntimePrediction> {
+    const forecast = await applyStoredCalibration(rawPrediction.forecast, {
+      sport: "football",
+      leagueId: rawPrediction.forecast.features.leagueId === undefined || rawPrediction.forecast.features.leagueId === null
+        ? rawPrediction.forecast.features.leagueId
+        : String(rawPrediction.forecast.features.leagueId),
+    }) as StatisticalFootballForecast
+    return { probabilities: forecast.calibratedProbabilities, forecast }
+  }
+
+  buildSignals(_features: FootballPreMatchFeatures, prediction: SportRawPrediction): SportModelSignal[] {
+    return (prediction as FootballRuntimePrediction).forecast.signals
+  }
+
+  async calculate(event: SportModelEvent): Promise<StatisticalFootballForecast> {
+    const historicalStartedAt = Date.now()
+    const [historical, context] = await Promise.all([
+      this.collectHistoricalData(event),
+      this.collectContext(event),
+    ])
+    const features = this.buildFeatures(event, historical, context)
+    const raw = this.predict(features)
+    const calibrated = await this.calibrate(raw)
+    this.buildSignals(features, calibrated)
+    const forecast = calibrated.forecast
+    forecastRuntimeTimings.set(forecast as object, { historicalDataMs: Date.now() - historicalStartedAt, contextCollectionMs: 0 })
+    try {
+      await persistStatisticalForecast({
+        forecast,
+        history: historical.history,
+        providerFixtureId: historical.providerFixtureId,
+        fixtureProvider: historical.fixtureProvider,
+        leagueId: historical.leagueId,
+        sport: "football",
+        kickoffAt: historical.kickoffAt,
+      })
+    } catch (error) {
+      console.warn("[aicarry] Unable to persist football model snapshot:", error)
+    }
+    return forecast
+  }
 }
+
+const footballSportForecastModel = new FootballSportForecastModel()
 
 async function collectTeamProfileForecast(
   request: ServerForecastRequest,
-  profileId: Extract<SportProfileId, "basketball" | "american-football" | "hockey" | "baseball" | "cricket">,
+  profileId: Extract<SportProfileId,
+    | "basketball"
+    | "american-football"
+    | "hockey"
+    | "baseball"
+    | "cricket-t20"
+    | "cricket-odi"
+    | "cricket-test"
+    | "rugby"
+    | "volleyball"
+    | "handball"
+  >,
 ): Promise<AiCarryForecast> {
-  const [home, away] = await Promise.all([
-    fetchTheSportsDbTeamHistory(request.home),
-    fetchTheSportsDbTeamHistory(request.away),
-  ])
-  const homeTeam = home?.team ?? { id: normalized(request.home) || request.home, name: request.home }
-  const awayTeam = away?.team ?? { id: normalized(request.away) || request.away, name: request.away }
-  const history = [...new Map([...(home?.history ?? []), ...(away?.history ?? [])].map((match) => [match.id, match])).values()]
-  const shared = {
+  const historicalStartedAt = Date.now()
+  const runtimeModel = teamHistorySportForecastModels[profileId]
+  const calculated = await runtimeModel.calculate({
     eventId: request.eventId,
-    home: homeTeam,
-    away: awayTeam,
-    history,
-    sources: [{ source: "TheSportsDB", detail: "completed team results" }],
-  }
-  const rawForecast = profileId === "basketball"
-    ? basketballForecastService.calculateBasketball(shared)
-    : profileId === "american-football"
-      ? nflRegularForecastService.calculateNfl(shared)
-      : profileId === "hockey"
-        ? hockeyForecastService.calculateHockey(shared)
-        : profileId === "baseball"
-          ? baseballForecastService.calculateBaseball(shared)
-          : new TeamSportForecastService().calculate({ ...shared, sport: "cricket" })
-  const forecast = await applyStoredCalibration(rawForecast, { sport: profileId })
+    sport: request.sport,
+    sportKey: request.sportKey,
+    league: request.tournament,
+    home: request.home,
+    away: request.away,
+    startTime: request.startTime,
+  })
+  const historicalDataMs = Date.now() - historicalStartedAt
+  const historical = calculated.historical
+  const history = historical.history
+  const rawForecast = calculated.forecast
+  const forecast = await applyStoredCalibration(rawForecast, {
+    sport: profileId,
+    leagueId: request.tournament,
+  })
+  forecastRuntimeTimings.set(forecast as object, { historicalDataMs, contextCollectionMs: 0 })
   try {
     await persistStatisticalForecast({
       forecast,
       history,
+      providerFixtureId: historical.providerFixtureId,
+      fixtureProvider: "TheSportsDB",
       sport: profileId,
+      leagueId: request.tournament,
       kickoffAt: request.startTime,
     })
   } catch (error) {
@@ -572,8 +878,13 @@ async function collectTeamProfileForecast(
 }
 
 async function collectTennisProfileForecast(request: ServerForecastRequest): Promise<AiCarryForecast> {
+  const historicalStartedAt = Date.now()
   const rawForecast = await tennisForecastService.calculate(request)
-  const forecast = await applyStoredCalibration(rawForecast, { sport: "tennis" })
+  const forecast = await applyStoredCalibration(rawForecast, {
+    sport: "tennis",
+    leagueId: request.tournament,
+  })
+  forecastRuntimeTimings.set(forecast as object, { historicalDataMs: Date.now() - historicalStartedAt, contextCollectionMs: 0 })
   try {
     // Tennis data is player-specific and intentionally does not pretend that
     // team history exists. Persisting the feature snapshot still makes future
@@ -582,6 +893,7 @@ async function collectTennisProfileForecast(request: ServerForecastRequest): Pro
       forecast,
       history: [],
       sport: "tennis",
+      leagueId: request.tournament,
       kickoffAt: request.startTime,
     })
   } catch (error) {
@@ -591,28 +903,34 @@ async function collectTennisProfileForecast(request: ServerForecastRequest): Pro
 }
 
 async function collectNflPreseasonForecast(request: ServerForecastRequest): Promise<AiCarryForecast> {
-  const [home, away] = await Promise.all([
-    fetchTheSportsDbTeamHistory(request.home),
-    fetchTheSportsDbTeamHistory(request.away),
-  ])
-  const homeTeam = home?.team ?? { id: normalized(request.home) || request.home, name: request.home }
-  const awayTeam = away?.team ?? { id: normalized(request.away) || request.away, name: request.away }
-  const history = [...new Map([...(home?.history ?? []), ...(away?.history ?? [])].map((match) => [match.id, match])).values()]
-  const rawForecast = await nflForecastService.calculate({
+  const collectionStartedAt = Date.now()
+  const { forecast: rawForecast, historical } = await nflForecastService.calculateEvent({
     eventId: request.eventId,
+    sport: request.sport,
+    sportKey: request.sportKey,
+    league: request.tournament,
     home: request.home,
     away: request.away,
     startTime: request.startTime,
-    homeTeam,
-    awayTeam,
-    history,
   })
-  const forecast = await applyStoredCalibration(rawForecast, { sport: "american-football" })
+  const nflRuntime = getNflForecastRuntimeTimings(rawForecast)
+  const historicalDataMs = Math.max(0, Date.now() - collectionStartedAt - nflRuntime.contextCollectionMs)
+  const forecast = await applyStoredCalibration(rawForecast, {
+    sport: "nfl-preseason",
+    leagueId: request.tournament,
+  })
+  forecastRuntimeTimings.set(forecast as object, {
+    historicalDataMs,
+    contextCollectionMs: nflRuntime.contextCollectionMs,
+  })
   try {
     await persistStatisticalForecast({
       forecast,
-      history,
-      sport: "american-football",
+      history: historical.history,
+      providerFixtureId: historical.providerFixtureId,
+      fixtureProvider: "TheSportsDB",
+      sport: "nfl-preseason",
+      leagueId: request.tournament,
       kickoffAt: request.startTime,
     })
   } catch (error) {
@@ -633,22 +951,47 @@ async function calculateServerForecastUncached(request: ServerForecastRequest): 
     throw new Error("server_forecast_identity_invalid")
   }
   const profile = sportRegistry.resolve(request)
-  // The profile registry is the only sport-selection boundary. The route
-  // passes a confirmed sport/sportKey; it never contains a sport switch.
-  if (profile.id === "football") {
-    const football = await collectFootballForecast(request)
-    if (football.forecast) return football.forecast
-    throw new Error("football_statistical_data_unavailable")
-  }
-  if (profile.id === "nfl-preseason") return collectNflPreseasonForecast(request)
-  if (profile.id === "tennis") return collectTennisProfileForecast(request)
-  if (profile.id === "basketball" || profile.id === "american-football" || profile.id === "hockey" || profile.id === "baseball" || profile.id === "cricket") {
-    return collectTeamProfileForecast(request, profile.id)
-  }
   if (profile.id === "mma" || profile.id === "boxing" || profile.id.startsWith("esports-")) {
     throw new Error(`${profile.id.replace(/-/gu, "_")}_statistical_data_unavailable`)
   }
-  return collectGenericForecast(request)
+  const implementedProfile = profile.id === "football" || profile.id === "nfl-preseason" || profile.id === "tennis" ||
+    profile.id === "basketball" || profile.id === "american-football" || profile.id === "hockey" ||
+    profile.id === "baseball" || profile.id === "cricket-t20" || profile.id === "cricket-odi" ||
+    profile.id === "cricket-test" || profile.id === "rugby" || profile.id === "volleyball" || profile.id === "handball"
+  if (!implementedProfile) throw new Error(`unsupported_sport_key:${request.sportKey}`)
+  if (!(await modelVersionMayServe({ sport: profile.id, modelVersion: profile.forecastModel.modelVersion }))) {
+    throw new Error(`model_not_promoted:${profile.id}:${profile.forecastModel.modelVersion}`)
+  }
+  // The profile registry is the only sport-selection boundary. The route
+  // passes a confirmed sport/sportKey; it never contains a sport switch.
+  if (profile.id === "football") {
+    return footballSportForecastModel.calculate({
+      eventId: request.eventId,
+      sport: request.sport,
+      sportKey: request.sportKey,
+      league: request.tournament,
+      home: request.home,
+      away: request.away,
+      startTime: request.startTime,
+    })
+  }
+  if (profile.id === "nfl-preseason") return collectNflPreseasonForecast(request)
+  if (profile.id === "tennis") return collectTennisProfileForecast(request)
+  if (
+    profile.id === "basketball" || profile.id === "american-football" || profile.id === "hockey" ||
+    profile.id === "baseball" || profile.id === "cricket-t20" || profile.id === "cricket-odi" ||
+    profile.id === "cricket-test" || profile.id === "rugby" || profile.id === "volleyball" || profile.id === "handball"
+  ) {
+    return collectTeamProfileForecast(request, profile.id)
+  }
+  throw new Error(`unsupported_sport_key:${request.sportKey}`)
+}
+
+/** Invalidates a frozen event after a newly verified lineup/QB/injury fact. */
+export function invalidateFrozenForecastForEvent(eventId: string): void {
+  for (const key of frozenForecastCache.keys()) {
+    if (key.includes(`:${eventId}:`)) frozenForecastCache.delete(key)
+  }
 }
 
 /**
@@ -657,7 +1000,38 @@ async function calculateServerForecastUncached(request: ServerForecastRequest): 
  * LLM explanation is never cached here and cannot affect the numbers.
  */
 export async function calculateServerForecast(request: ServerForecastRequest): Promise<AiCarryForecast> {
-  const key = frozenForecastCacheKey(request)
+  const profile = sportRegistry.resolve(request)
+  let effectiveRequest = request
+  if (profile.id === "nfl-preseason") {
+    const contextSnapshot = await nflForecastService.refreshContextSnapshot({
+      eventId: request.eventId,
+      sport: request.sport,
+      sportKey: request.sportKey,
+      league: request.tournament,
+      home: request.home,
+      away: request.away,
+      startTime: request.startTime,
+    })
+    if (contextSnapshot.changed) invalidateFrozenForecastForEvent(request.eventId)
+    effectiveRequest = {
+      ...request,
+      dataSnapshotVersion: [request.dataSnapshotVersion?.trim(), `nfl-context:${contextSnapshot.revision}`]
+        .filter(Boolean)
+        .join("|"),
+    }
+  }
+  const explicitSnapshotVersion = effectiveRequest.dataSnapshotVersion?.trim()
+  if (explicitSnapshotVersion) {
+    const previous = eventSnapshotVersions.get(effectiveRequest.eventId)
+    if (previous && previous !== explicitSnapshotVersion) invalidateFrozenForecastForEvent(effectiveRequest.eventId)
+    eventSnapshotVersions.set(effectiveRequest.eventId, explicitSnapshotVersion)
+    while (eventSnapshotVersions.size > MAX_FROZEN_FORECAST_CACHE) {
+      const oldest = eventSnapshotVersions.keys().next().value
+      if (!oldest) break
+      eventSnapshotVersions.delete(oldest)
+    }
+  }
+  const key = frozenForecastSnapshotKey(effectiveRequest)
   const now = Date.now()
   pruneFrozenForecastCache(now)
   const cached = frozenForecastCache.get(key)
@@ -665,13 +1039,27 @@ export async function calculateServerForecast(request: ServerForecastRequest): P
   const running = frozenForecastLoads.get(key)
   if (running) return running
 
-  const load = calculateServerForecastUncached(request)
+  const load = withFrozenForecastSnapshotLock(key, async () => {
+    const durableSnapshot = await loadFrozenForecastSnapshot(key)
+    if (durableSnapshot) return durableSnapshot
+
+    const forecast = await calculateServerForecastUncached(effectiveRequest)
+    await persistFrozenForecastSnapshot({
+      snapshotKey: key,
+      eventId: effectiveRequest.eventId,
+      sportProfile: profile.id,
+      modelVersion: profile.forecastModel.modelVersion,
+      forecast,
+      expiresAt: new Date(Date.now() + frozenForecastCacheTtlMs(effectiveRequest.startTime)),
+    })
+    return forecast
+  })
   frozenForecastLoads.set(key, load)
   try {
     const forecast = await load
     frozenForecastCache.set(key, {
       forecast,
-      expiresAt: Date.now() + frozenForecastCacheTtlMs(request.startTime),
+      expiresAt: Date.now() + frozenForecastCacheTtlMs(effectiveRequest.startTime),
     })
     pruneFrozenForecastCache()
     return forecast
@@ -690,30 +1078,75 @@ export async function settleExpiredFootballForecasts(limit = 24): Promise<{ chec
   let settled = 0
   const leagueScopes = new Map<string, { modelVersion: string; sport: string; leagueId: string | null }>()
   const globalScopes = new Map<string, { modelVersion: string; sport: string }>()
+  const sportsDbLoads = new Map<string, Promise<UnknownRecord[]>>()
+  const sportsDbEventsFor = (date: string) => {
+    const existing = sportsDbLoads.get(date)
+    if (existing) return existing
+    const load = fetchTheSportsDbCompletedEvents("Soccer", date)
+    sportsDbLoads.set(date, load)
+    return load
+  }
 
-  // A small provider batch gives overdue forecasts a chance to catch up
-  // without causing a burst of API-Football requests. Metrics are rebuilt
-  // once after the batch rather than once for every fixture.
+  // A small provider batch gives overdue forecasts a chance to catch up.
+  // Provider identity is persisted with the snapshot: an ID from TheSportsDB
+  // must never be interpreted as an API-Football fixture (or vice versa).
   for (let index = 0; index < pending.length; index += 4) {
     const results = await Promise.all(pending.slice(index, index + 4).map(async (forecast) => {
       try {
-        const response = await fetchApiFootball(`/fixtures?id=${encodeURIComponent(forecast.providerFixtureId)}`)
-        const finished = apiFootballRows(response)
-          .map(historicalFixture)
-          .find((fixture): fixture is HistoricalFootballMatch => Boolean(fixture))
-        if (!finished) return null
-        await recordModelResult({
-          eventId: forecast.eventId,
-          providerFixtureId: forecast.providerFixtureId,
-          sport: "football",
-          homeScore: finished.homeGoals,
-          awayScore: finished.awayGoals,
-          completedAt: new Date(),
-          sourcePayload: finished,
-          modelVersion: forecast.modelVersion,
-          leagueId: forecast.leagueId,
-          rebuildMetrics: false,
-        })
+        if (forecast.fixtureProvider === "API-Football") {
+          if (!forecast.providerFixtureId) return null
+          const response = await fetchApiFootball(`/fixtures?id=${encodeURIComponent(forecast.providerFixtureId)}`)
+          const finished = settledApiFootballFixture(apiFootballRows(response), {
+            providerFixtureId: forecast.providerFixtureId,
+            homeTeam: forecast.homeTeam,
+            awayTeam: forecast.awayTeam,
+            leagueId: forecast.leagueId,
+            kickoffAt: forecast.kickoffAt,
+          })
+          if (!finished) return null
+          await recordModelResult({
+            eventId: forecast.eventId,
+            providerFixtureId: forecast.providerFixtureId,
+            sport: "football",
+            homeScore: finished.homeGoals,
+            awayScore: finished.awayGoals,
+            completedAt: new Date(finished.kickoffAt),
+            sourcePayload: finished,
+            modelVersion: forecast.modelVersion,
+            leagueId: forecast.leagueId,
+            rebuildMetrics: false,
+          })
+        } else if (forecast.fixtureProvider === "TheSportsDB") {
+          const pages = await Promise.all(adjacentUtcDates(forecast.kickoffAt).map(sportsDbEventsFor))
+          const finished = settledTheSportsDbEvent(pages.flat(), {
+            providerFixtureId: forecast.providerFixtureId,
+            sport: "football",
+            home: forecast.homeTeam,
+            away: forecast.awayTeam,
+            leagueId: forecast.leagueId,
+            kickoffAt: forecast.kickoffAt,
+          })
+          if (!finished) return null
+          await recordModelResult({
+            eventId: forecast.eventId,
+            providerFixtureId: typeof finished.payload.idEvent === "string"
+              ? finished.payload.idEvent
+              : forecast.providerFixtureId ?? undefined,
+            sport: "football",
+            homeScore: finished.homeScore,
+            awayScore: finished.awayScore,
+            outcome: finished.outcome,
+            completedAt: forecast.kickoffAt,
+            sourcePayload: finished.payload,
+            modelVersion: forecast.modelVersion,
+            leagueId: forecast.leagueId,
+            rebuildMetrics: false,
+          })
+        } else {
+          // Legacy rows are backfilled by migration 0018. Any unexpected
+          // provider remains pending rather than risking a cross-provider ID.
+          return null
+        }
         return forecast
       } catch (error) {
         console.warn(`[aicarry] Unable to settle model forecast ${forecast.eventId}:`, error)
@@ -738,5 +1171,244 @@ export async function settleExpiredFootballForecasts(limit = 24): Promise<{ chec
   for (const scope of leagueScopes.values()) await rebuildModelMetrics(scope)
   for (const scope of globalScopes.values()) await rebuildModelMetrics(scope)
 
+  return { checked: pending.length, settled }
+}
+
+function settledApiFootballFixture(
+  rows: readonly UnknownRecord[],
+  forecast: {
+    providerFixtureId: string
+    homeTeam: string
+    awayTeam: string
+    leagueId: string | null
+    kickoffAt: Date
+  },
+): HistoricalFootballMatch | null {
+  const exact = rows
+    .map(historicalFixture)
+    .find((fixture): fixture is HistoricalFootballMatch => fixture?.id === forecast.providerFixtureId)
+  if (!exact) return null
+  if (normalized(exact.homeTeamName) !== normalized(forecast.homeTeam)) return null
+  if (normalized(exact.awayTeamName) !== normalized(forecast.awayTeam)) return null
+  const fixtureStart = Date.parse(exact.kickoffAt)
+  const targetStart = forecast.kickoffAt.getTime()
+  if (!Number.isFinite(fixtureStart) || !Number.isFinite(targetStart) || Math.abs(fixtureStart - targetStart) > 12 * 60 * 60_000) return null
+  const targetLeague = canonicalLeagueName(forecast.leagueId)
+  const providerLeague = canonicalLeagueName(exact.leagueId)
+  if (targetLeague && (!providerLeague || providerLeague !== targetLeague)) return null
+  return exact
+}
+
+function theSportsDbSportName(sport: string): string | null {
+  if (sport === "basketball") return "Basketball"
+  if (sport === "american-football" || sport === "nfl-preseason") return "American Football"
+  if (sport === "hockey") return "Ice Hockey"
+  if (sport === "baseball") return "Baseball"
+  if (sport.startsWith("cricket-")) return "Cricket"
+  if (sport === "rugby") return "Rugby"
+  if (sport === "volleyball") return "Volleyball"
+  if (sport === "handball") return "Handball"
+  if (sport === "tennis") return "Tennis"
+  return null
+}
+
+function terminalTheSportsDbEvent(event: UnknownRecord): boolean {
+  const status = normalized(event.strStatus ?? event.strProgress ?? event.strResult)
+  return /^(?:ft|aet|ap|final|finished|completed|ended)$|match finished|after extra time|after penalties|\bwon by\b|\bmatch drawn\b/u.test(status)
+}
+
+function settledEventBelongsToSport(event: UnknownRecord, sport: string): boolean {
+  if (sport !== "american-football" && sport !== "nfl-preseason" && !sport.startsWith("cricket-")) return true
+  const competition = [event.strLeague, event.strEvent, event.strDescription, event.strSeason]
+    .filter((value) => typeof value === "string" && value.trim())
+    .join(" ")
+  const isPreseason = /pre[ -]?season|exhibition/iu.test(competition)
+    ? true
+    : /regular season|post[ -]?season|playoffs?|wild card|divisional|conference championship|super bowl/iu.test(competition)
+      ? false
+      : undefined
+  return historicalSourcePayloadBelongsToSport({ competition, isPreseason }, sport)
+}
+
+function canonicalLeagueName(value: unknown): string {
+  const league = normalized(value)
+  const aliases: Record<string, string> = {
+    "english premier league": "premier league",
+    "national basketball association": "nba",
+    "women s national basketball association": "wnba",
+    "national hockey league": "nhl",
+    "major league baseball": "mlb",
+    "national football league": "nfl",
+  }
+  return aliases[league] ?? league
+}
+
+function adjacentUtcDates(value: Date): string[] {
+  return [-1, 0, 1].map((offset) => {
+    const date = new Date(value.getTime() + offset * 86_400_000)
+    return date.toISOString().slice(0, 10)
+  })
+}
+
+async function fetchTheSportsDbCompletedEvents(sport: string, date: string): Promise<UnknownRecord[]> {
+  try {
+    const response = await fetch(
+      theSportsDbV1Url(`/eventsday.php?d=${encodeURIComponent(date)}&s=${encodeURIComponent(sport)}`),
+      { cache: "no-store", signal: AbortSignal.timeout(serviceTimeoutMs) },
+    )
+    if (!response.ok) return []
+    const events = asRecord(await response.json()).events
+    return Array.isArray(events)
+      ? events.filter((event): event is UnknownRecord => Boolean(event && typeof event === "object" && !Array.isArray(event)))
+      : []
+  } catch {
+    return []
+  }
+}
+
+function settledTheSportsDbEvent(
+  events: readonly UnknownRecord[],
+  forecast: {
+    providerFixtureId: string | null
+    sport: string
+    home: string
+    away: string
+    leagueId: string | null
+    kickoffAt: Date
+  },
+): { homeScore: number; awayScore: number; outcome: HistoricalMatchOutcome; payload: UnknownRecord } | null {
+  const providerId = forecast.providerFixtureId?.trim()
+  const providerTimestamp = (event: UnknownRecord): number => {
+    const timestamp = typeof event.strTimestamp === "string" ? Date.parse(event.strTimestamp) : Number.NaN
+    if (Number.isFinite(timestamp)) return timestamp
+    const date = typeof event.dateEvent === "string" ? event.dateEvent : ""
+    const time = typeof event.strTime === "string" && event.strTime.trim() ? event.strTime.trim() : "12:00:00"
+    return date ? Date.parse(`${date}T${time.replace(/Z$/u, "")}Z`) : Number.NaN
+  }
+  const scoreFor = (event: UnknownRecord) => {
+    if (!terminalTheSportsDbEvent(event) || !settledEventBelongsToSport(event, forecast.sport)) return null
+    if (forecast.sport.startsWith("cricket-") && isTheSportsDbNoResult(event)) return null
+    const homeScore = finiteNumber(event.intHomeScore)
+    const awayScore = finiteNumber(event.intAwayScore)
+    if (homeScore === null || awayScore === null) return null
+    const authoritativeCricketOutcome = forecast.sport.startsWith("cricket-")
+      ? theSportsDbCricketOutcome(event)
+      : null
+    if (forecast.sport === "cricket-test" && authoritativeCricketOutcome === null) return null
+    const outcome = authoritativeCricketOutcome
+      ?? (homeScore > awayScore ? "home" : homeScore < awayScore ? "away" : "draw")
+    return { homeScore, awayScore, outcome, payload: event }
+  }
+
+  if (providerId) {
+    const exact = events.find((event) => String(event.idEvent ?? "") === providerId)
+    // Once a provider identity is persisted, never substitute a same-team
+    // game. A missing/live exact event remains pending until that event is
+    // terminal.
+    if (!exact) return null
+    if (normalized(exact.strHomeTeam) !== normalized(forecast.home) || normalized(exact.strAwayTeam) !== normalized(forecast.away)) return null
+    const exactStart = providerTimestamp(exact)
+    const targetStart = forecast.kickoffAt.getTime()
+    if (!Number.isFinite(exactStart) || !Number.isFinite(targetStart) || Math.abs(exactStart - targetStart) > 12 * 60 * 60_000) return null
+    const targetLeague = canonicalLeagueName(forecast.leagueId)
+    const providerLeague = canonicalLeagueName(exact.strLeague)
+    if (targetLeague && (!providerLeague || providerLeague !== targetLeague)) return null
+    return scoreFor(exact)
+  }
+
+  const targetStart = forecast.kickoffAt.getTime()
+  const targetLeague = normalized(forecast.leagueId)
+  const candidates = events.flatMap((event) => {
+    // Calibration must fail closed on ambiguous identity. Fuzzy partial team
+    // names can silently match consecutive fixtures or similarly named clubs.
+    if (normalized(event.strHomeTeam) !== normalized(forecast.home) || normalized(event.strAwayTeam) !== normalized(forecast.away)) return []
+    const score = scoreFor(event)
+    const start = providerTimestamp(event)
+    if (!score || !Number.isFinite(start) || !Number.isFinite(targetStart)) return []
+    const distanceMs = Math.abs(start - targetStart)
+    if (distanceMs > 12 * 60 * 60_000) return []
+    const providerLeague = canonicalLeagueName(event.strLeague)
+    const leagueMatches = !targetLeague || Boolean(providerLeague && canonicalLeagueName(targetLeague) === providerLeague)
+    if (!leagueMatches) return []
+    return [{ ...score, distanceMs, leagueMatches }]
+  })
+  const uniqueCandidates = [...new Map(candidates.map((candidate) => [
+    String(candidate.payload.idEvent ?? `${candidate.payload.strTimestamp}:${candidate.payload.strHomeTeam}:${candidate.payload.strAwayTeam}`),
+    candidate,
+  ])).values()]
+  uniqueCandidates.sort((left, right) => Number(right.leagueMatches) - Number(left.leagueMatches) || left.distanceMs - right.distanceMs)
+  const best = uniqueCandidates[0]
+  const second = uniqueCandidates[1]
+  // When two same-team events are equally plausible, recording no result is
+  // safer than poisoning calibration with the wrong game.
+  if (!best || (second && best.leagueMatches === second.leagueMatches && Math.abs(best.distanceMs - second.distanceMs) < 5 * 60_000)) return null
+  return { homeScore: best.homeScore, awayScore: best.awayScore, outcome: best.outcome, payload: best.payload }
+}
+
+/**
+ * Settles non-football snapshots from TheSportsDB results. The Odds API is not
+ * queried here, so bookmaker data cannot become a calibration or training
+ * target. Provider/date requests are shared across the batch.
+ */
+export async function settleExpiredSportForecasts(limit = 40): Promise<{ checked: number; settled: number }> {
+  const pending = await listPendingSportForecasts(limit)
+  const eventLoads = new Map<string, Promise<UnknownRecord[]>>()
+  const leagueScopes = new Map<string, { modelVersion: string; sport: string; leagueId: string | null }>()
+  const globalScopes = new Map<string, { modelVersion: string; sport: string }>()
+  let settled = 0
+
+  const eventsFor = (sport: string, date: string) => {
+    const key = `${sport}:${date}`
+    const existing = eventLoads.get(key)
+    if (existing) return existing
+    const load = fetchTheSportsDbCompletedEvents(sport, date)
+    eventLoads.set(key, load)
+    return load
+  }
+
+  for (let index = 0; index < pending.length; index += 6) {
+    const batch = pending.slice(index, index + 6)
+    const results = await Promise.all(batch.map(async (forecast) => {
+      const providerSport = theSportsDbSportName(forecast.sport)
+      if (!providerSport) return false
+      const pages = await Promise.all(adjacentUtcDates(forecast.kickoffAt).map((date) => eventsFor(providerSport, date)))
+      const result = settledTheSportsDbEvent(pages.flat(), {
+        providerFixtureId: forecast.providerFixtureId ?? null,
+        sport: forecast.sport,
+        home: forecast.homeTeam,
+        away: forecast.awayTeam,
+        leagueId: forecast.leagueId,
+        kickoffAt: forecast.kickoffAt,
+      })
+      if (!result) return false
+      await recordModelResult({
+        eventId: forecast.eventId,
+        providerFixtureId: typeof result.payload.idEvent === "string" ? result.payload.idEvent : undefined,
+        sport: forecast.sport,
+        homeScore: result.homeScore,
+        awayScore: result.awayScore,
+        outcome: result.outcome,
+        completedAt: forecast.kickoffAt,
+        sourcePayload: result.payload,
+        modelVersion: forecast.modelVersion,
+        leagueId: forecast.leagueId,
+        rebuildMetrics: false,
+      })
+      const globalKey = `${forecast.modelVersion}:${forecast.sport}`
+      globalScopes.set(globalKey, { modelVersion: forecast.modelVersion, sport: forecast.sport })
+      if (forecast.leagueId) {
+        leagueScopes.set(`${globalKey}:${forecast.leagueId}`, {
+          modelVersion: forecast.modelVersion,
+          sport: forecast.sport,
+          leagueId: forecast.leagueId,
+        })
+      }
+      return true
+    }))
+    settled += results.filter(Boolean).length
+  }
+
+  for (const scope of leagueScopes.values()) await rebuildModelMetrics(scope)
+  for (const scope of globalScopes.values()) await rebuildModelMetrics(scope)
   return { checked: pending.length, settled }
 }

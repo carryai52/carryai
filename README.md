@@ -1,6 +1,6 @@
 # aicarry
 
-aicarry is a sports and esports match analysis service. It combines current fixtures, recent form, head-to-head history and market odds with an AI analysis pipeline.
+aicarry is a sports and esports match analysis service. It combines current fixtures, sport-specific historical models and verified context with an AI explanation pipeline. Market prices are isolated to an optional post-forecast comparison and never calculate Carry probabilities.
 
 ## Stack
 
@@ -77,19 +77,37 @@ The fallback order is DeepSeek → Gemini → Groq → OpenRouter for analysis a
 
 API keys can be rotated by adding suffixes `_2` through `_10`, for example `GEMINI_API_KEY_2`.
 
-## Statistical forecast model
+## Statistical forecast models
 
-Carry Model v2 separates language generation from probability calculation:
+Carry's sport registry separates language generation from probability calculation:
 
 - the server resolves the fixture and reads completed results from API-Football
   plus the durable PostgreSQL history cache;
-- for football it calculates recency-weighted Elo, attack/defence rates,
-  expected goals, then derives 1X2 from a Poisson score matrix;
+- football v3 calculates recency-weighted strength, opponent-adjusted form,
+  attack/defence rates and expected goals, then derives 1X2 from a goal matrix;
+- every other visible sport is routed to an explicit sport-specific model or
+  hidden when no approved data-backed model is available; generic team Elo is
+  not a production fallback;
 - DeepSeek receives the frozen result only to explain verified facts in
   Carry's voice. It cannot submit factor scores, probabilities or odds;
 - every issued forecast stores its pre-kickoff feature snapshot. A daily Vercel
-  cron records the final result, rebuilds log loss/Brier/calibration metrics,
-  and enables temperature calibration only after 100 settled examples.
+  cron records football results through API-Football and other supported sport
+  results through TheSportsDB, chronologically replays imported football and
+  visible team-sport fixtures using only older matches, rebuilds log
+  loss/Brier/calibration metrics, and enables temperature calibration only
+  after 100 settled examples;
+- production requires an explicitly configured paid `THESPORTSDB_API_KEY`;
+  the public development key is never selected there;
+- candidate models remain candidates until their holdout Brier or log loss
+  beats the registered baseline without material calibration regression;
+- the frozen cache is keyed by event, profile, model and provider snapshot
+  revision (with bounded TTL windows when no explicit revision exists), stored
+  durably in PostgreSQL and serialized with an advisory lock across Vercel
+  instances. A new verified server revision creates a new immutable snapshot.
+
+See [the supported sport matrix](docs/SUPPORTED_SPORTS.md) and
+[the data-source/licensing gate](docs/SPORT_DATA_SOURCES.md) for the exact
+production, baseline and unavailable status of every registered family.
 
 Run the migration before deploying this model:
 

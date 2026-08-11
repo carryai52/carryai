@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { renderFrozenForecastFallback } from "./final-frozen-forecast"
-import { calculateNflPreseasonForecast } from "./nfl-forecast-service"
+import { calculateNflPreseasonForecast, nflPreseasonContextRevision } from "./nfl-forecast-service"
 
 describe("NFL preseason forecast service", () => {
   it("uses verified preseason signals instead of the generic Elo forecast", () => {
@@ -50,7 +50,7 @@ describe("NFL preseason forecast service", () => {
       },
     })
 
-    expect(forecast.formulaVersion).toBe("AiCarry NFL Preseason Model v1")
+    expect(forecast.formulaVersion).toBe("AiCarry NFL Preseason Model v2")
     expect(forecast.features.model).toBe("nfl-preseason-signals")
     expect(forecast.features.quarterback.home).toMatchObject({ status: "confirmed", projectedSnaps: 32 })
     expect(forecast.features.depthChart.away).toBe("thin")
@@ -88,5 +88,63 @@ describe("NFL preseason forecast service", () => {
       awayTeam: { id: "b", name: "Team B" },
       history: [],
     })).toThrow("nfl_preseason_statistical_data_unavailable")
+  })
+
+  it("does not compare a confirmed one-sided QB signal with an unknown opponent", () => {
+    expect(() => calculateNflPreseasonForecast({
+      eventId: "nfl-preseason-one-sided",
+      home: "Team A",
+      away: "Team B",
+      startTime: "2031-08-20T00:00:00Z",
+      homeTeam: { id: "a", name: "Team A" },
+      awayTeam: { id: "b", name: "Team B" },
+      history: [],
+      context: {
+        home: { quarterbacks: { qb1: { status: "confirmed", projectedSnaps: 30 } } },
+      },
+    })).toThrow("nfl_preseason_statistical_data_unavailable")
+  })
+
+  it("does not expose a fabricated QB presentation advantage when only one side is known", () => {
+    const forecast = calculateNflPreseasonForecast({
+      eventId: "nfl-preseason-one-sided-presentation",
+      home: "Team A",
+      away: "Team B",
+      startTime: "2031-08-20T00:00:00Z",
+      homeTeam: { id: "a", name: "Team A" },
+      awayTeam: { id: "b", name: "Team B" },
+      history: [
+        { id: "a-1", kickoffAt: "2031-08-01T00:00:00Z", homeTeamId: "a", awayTeamId: "x", homeGoals: 17, awayGoals: 10 },
+        { id: "b-1", kickoffAt: "2031-08-02T00:00:00Z", homeTeamId: "b", awayTeamId: "y", homeGoals: 14, awayGoals: 13 },
+      ],
+      context: { home: { quarterbacks: { qb1: { status: "confirmed", projectedSnaps: 30 } } } },
+    })
+    expect(forecast.features.qbAvailabilityDiff).toBe("unavailable")
+    expect(forecast.features.presentationSignals.some((signal) => signal.kind === "quarterback")).toBe(false)
+  })
+
+  it("creates a stable revision from confirmed NFL context only", () => {
+    const base = {
+      home: {},
+      away: {},
+      coverage: 0.2,
+      sources: [],
+      externalFeedUsed: false,
+      collectionMs: 10,
+      facts: [{
+        type: "qb_situation" as const,
+        team: "Team A",
+        player: "QB One",
+        value: "out",
+        confidence: "high" as const,
+        sourceUrl: "https://example.com/official",
+        sourceTitle: "Official update",
+        confirmed: true,
+      }],
+    }
+    const first = nflPreseasonContextRevision(base)
+    expect(nflPreseasonContextRevision({ ...base, collectionMs: 900 })).toBe(first)
+    expect(nflPreseasonContextRevision({ ...base, facts: [{ ...base.facts[0], value: "expected" }] })).not.toBe(first)
+    expect(nflPreseasonContextRevision({ ...base, home: { injuryImpact: -0.5 } })).not.toBe(first)
   })
 })

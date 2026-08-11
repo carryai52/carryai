@@ -1,6 +1,21 @@
 type UnknownRecord = Record<string, unknown>
 
-const BASE_URL = "https://www.thesportsdb.com/api/v1/json/3"
+function theSportsDbApiKey(): string {
+  const configured = process.env.THESPORTSDB_API_KEY?.trim()
+  if (configured && /^[a-z0-9_-]+$/iu.test(configured) && !(process.env.NODE_ENV === "production" && configured === "123")) {
+    return configured
+  }
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("thesportsdb_production_credential_required")
+  }
+  return "123"
+}
+
+/** Official v1 endpoint builder. The public development key is never used in production. */
+export function theSportsDbV1Url(path: string): string {
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`
+  return `https://www.thesportsdb.com/api/v1/json/${encodeURIComponent(theSportsDbApiKey())}${normalizedPath}`
+}
 const requestTimeoutMs = Math.min(
   Math.max(Number(process.env.CARRY_STAT_MODEL_TIMEOUT_MS) || 9_000, 2_000),
   20_000,
@@ -16,6 +31,7 @@ export interface TheSportsDbTeamSnapshot {
     logo?: string | null
   }
   recentEvents: UnknownRecord[]
+  nextEvents: UnknownRecord[]
 }
 
 const cache = new Map<string, { expiresAt: number; value: TheSportsDbTeamSnapshot }>()
@@ -37,7 +53,7 @@ function normalized(value: unknown): string {
 function sameTeam(left: unknown, right: unknown): boolean {
   const first = normalized(left)
   const second = normalized(right)
-  return Boolean(first && second && (first === second || first.includes(second) || second.includes(first)))
+  return Boolean(first && second && first === second)
 }
 
 async function loadSnapshot(name: string): Promise<TheSportsDbTeamSnapshot | null> {
@@ -56,17 +72,25 @@ async function loadSnapshot(name: string): Promise<TheSportsDbTeamSnapshot | nul
       })
     }
 
-    const searchResponse = await request(`${BASE_URL}/searchteams.php?t=${encodeURIComponent(name)}`)
+    const searchResponse = await request(theSportsDbV1Url(`/searchteams.php?t=${encodeURIComponent(name)}`))
     if (!searchResponse?.ok) return null
     const searchData = asRecord(await searchResponse.json())
     const teams = Array.isArray(searchData.teams) ? searchData.teams.map(asRecord) : []
-    const selected = teams.find((team) => sameTeam(team.strTeam, name)) ?? teams[0]
+    const matchingTeams = teams.filter((team) => sameTeam(team.strTeam, name))
+    // Search endpoints may return similarly named clubs. No exact unique
+    // identity means no usable statistical history.
+    if (matchingTeams.length !== 1) return null
+    const selected = matchingTeams[0]
     const id = typeof selected?.idTeam === "string" ? selected.idTeam : ""
     const teamName = typeof selected?.strTeam === "string" ? selected.strTeam : name
     if (!id) return null
 
-    const eventsResponse = await request(`${BASE_URL}/eventslast.php?id=${encodeURIComponent(id)}`)
+    const [eventsResponse, nextEventsResponse] = await Promise.all([
+      request(theSportsDbV1Url(`/eventslast.php?id=${encodeURIComponent(id)}`)),
+      request(theSportsDbV1Url(`/eventsnext.php?id=${encodeURIComponent(id)}`)),
+    ])
     const eventsData = eventsResponse?.ok ? asRecord(await eventsResponse.json()) : {}
+    const nextEventsData = nextEventsResponse?.ok ? asRecord(await nextEventsResponse.json()) : {}
     return {
       team: {
         id,
@@ -80,6 +104,7 @@ async function loadSnapshot(name: string): Promise<TheSportsDbTeamSnapshot | nul
             : null,
       },
       recentEvents: Array.isArray(eventsData.results) ? eventsData.results.map(asRecord) : [],
+      nextEvents: Array.isArray(nextEventsData.events) ? nextEventsData.events.map(asRecord) : [],
     }
   } catch {
     return null

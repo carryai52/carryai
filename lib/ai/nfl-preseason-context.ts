@@ -13,8 +13,15 @@ import {
   type SportsWebResearchInput,
 } from "./web-research"
 
-const NFL_CONTEXT_TTL_MS = 45 * 60 * 1_000
 const MAX_NFL_CONTEXT_CACHE_ENTRIES = 100
+
+export function nflPreseasonContextTtlMs(startTime: string, nowMs = Date.now()): number {
+  const untilKickoff = Date.parse(startTime) - nowMs
+  if (!Number.isFinite(untilKickoff)) return 15 * 60_000
+  if (untilKickoff > 6 * 60 * 60_000) return 45 * 60_000
+  if (untilKickoff > 60 * 60_000) return 20 * 60_000
+  return 5 * 60_000
+}
 
 // Only maintained NFL/team properties count as an official source. A hostname
 // merely containing a team name (for example, "patriots-news.example") must
@@ -535,7 +542,7 @@ export async function collectNflPreseasonContext(
     const facts = resolveFacts(excerpts.flatMap((source) => extractSourceFacts(source, input)))
     const sources = excerpts.map(({ title, url }) => ({ title, url }))
     const value = baseCollection(input, facts, sources)
-    contextCache.set(key, { expiresAt: now.getTime() + NFL_CONTEXT_TTL_MS, value })
+    contextCache.set(key, { expiresAt: now.getTime() + nflPreseasonContextTtlMs(input.startTime, now.getTime()), value })
     pruneContextCache(now.getTime())
     return value
   })()
